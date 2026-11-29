@@ -664,6 +664,9 @@ of the screen by projecting a WORLD bbox through the camera, and in these two mo
 coordinates are not the world coordinates (they are wrapped onto the body), so that rectangle lands
 nowhere near the picture.
 
+CROPPED to the drawn body (the pixels that are not window background), so the figure's frame is the
+globe's box and GMT's colour bar and time stamp are placed against it.
+
 Georeferenced in PIXELS (0..nx, 0..ny), because a perspective view of a 3-D body has no honest map
 georeference — the same reason the script emits it with `-JX` and no frame. Layout is the plottable
 band-planar row-major "TRBa", the one `_display_image` documents.
@@ -680,11 +683,27 @@ function _view_image(scene::Ptr{Cvoid})
 	try
 		v = unsafe_wrap(Array, pRgb[], (4, nx, ny))    # (band, col, row) RGBA, C memory, borrowed
 		p = permutedims(v, (2, 3, 1))                  # -> (col, row, band), owned: what grdimage plots
+		# The FOURTH band is the window background's transparency. It is NOT handed to GMT as an alpha
+		# band — grdimage ignores one (the background came back as an opaque rectangle) — but turned into
+		# the CLEAR colour, exactly as `_display_image` does, which the script's grdimage makes
+		# transparent with -Q `_SCRIPT_CLEAR`. One transparency mechanism for every captured picture.
+		c0, c1, r0, r1 = nx + 1, 0, ny + 1, 0
+		for j in 1:ny, i in 1:nx
+			if p[i, j, 4] < 128
+				p[i, j, 1], p[i, j, 2], p[i, j, 3] = _SCRIPT_CLEAR_RGB
+			else
+				c0 = min(c0, i);  c1 = max(c1, i);  r0 = min(r0, j);  r1 = max(r1, j)
+			end
+		end
+		# CUT TO THE BODY. The window around the planet is background, and left in the picture it becomes
+		# the figure's frame: GMT's colour bar was anchored to its far edge (a hand's width away from the
+		# globe) and -U to its corner. Cropped to what is drawn, the frame IS the globe's box, so every GMT
+		# element placed against the frame — the colour bar, the time stamp — sits against the globe.
+		if c1 >= c0 && r1 >= r0
+			p = p[c0:c1, r0:r1, :]
+			nx, ny = c1 - c0 + 1, r1 - r0 + 1
+		end
 		I = GMT.mat2img(p[:, :, 1:3]; x=[0.0, Float64(nx)], y=[0.0, Float64(ny)])
-		# The FOURTH band is the window background's transparency, not a colour: it rides in the
-		# image's own `alpha` (a GMTimage field, not a mat2img kwarg) so the planet lands on the
-		# figure with nothing painted around it.
-		I.alpha = p[:, :, 4]
 		I.layout = "TRBa"                              # band-planar, ROW-major, north-first
 		return _georef_image!(I, 0.0, Float64(nx), 0.0, Float64(ny))
 	finally
@@ -715,14 +734,58 @@ function _script_body_view!(ctx::ScriptCtx, cube::Bool)
 	var = _script_var!(ctx, "I", I)
 	ctx.needs_base64 = true                            # the script asks the live window for the pixels
 	bind = DataBind(var, :capture, _script_view_capture_call(ctx.scene))
-	# `alpha_color` (-Q) is what makes GMT honour the capture's alpha band: without it the image is
-	# plotted opaque and the viewer's background comes back as a rectangle around the body.
+	# -Q `_SCRIPT_CLEAR` makes the background (painted the clear colour by `_view_image`) transparent, so
+	# the body lands on the figure with no rectangle around it. `:D` is required with it: GMT.jl's
+	# grdimage adds -D (input is an image) only when -Q is ABSENT, so -Q alone makes GMT open the picture
+	# as a grid ("grd_init: input is not a GRID container type"). Same kwargs the per-layer capture uses
+	# (_script_emit_raster!).
 	kw = Pair{Symbol,Any}[:region  => ScriptVar(:REG, ctx.region),
 	                      :proj    => ScriptVar(:PROJ, ctx.proj),
 	                      :figsize => (ScriptVar(:FIGSIZE, ctx.figsize), 0),
 	                      :frame   => :none,
-	                      :alpha_color => true]
-	return ScriptStep[ScriptStep("whole-view capture — $body", DataBind[bind], :grdimage, var, kw, false)]
+	                      :Q       => _SCRIPT_CLEAR,
+	                      :D       => true]
+	# GMT'S TIME STAMP (-U) AT THE GLOBE'S BOX. The capture is cropped to the body (`_view_image`), so the
+	# plot's lower-left corner IS the box's. GMT's default (-54p,-54p) would still throw the stamp well
+	# out, and anchored inside the corner it covers the body wherever the body reaches that corner, so
+	# its TOP-left goes on the corner, a hair below: the stamp sits under the box, left-aligned with it.
+	push!(kw, :par => (MAP_LOGO_POS = "TL/0p/-2p",))
+	steps = ScriptStep[ScriptStep("whole-view capture — $body", DataBind[bind], :grdimage, var, kw, false)]
+	# THE COLOUR BAR IS GMT'S, NOT A SCREENSHOT OF THE VIEWER'S. The capture leaves the window's bar out
+	# (gmtvtk_capture_view_rgba hides it): a bar grabbed at screen resolution is a poor thing next to the
+	# one GMT draws. So, when the window shows a bar, the figure gets a real `colorbar` of the same CPT —
+	# the palette of the visible raster, found exactly as the map export finds it (_script_emit).
+	st, _ = _script_state(ctx.scene)
+	if get(st, "bar", 0) == 1
+		cb = _script_body_bar_cpt!(ctx)
+		if cb !== nothing
+			bar = _script_emit_colorbar(ctx, cb[1].var, ctx.scene; classes=cb[2])
+			push!(bar.binds, cb[1])                        # the CPT is bound right before the bar that uses it
+			push!(steps, bar)
+		end
+	end
+	return steps
+end
+
+# The CPT of the window's colour bar for a globe/cube export: the LAST visible raster's palette, which is
+# the one the map path's `lastcpt` picks (a grid's makecpt, or a classified image's categorical one), and
+# whether it is a class bar. `nothing` when no visible raster carries one.
+function _script_body_bar_cpt!(ctx::ScriptCtx)
+	h = ctx.scene
+	layers = _script_raster_layers(h)
+	pick = nothing
+	for r0 in get(_SESSION_LOG, h, ElementRecipe[])
+		r = _script_raster_recipe(r0)
+		_script_israster(r) || continue
+		k = _script_layer_of(layers, r)
+		(k === nothing || layers[k].vis) || continue
+		obj = _find_object(h, _script_obj_kind(r), r.name)
+		(obj isa GMTgrid || (obj isa GMTimage && _img_is_indexed(obj) && !isempty(obj.labels))) && (pick = (r, obj))
+	end
+	pick === nothing && return nothing
+	r, obj = pick
+	b = obj isa GMTgrid ? _script_cpt!(ctx, r, obj) : _script_class_cpt!(ctx, obj)
+	return b === nothing ? nothing : (b, obj isa GMTimage)
 end
 
 # One raster layer -> one grdimage/grdview call. `first` carries the figure-wide settings (region,

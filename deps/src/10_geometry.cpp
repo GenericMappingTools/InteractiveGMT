@@ -225,7 +225,19 @@ struct Overlay {
 	// restores the source data exactly instead of guessing zero.
 	bool   clamped = false;
 	std::vector<double> zClampSave;
-	int    stack = 0;                        // draw-order rank in the shared vector pile (higher = on top)
+	// THE DRAPE a clamped line is DRAWN with (lineDrapeBuild, 55_lineprops.cpp). `baseLine` keeps its
+	// own vertices (picking, labels, per-vertex info and the unclamp all index them); what the mapper
+	// shows is this copy: the same vertices FIRST (same ids), plus one vertex wherever the line crosses
+	// a cell edge of the grid, every height read off the TILES ON SCREEN — not the full-res grid,
+	// which the LOD only shows when zoomed right in. A height from the grid against a coarser mesh is
+	// what left a draped coastline floating or buried once the zscale magnified the difference.
+	vtkSmartPointer<vtkPolyData> drapePD;
+	std::vector<vtkIdType> drapeSrc;         // per ADDED vertex (id >= baseLine's count): its segment's start vertex
+	std::vector<float>     drapeZ0;          // per drape vertex: the height where no tile covers it
+	vtkMTimeType drapeSrcMTime = 0;          // baseLine's MTime the drape was built from
+	const void  *drapeRoot = nullptr;        // the pyramid it was built against
+	size_t       drapeSig = 0;               // the on-screen tile set its heights were read from
+	int    stack = 0;                       // draw-order rank in the shared vector pile (higher = on top)
 	std::vector<int> segoff;                 // per-segment start offsets (nseg+1 entries) -> rebuild cells on line<->points toggle
 	int    nseg = 0;                         // segment count (segoff has nseg+1 entries)
 	std::string groupName;                   // Scene Objects group tag ("" = top-level, ungrouped); overlays
@@ -2953,6 +2965,9 @@ static bool sceneBodyRayHit(Scene *s, const double org[3], const double dir[3], 
 // plane its z = 0 vectors are exactly coincident with) and under a pixel of parallax at any angle a
 // globe is actually looked at.
 static const double kGlobeVectorLift = 3e-3;
+// The lift of a vector CLAMPED to the ground (globeVecGndXf): ~64 m of Earth, a rounding guard only — it
+// lies on the drawn surface already and the depth nudge keeps it in front.
+static const double kGlobeGroundLift = 1e-5;
 
 static void sceneGlobeUpdateTransform(Scene *s) {
 	if (!s) return;
@@ -3036,7 +3051,11 @@ static void sceneGlobeUpdateTransform(Scene *s) {
 	s->globeVecGndXf->Identity();
 	s->globeVecGndXf->PostMultiply();
 	s->globeVecGndXf->Concatenate(s->globeXf);
-	const double hair = 1.0 + kGlobeVectorLift;
+	// …and not even the hair. kGlobeVectorLift is ~19 km of Earth: sized for a flat z = 0 line against an
+	// image plane it is exactly coincident with. A clamped line is draped vertex by vertex onto the tiles
+	// on screen (lineDrapeBuild) and wins the depth test by applyVectorStacking's small real-z nudge, so
+	// 19 km of lift only made it FLOAT — the coastline hanging above the shore, seen at a high zscale.
+	const double hair = 1.0 + kGlobeGroundLift;
 	s->globeVecGndXf->Scale(hair, hair, hair);
 	s->globeVecGndXf->Modified();
 	s->globeXf->Modified();                         // every attached filter re-executes
@@ -6144,10 +6163,13 @@ static void refineBaseLodIfDue(Scene *s); // 70_window.cpp: the base's pyramid, 
 static void baseLodFree(Scene *s);        // 70_window.cpp: release the base's pyramid and its cached tiles
 static void extraLodFree(ExtraObj &ex);  // 70_window.cpp: release it (layer removal)
 
+static void sceneRedrapeClamped(Scene *s);   // 55_lineprops.cpp: clamped lines follow the tiles on screen
+
 static void AxisLabelCB(vtkObject*, unsigned long, void *cd, void*) {
 	Scene *s = static_cast<Scene*>(cd);
 	refineBaseLodIfDue(s);                     // the base's tiles for THIS frame's camera (not per camera event)
 	refineExtraLods(s);                        // a grid opened second sharpens on zoom like the first
+	sceneRedrapeClamped(s);                    // …and a clamped line re-lies on whatever tiles that left on screen
 	rebuildAxisLabels(s);
 	nanPlaneUpdate(s);                         // each grid's NaN backdrop follows ITS grid's checkbox, like its axes
 	syncClipToVisible(s);                      // …and the depth range follows what is visible (after the backdrop)
@@ -6662,6 +6684,17 @@ static bool pickCloudPointAt(Scene *s, int dx, int dy, double w[3]) {
 // the index into that overlay's own segoff/nseg (which stored polyline this point index falls
 // in) — used by the double-click "promote to editable Polygon" path (85_polygon.cpp) to isolate
 // just the clicked segment. -1 if not applicable (points mode, or no hit).
+// A vertex id of what an overlay's mapper DRAWS, as an id of its own `baseLine`. Identical unless the
+// line is clamped: its drape (Overlay::drapePD) keeps baseLine's vertices first and appends the ones it
+// adds, so an added vertex answers with the start of the segment it lies on.
+static inline vtkIdType overlayDrapeSrcId(const Overlay &ov, vtkIdType id) {
+	if (!ov.clamped || !ov.drapePD || !ov.baseLine || !ov.baseLine->GetPoints()) return id;
+	const vtkIdType n = ov.baseLine->GetPoints()->GetNumberOfPoints();
+	if (id < n) return id;
+	const size_t k = (size_t)(id - n);
+	return k < ov.drapeSrc.size() ? ov.drapeSrc[k] : id;
+}
+
 static vtkActor *pickOverlayAt(Scene *s, int dx, int dy, int &outMode, int *outSeg = nullptr, int *outVertex = nullptr) {
 	if (outSeg) *outSeg = -1;
 	if (outVertex) *outVertex = -1;
@@ -6725,7 +6758,7 @@ static vtkActor *pickOverlayAt(Scene *s, int dx, int dy, int &outMode, int *outS
 				if (dd < trueBest) trueBest = dd;
 				if (dd < best) {
 					best = dd; bestA = ov.actor; bestMode = ov.mode == 1 ? 1 : 0; bestOv = &ov;
-					bestI0 = i;   // vertex index in EITHER mode -- points-mode overlays have no
+					bestI0 = overlayDrapeSrcId(ov, i);   // vertex index in EITHER mode -- points-mode overlays have no
 					              // segoff/outSeg use for it, but vertexInfo hover (pickOverlayInfoAt)
 					              // needs it regardless of mode; previously forced -1 for points,
 					              // which silently killed vertex hover for every points-mode overlay.
@@ -6752,7 +6785,7 @@ static vtkActor *pickOverlayAt(Scene *s, int dx, int dy, int &outMode, int *outS
 					const double b[2] = { px[i1], py[i1] };
 					const double dd = segDist2((double)dx, (double)dy, a, b);
 					if (dd < trueBest) trueBest = dd;
-					if (dd < best) { best = dd; bestA = ov.actor; bestMode = 1; bestOv = &ov; bestI0 = i0; }
+					if (dd < best) { best = dd; bestA = ov.actor; bestMode = 1; bestOv = &ov; bestI0 = overlayDrapeSrcId(ov, i0); }
 				}
 			}
 		}

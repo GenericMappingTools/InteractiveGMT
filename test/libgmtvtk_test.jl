@@ -50,7 +50,7 @@ const _TEST_SYMBOLS = (
 	:gmtvtk_symbol_get_pos_test, :gmtvtk_symbol_ui_drag_test, :gmtvtk_sym_debug_test, :gmtvtk_dblclick_test, :gmtvtk_draw_tool_test, :gmtvtk_poly_shape_test, :gmtvtk_arrow_style_test, :gmtvtk_xyplot_arrow_style_test,
 	:gmtvtk_symbol_click_jitter_test, :gmtvtk_symbol_layer_test, :gmtvtk_symbol_remove_test, :gmtvtk_seismicity_send_test, :gmtvtk_active_axes_test, :gmtvtk_symbol_table_test, :gmtvtk_symbol_toplayer_test, :gmtvtk_pixel_count_test, :gmtvtk_symbol_hover_test,
 	:gmtvtk_send_ctrlc_test, :gmtvtk_clipboard_get_test, :gmtvtk_camera_get_test,
-	:gmtvtk_vector_ground_gap_test, :gmtvtk_overlay_probe_test,
+	:gmtvtk_vector_ground_gap_test, :gmtvtk_clamp_drape_gap_test, :gmtvtk_overlay_probe_test,
 	:gmtvtk_nswing_enter_test, :gmtvtk_nswing_level0_test, :gmtvtk_nest_rules_view_test,
 	:gmtvtk_visible_region_test,
 	:gmtvtk_swipe_btn_enabled_test, :gmtvtk_swipe_set_mode_test,

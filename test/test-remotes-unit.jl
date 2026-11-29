@@ -52,7 +52,7 @@ end
 	nd = R.ndvi(cube).z
 	m = R.ndvi(cube, threshold=0.0, mask=true)
 	@test m isa GMTimage{UInt8,2}
-	@test count(==(0xff), m.image) == count(>(0), nd)
+	@test count(==(0xff), m.image) == count(>=(0), nd)     # ">= threshold" (an NDVI of exactly 0 happens: red == NIR)
 	@test count(==(0xff), R.ndvi(cube, threshold=0.0, mask=-1).image) == count(<(0), nd)
 	@test count(isnan, R.ndvi(cube, threshold=0.0).z) == count(<(0), nd)
 	c = R.ndvi(cube, classes=[-0.5, 0.0, 0.5])

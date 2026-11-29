@@ -47,9 +47,15 @@ end
 @testitem "benchmark 1: one reference curve is affordable inside the slice loop" tags=[:unit, :fast] begin
 	M = InteractiveGMT.CatalinaBenchmark1
 	M.catalina1(10.0; xmax = 21000.0, npoints = 400)          # warm: this is not a compile-time test
-	t0 = time()
-	R  = M.catalina1(137.0; xmax = 21000.0, npoints = 400)
-	dt = time() - t0
+	# The BEST of five: one wall-clock sample under the parallel runner (six shards on the CPU) measured
+	# the scheduler, 0.229 s, not the curve. The fastest run is the curve's own cost.
+	runs = map(1:5) do _
+		t0 = time()
+		C  = M.catalina1(137.0; xmax = 21000.0, npoints = 400)
+		(time() - t0, C)
+	end
+	dt = minimum(first, runs)
+	R  = last(runs[1])
 	@test length(R.x) == 400
 	# The figure asks for this between two presses of `<` / `>`. Measured 0.021 s on the development
 	# machine (0.147 s before the mode sum was truncated); the budget is loose enough for a slower one

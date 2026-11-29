@@ -1308,6 +1308,355 @@ static bool lineCanClamp(Scene *s, const LineRef &lr) {
 	       (lr.kind == LK_Overlay || lr.kind == LK_Polygon);
 }
 
+// ── THE DRAPE: a clamped line lies on the surface AS DRAWN ───────────────────────────────────────────
+// Clamping gives each vertex the grid's height at its own x,y (sampleActiveZ). That is the right number
+// and the wrong picture: the surface on screen is the LOD pyramid's tiles, a SUBSAMPLE of the grid at
+// every zoom short of full resolution, and a line segment is straight between its vertices whatever
+// the terrain does under it. Both gaps are scaled by the zscale, so at a high one the coastline floats
+// over the coarse mesh in one place and dives under a ridge between two vertices in the next.
+//
+// So the line is DRAWN from a copy (Overlay::drapePD) with a vertex wherever it crosses a cell edge of
+// the grid (and each cell's diagonal), each one given the height of the tile ON SCREEN under it,
+// interpolated over the same triangle the GPU draws. The copy is re-heighted whenever the set of tiles
+// on screen changes (sceneRedrapeClamped, from the render's StartEvent, beside the LOD refine) and
+// rebuilt whenever the line itself changes. Unclamped lines never get a copy.
+
+// A LONGITUDE ON THE GRID'S OWN SIDE OF THE DATELINE. A 0..360 grid and a -180..180 coastline (or the
+// reverse) describe the same Earth, but x = -9 is simply off a 0..360 grid: sampled as it is, Iberia,
+// Britain and everything west of Greenwich got no height — and, with the drape, the nearest tile's.
+// Shifted by 360 when the window is geographic and the shift lands on the grid; untouched otherwise.
+static double lonOntoGrid(const Scene *s, double x) {
+	if (!s || !s->actZ) return x;
+	const bool geog = s->globe || s->crsProj4.find("longlat") != std::string::npos ||
+	                  s->crsProj4.find("latlong") != std::string::npos;
+	if (!geog) return x;
+	const double lo = std::min(s->actX0, s->actX1), hi = std::max(s->actX0, s->actX1);
+	if (x >= lo && x <= hi) return x;
+	if (x + 360.0 >= lo && x + 360.0 <= hi) return x + 360.0;
+	if (x - 360.0 >= lo && x - 360.0 <= hi) return x - 360.0;
+	return x;
+}
+
+// The pyramid that draws the ACTIVE grid — the one sampleActiveZ reads — or false when that grid is
+// not tiled (then the line keeps the grid's own heights, densified).
+struct DrawnSurf {
+	QuadNode *root = nullptr;
+	ExtraObj *ex = nullptr;       // null = the base surface
+	double    x0 = 0, dx = 1, y0 = 0, dy = 1;
+};
+static bool drawnSurfOf(Scene *s, DrawnSurf &ds) {
+	if (!s || !s->actZ) return false;
+	if (s->actZ == &s->gridZ) {
+		if (!s->quadRoot || s->gdx == 0.0 || s->gdy == 0.0) return false;
+		ds.root = s->quadRoot;  ds.ex = nullptr;
+		ds.x0 = s->gx0;  ds.dx = s->gdx;  ds.y0 = s->gy0;  ds.dy = s->gdy;
+		return true;
+	}
+	for (auto &ex : s->extras) {
+		if (&ex.gridZ != s->actZ) continue;
+		if (!ex.lodRoot || ex.gnx < 2 || ex.gny < 2) return false;
+		ds.root = ex.lodRoot;  ds.ex = &ex;
+		ds.x0 = ex.gx0;  ds.dx = (ex.gx1 - ex.gx0) / (ex.gnx - 1);
+		ds.y0 = ex.gy0;  ds.dy = (ex.gy1 - ex.gy0) / (ex.gny - 1);
+		return ds.dx != 0.0 && ds.dy != 0.0;
+	}
+	return false;
+}
+
+// A base tile's OWN geometry (true coords). On the globe the mapper reads the transform filter's
+// output instead, so the source is found through the actor's globe hook — only if that hook is live.
+static vtkPolyData *lodTileSource(Scene *s, vtkActor *a) {
+	if (!a) return nullptr;
+	vtkPolyDataMapper *m = vtkPolyDataMapper::SafeDownCast(a->GetMapper());
+	if (!m) return nullptr;
+	auto it = s->globeHooks.find(a);
+	if (it != s->globeHooks.end() && it->second.filt && m->GetNumberOfInputConnections(0) > 0 &&
+	    m->GetInputConnection(0, 0) == it->second.filt->GetOutputPort()) {
+		if (it->second.srcPD) return it->second.srcPD;
+		if (it->second.savedProducer && it->second.savedIn)
+			return vtkPolyData::SafeDownCast(it->second.savedProducer->GetOutputDataObject(it->second.savedIn->GetIndex()));
+		return nullptr;
+	}
+	return m->GetInput();
+}
+
+// Which tiles are on screen, as one number: a change means the drawn surface changed.
+static size_t drawnSurfSig(Scene *s, const DrawnSurf &ds) {
+	size_t h = (size_t)ds.root;
+	auto mix = [&h](size_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+	if (ds.ex) {
+		for (vtkPolyData *pd : ds.ex->lodShown) { mix((size_t)pd);  if (pd) mix((size_t)pd->GetMTime()); }
+	}
+	else {
+		for (auto &sp : s->tiles) {
+			vtkPolyData *pd = lodTileSource(s, sp.Get());
+			mix((size_t)pd);  if (pd) mix((size_t)pd->GetMTime());
+		}
+	}
+	return h;
+}
+
+// The tile on screen over grid index (fi, fj): down the pyramid to the first node that is drawn.
+static vtkPolyData *drawnTileAt(Scene *s, const DrawnSurf &ds, double fi, double fj) {
+	QuadNode *n = ds.root;
+	if (!n) return nullptr;
+	// OFF THE GRID IS NO TILE (half a cell of slack: a pixel-cell tile's rim). Never the nearest one —
+	// that handed a point beyond the grid's edge the height of whatever tile happened to be closest.
+	if (fi < n->i0 - 0.5 || fi > n->i1 + 0.5 || fj < n->j0 - 0.5 || fj > n->j1 + 0.5) return nullptr;
+	fi = std::max((double)n->i0, std::min(fi, (double)n->i1));
+	fj = std::max((double)n->j0, std::min(fj, (double)n->j1));
+	while (n) {
+		if (ds.ex) {
+			if (n->inScene  && n->tilePD)  return n->tilePD;
+			if (n->cInScene && n->cTilePD) return n->cTilePD;
+		}
+		else {
+			if (n->inScene  && n->actor)  return lodTileSource(s, n->actor);
+			if (n->cInScene && n->cActor) return lodTileSource(s, n->cActor);
+		}
+		QuadNode *next = nullptr;
+		for (int k = 0; k < 4 && !next; ++k) {
+			QuadNode *c = n->child[k];
+			if (c && fi >= c->i0 && fi <= c->i1 && fj >= c->j0 && fj <= c->j1) next = c;
+		}
+		n = next;         // inside the parent's range a child always covers it (they share their edges)
+	}
+	return nullptr;
+}
+
+// A tile is a W x H lattice of vertices, row-major, x fastest (makeGridTile, both of its kinds). Its
+// columns' x and rows' y, read once per tile per pass.
+struct TileLat {
+	int W = 0, H = 0;
+	std::vector<double> xs, ys;
+	vtkPoints    *P  = nullptr;
+	vtkDataArray *zs = nullptr;   // the point z scalar (NaN = no data there); null on a pixel-cell tile
+};
+static const TileLat &tileLatOf(vtkPolyData *pd, std::map<vtkPolyData *, TileLat> &cache) {
+	auto it = cache.find(pd);
+	if (it != cache.end()) return it->second;
+	TileLat &L = cache[pd];
+	vtkPoints *P = pd ? pd->GetPoints() : nullptr;
+	const vtkIdType n = P ? P->GetNumberOfPoints() : 0;
+	if (n < 4) return L;
+	double p[3];  P->GetPoint(0, p);
+	const double yRow = p[1];
+	int W = 1;
+	while (W < n) { P->GetPoint(W, p);  if (p[1] != yRow) break;  ++W; }
+	if (W < 2 || n % W != 0 || n / W < 2) return L;
+	const int H = (int)(n / W);
+	L.xs.resize(W);  L.ys.resize(H);
+	for (int c = 0; c < W; ++c) { P->GetPoint(c, p);  L.xs[c] = p[0]; }
+	for (int r = 0; r < H; ++r) { P->GetPoint((vtkIdType)r * W, p);  L.ys[r] = p[1]; }
+	if (!(L.xs.back() > L.xs.front()) || !(L.ys.back() > L.ys.front())) { L.xs.clear(); L.ys.clear(); return L; }
+	L.W = W;  L.H = H;  L.P = P;
+	// BY NAME: the shading bake may put its colours in the scalars slot; "z" is makeGridTile's own array
+	L.zs = pd->GetPointData() ? pd->GetPointData()->GetArray("z") : nullptr;
+	return L;
+}
+
+// The height of a tile at (x, y) ON THE TRIANGLE THE GPU DRAWS: a quad (SW, SE, NE, NW) is drawn as the
+// fan (SW,SE,NE) + (SW,NE,NW), i.e. split along its SW-NE diagonal. NaN where the tile has no data.
+static double tileHeightAt(const TileLat &L, double x, double y) {
+	if (L.W < 2) return std::numeric_limits<double>::quiet_NaN();
+	auto cell = [](const std::vector<double> &v, double q, double &u) -> int {
+		const int n = (int)v.size();
+		if (q <= v[0])     { u = 0.0;  return 0; }
+		if (q >= v[n - 1]) { u = 1.0;  return n - 2; }
+		int k = (int)(std::upper_bound(v.begin(), v.end(), q) - v.begin()) - 1;
+		k = std::max(0, std::min(k, n - 2));
+		const double d = v[k + 1] - v[k];
+		u = d != 0.0 ? (q - v[k]) / d : 0.0;
+		return k;
+	};
+	double u, v;
+	const int c = cell(L.xs, x, u), r = cell(L.ys, y, v);
+	const vtkIdType a = (vtkIdType)r * L.W + c, b = a + 1, cc = a + L.W + 1, d = a + L.W;
+	const bool lower = (u >= v);   // the SW-SE-NE triangle
+	if (L.zs) {
+		const vtkIdType third = lower ? b : d;
+		if (std::isnan(L.zs->GetComponent(a, 0)) || std::isnan(L.zs->GetComponent(cc, 0)) ||
+		    std::isnan(L.zs->GetComponent(third, 0)))
+			return std::numeric_limits<double>::quiet_NaN();
+	}
+	double pa[3], pb[3], pc[3], pd[3];
+	L.P->GetPoint(a, pa);  L.P->GetPoint(cc, pc);
+	if (lower) { L.P->GetPoint(b, pb);  return pa[2] + u * (pb[2] - pa[2]) + v * (pc[2] - pb[2]); }
+	L.P->GetPoint(d, pd);
+	return pa[2] + u * (pc[2] - pd[2]) + v * (pd[2] - pa[2]);
+}
+
+// Re-read every drape vertex's height off the tiles on screen. Where no tile answers (off the grid, a
+// NaN hole, an untiled grid) the vertex keeps its grid height (drapeZ0).
+static void lineDrapeHeights(Scene *s, Overlay &o, const DrawnSurf *ds, size_t sig,
+                             std::map<vtkPolyData *, TileLat> &cache) {
+	vtkPoints *P = o.drapePD ? o.drapePD->GetPoints() : nullptr;
+	if (!P) return;
+	const vtkIdType n = P->GetNumberOfPoints();
+	for (vtkIdType i = 0; i < n; ++i) {
+		double p[3];  P->GetPoint(i, p);
+		double h = std::numeric_limits<double>::quiet_NaN();
+		if (ds) {
+			const double gx = lonOntoGrid(s, p[0]);      // the tile is looked up where the GRID has this point
+			if (vtkPolyData *t = drawnTileAt(s, *ds, (gx - ds->x0) / ds->dx, (p[1] - ds->y0) / ds->dy))
+				h = tileHeightAt(tileLatOf(t, cache), gx, p[1]);
+		}
+		if (std::isnan(h)) h = (i < (vtkIdType)o.drapeZ0.size()) ? o.drapeZ0[(size_t)i] : p[2];
+		p[2] = h;
+		P->SetPoint(i, p);
+	}
+	P->Modified();
+	o.drapePD->Modified();
+	o.drapeSig = sig;
+}
+
+// Build the drape from the line's own geometry: its vertices first (same ids), then one vertex per
+// crossing of the active grid's cell edges and diagonals, cell structure and cell data unchanged.
+static const double kDrapeMaxAdded = 2.0e6;   // added vertices per line; past it the lattice is strided
+static void lineDrapeBuild(Scene *s, Overlay &o) {
+	vtkPolyData *in = o.baseLine;
+	if (!s || !in || !in->GetPoints()) return;
+	DrawnSurf ds;
+	const bool have = drawnSurfOf(s, ds);
+	o.drapeSrcMTime = in->GetMTime();
+	o.drapeRoot = have ? (const void *)ds.root : nullptr;
+	if (!o.drapePD) o.drapePD = vtkSmartPointer<vtkPolyData>::New();
+
+	vtkPoints *P = in->GetPoints();
+	const vtkIdType n0 = P->GetNumberOfPoints();
+	vtkNew<vtkPoints> np;  np->DeepCopy(P);
+	vtkPointData *ipd = in->GetPointData();
+	vtkNew<vtkPointData> opd;
+	opd->InterpolateAllocate(ipd, n0);
+	for (vtkIdType i = 0; i < n0; ++i) opd->CopyData(ipd, i, i);
+	o.drapeZ0.assign((size_t)n0, 0.0f);
+	for (vtkIdType i = 0; i < n0; ++i) {
+		double p[3];  P->GetPoint(i, p);
+		const double h = sampleActiveZ(s, lonOntoGrid(s, p[0]), p[1]);
+		o.drapeZ0[(size_t)i] = (float)(std::isnan(h) ? p[2] : h);
+	}
+	o.drapeSrc.clear();
+
+	// The lattice the line is cut on: the active grid's nodes (a pixel-cell tile's edges sit half a cell
+	// off them). Its spacing comes from the grid sampleActiveZ reads, tiled or not.
+	const bool gridOk = s->actZ && s->actNx > 1 && s->actNy > 1 && s->actX1 != s->actX0 && s->actY1 != s->actY0;
+	const double gx0 = s->actX0, gy0 = s->actY0;
+	const double gdx = gridOk ? (s->actX1 - s->actX0) / (s->actNx - 1) : 1.0;
+	const double gdy = gridOk ? (s->actY1 - s->actY0) / (s->actNy - 1) : 1.0;
+	bool pix = false;
+	if (have) pix = ds.ex ? ((ds.ex->gridHasNaN || ds.ex->categorical) && !s->aquaWindow)
+	                      : ((s->gridHasNaN || s->baseCategorical) && !s->aquaWindow);
+	const double off = pix ? 0.5 : 0.0;
+
+	vtkCellArray *lines = in->GetLines();
+	const bool haveLines = gridOk && lines && lines->GetNumberOfCells() > 0;
+	vtkSmartPointer<vtkCellArray> nl = vtkSmartPointer<vtkCellArray>::New();
+	if (haveLines) {
+		// how many vertices the full lattice would add -> the stride that keeps it within budget
+		double est = 0.0;
+		{
+			auto it = vtk::TakeSmartPointer(lines->NewIterator());
+			for (it->GoToFirstCell(); !it->IsDoneWithTraversal(); it->GoToNextCell()) {
+				vtkIdList *ids = it->GetCurrentCell();
+				for (vtkIdType e = 0; e + 1 < ids->GetNumberOfIds(); ++e) {
+					double pa[3], pb[3];  P->GetPoint(ids->GetId(e), pa);  P->GetPoint(ids->GetId(e + 1), pb);
+					est += 1.5 * (std::abs((pb[0] - pa[0]) / gdx) + std::abs((pb[1] - pa[1]) / gdy));
+				}
+			}
+		}
+		const double k = std::max(1.0, std::ceil(est / kDrapeMaxAdded));
+		vtkNew<vtkIdList> src;  src->SetNumberOfIds(2);
+		std::vector<double> ts;
+		std::vector<vtkIdType> poly;
+		auto it = vtk::TakeSmartPointer(lines->NewIterator());
+		for (it->GoToFirstCell(); !it->IsDoneWithTraversal(); it->GoToNextCell()) {
+			vtkIdList *ids = it->GetCurrentCell();
+			const vtkIdType m = ids->GetNumberOfIds();
+			poly.clear();
+			if (m > 0) poly.push_back(ids->GetId(0));
+			for (vtkIdType e = 0; e + 1 < m; ++e) {
+				const vtkIdType a = ids->GetId(e), b = ids->GetId(e + 1);
+				double pa[3], pb[3];  P->GetPoint(a, pa);  P->GetPoint(b, pb);
+				// lattice coords of the two ends: integer = a cell edge
+				const double ia = ((pa[0] - gx0) / gdx - off) / k, ib = ((pb[0] - gx0) / gdx - off) / k;
+				const double ja = ((pa[1] - gy0) / gdy - off) / k, jb = ((pb[1] - gy0) / gdy - off) / k;
+				const double di = ib - ia, dj = jb - ja;
+				ts.clear();
+				auto edges = [&ts](double s0, double sd) {
+					if (sd == 0.0) return;
+					const double lo = std::min(s0, s0 + sd), hi = std::max(s0, s0 + sd);
+					for (double q = std::floor(lo) + 1.0; q < hi; q += 1.0) ts.push_back((q - s0) / sd);
+				};
+				edges(ia, di);
+				edges(ja, dj);
+				ts.push_back(0.0);  ts.push_back(1.0);
+				std::sort(ts.begin(), ts.end());
+				// each cell's SW-NE diagonal, inside the piece that crosses that cell
+				if (di != dj) {
+					const size_t nt = ts.size();
+					for (size_t q = 0; q + 1 < nt; ++q) {
+						const double tm = 0.5 * (ts[q] + ts[q + 1]);
+						const double ci = std::floor(ia + tm * di), cj = std::floor(ja + tm * dj);
+						const double t = ((ci - ia) - (cj - ja)) / (di - dj);
+						if (t > ts[q] && t < ts[q + 1]) ts.push_back(t);
+					}
+					std::sort(ts.begin(), ts.end());
+				}
+				for (double t : ts) {
+					if (t <= 1e-12 || t >= 1.0 - 1e-12) continue;
+					const double x = pa[0] + t * (pb[0] - pa[0]), y = pa[1] + t * (pb[1] - pa[1]);
+					double z = sampleActiveZ(s, lonOntoGrid(s, x), y);
+					if (std::isnan(z)) z = pa[2] + t * (pb[2] - pa[2]);
+					const vtkIdType id = np->InsertNextPoint(x, y, z);
+					src->SetId(0, a);  src->SetId(1, b);
+					double w[2] = { 1.0 - t, t };
+					opd->InterpolatePoint(ipd, id, src, w);   // colours, stipple coords ride along
+					o.drapeZ0.push_back((float)z);
+					o.drapeSrc.push_back(a);
+					poly.push_back(id);
+				}
+				poly.push_back(b);
+			}
+			nl->InsertNextCell((vtkIdType)poly.size(), poly.data());
+		}
+	}
+	else if (lines)
+		nl->DeepCopy(lines);
+
+	vtkPolyData *out = o.drapePD;
+	out->Initialize();
+	out->SetPoints(np);
+	out->SetVerts(in->GetVerts());
+	out->SetLines(nl);
+	out->SetPolys(in->GetPolys());
+	out->SetStrips(in->GetStrips());
+	out->GetPointData()->ShallowCopy(opd);
+	out->GetCellData()->ShallowCopy(in->GetCellData());   // same cells, same order: per-segment colours hold
+	std::map<vtkPolyData *, TileLat> cache;
+	lineDrapeHeights(s, o, have ? &ds : nullptr, have ? drawnSurfSig(s, ds) : 0, cache);
+}
+
+// Every clamped line, kept on the surface as drawn: rebuilt when the line changed or the active grid
+// did, re-heighted when the tiles on screen changed, untouched otherwise (one hash per frame).
+static void sceneRedrapeClamped(Scene *s) {
+	if (!s) return;
+	bool any = false;
+	for (auto &o : s->overlays) if (o.clamped && o.drapePD) { any = true;  break; }
+	if (!any) return;
+	DrawnSurf ds;
+	const bool have = drawnSurfOf(s, ds);
+	const size_t sig = have ? drawnSurfSig(s, ds) : 0;
+	const void *root = have ? (const void *)ds.root : nullptr;
+	std::map<vtkPolyData *, TileLat> cache;
+	for (auto &o : s->overlays) {
+		if (!o.clamped || !o.drapePD || !o.baseLine) continue;
+		if (o.baseLine->GetMTime() != o.drapeSrcMTime || o.drapeRoot != root)
+			lineDrapeBuild(s, o);
+		else if (o.drapeSig != sig)
+			lineDrapeHeights(s, o, have ? &ds : nullptr, sig, cache);
+	}
+}
+
 // The GROUP half: clamp/unclamp every member of an overlay group at once — "Plate boundaries PB" is
 // seven layers, and clamping them one row at a time is not a thing anyone should have to do. Applied
 // BY TAG (groupName), never by index or by "the topmost one", per this project's standing rule for
@@ -1329,7 +1678,7 @@ static void lineSetClamped(Scene *s, const LineRef &lr, bool on) {
 	// falling back to 0 would silently destroy real elevations — both were wrong.
 	auto newZ = [&](double x, double y, double zNow, double zSaved, bool haveSaved) {
 		if (!on) return haveSaved ? zSaved : zNow;
-		const double h = sampleActiveZ(s, x, y);
+		const double h = sampleActiveZ(s, lonOntoGrid(s, x), y);   // west of Greenwich on a 0..360 grid too
 		return std::isnan(h) ? zNow : h;
 	};
 	if (lr.kind == LK_Overlay) {
@@ -1350,6 +1699,11 @@ static void lineSetClamped(Scene *s, const LineRef &lr, bool on) {
 			}
 			P->Modified();  pd->Modified();
 			o.clamped = on;
+			// Drawn from its drape while clamped, from its own geometry once released — through the one
+			// function that seats an overlay's mapper input, so the globe hook moves with it.
+			if (on) lineDrapeBuild(s, o);
+			else  { o.drapePD = nullptr;  o.drapeSrc.clear();  o.drapeZ0.clear(); }
+			overlayRefreshSource(s, o);
 			// A draped line is real 3-D geometry that terrain in front of it must HIDE; a flat one is a
 			// map annotation drawn over everything. That rule lives in applyVectorStacking and reads
 			// Overlay::realZ, so the flag moves with the clamp and the stacking is re-derived.

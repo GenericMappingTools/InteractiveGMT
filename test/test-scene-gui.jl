@@ -1035,6 +1035,53 @@ end
 	end
 end
 
+# A CLAMPED LINE LIES ON THE SURFACE AS DRAWN — at any zscale, on the flat 3-D view and on the globe.
+#
+# The bug: clamping gave a line the grid's height at its OWN vertices only. The surface on screen is the
+# LOD pyramid's tiles — a subsample of the grid at any zoom short of full resolution — and a segment is
+# straight between two vertices whatever the terrain does under it, so at a high zscale a coastline on
+# a "Global (orthographic)" view floated over the mesh in one place and dived under it in the next.
+# The line is now drawn from a drape (Overlay::drapePD) cut at every cell edge and diagonal, its heights
+# read off the tiles on screen. Measured at every segment MIDPOINT against the tile there
+# (gmtvtk_clamp_drape_gap_test): the drape must sit on it, and the line's own vertices alone must NOT —
+# without that second half the terrain would not be rough enough to show the bug, and the test would
+# prove nothing.
+@testitem "clamped line: drawn on the surface as tiled, at a high zscale, 3-D and globe" tags=[:gui] setup=[GmtvtkTest] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	lon = collect(-180.0:0.2:180.0);  lat = collect(-80.0:0.2:80.0)
+	Z = Float32[3000 * sind(7lo) * cosd(5la) + 1200 * sind(31lo + 17la) for la in lat, lo in lon]
+	G = GMT.mat2grid(Z; x=lon, y=lat)
+	G.proj4 = "+proj=longlat +datum=WGS84 +no_defs"
+	f = IG.viz(G)
+	try
+		ccall(IG._fn(:gmtvtk_apply_scene_state), Cvoid, (Ptr{Cvoid}, Cstring), f.h, "ve=20")
+		# long segments, a handful of vertices: the coarse-coastline case
+		D = GMT.mat2ds(hcat(collect(-170.0:7.0:170.0), [25.0 + 20sind(3x) for x in -170.0:7.0:170.0]))
+		@test IG._add_geo_overlay(f.h, D; name="drapeline", group="drapeline")
+		settle() = (for _ in 1:8; IG._pump_once(); end)
+		zr = Float64(maximum(Z) - minimum(Z))
+		for mode in (0, 2)                  # 0 = 3-D, 2 = globe: one drape, both views
+			@test ccall(IG._fn(:gmtvtk_set_view_mode_h), Cint, (Ptr{Cvoid}, Cint), f.h, Cint(mode)) == 1
+			settle()
+			out = zeros(Float64, 4)
+			@test ccall(_test_fn(:gmtvtk_clamp_drape_gap_test), Cint,
+			            (Ptr{Cvoid}, Cstring, Ptr{Cdouble}), f.h, "drapeline", out) == 1
+			drape, own, ndrape, nown = out
+			@test ndrape > 10 * nown        # the drape really is cut at the cell edges
+			@test drape <= 1e-3 * zr        # …and lies on the tiles
+			@test own > 0.05 * zr           # the vertices alone would not (the terrain shows the bug)
+		end
+		# Released: drawn from its own vertices again (no drape left behind).
+		ccall(IG._fn(:gmtvtk_line_clamp_h), Cint, (Ptr{Cvoid}, Cstring, Cint), f.h, "drapeline", Cint(0))
+		settle()
+		out = zeros(Float64, 4)
+		@test ccall(_test_fn(:gmtvtk_clamp_drape_gap_test), Cint,
+		            (Ptr{Cvoid}, Cstring, Ptr{Cdouble}), f.h, "drapeline", out) == -1
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+	end
+end
+
 # The Cube mode's PROJECTION, checked against PROJ itself rather than against a stored expectation:
 # the viewer's cube is only as good as the table qsccube.jl samples out of `+proj=qsc`, so what has
 # to hold is that a fold-and-interpolate lookup of that table reproduces GDAL/PROJ over the whole

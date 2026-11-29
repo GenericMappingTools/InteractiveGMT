@@ -9894,6 +9894,47 @@ GMTVTK_API int gmtvtk_vector_ground_gap_test(void *scene, const char *name, doub
 	return cnt;
 }
 
+// test hook: how far a CLAMPED line is from the surface AS DRAWN, in data z units, measured at every
+// segment's midpoint (where a straight segment leaves a bending surface) against the tile on screen
+// there. out4 = { max gap of the drape the mapper draws, max gap the line's own vertices alone would
+// have, number of midpoints measured for the drape, the same for the vertices }. Returns 1, or <= 0
+// when the element is not a clamped line over a tiled grid.
+GMTVTK_API int gmtvtk_clamp_drape_gap_test(void *scene, const char *name, double *out4) {
+	Scene *s = static_cast<Scene*>(scene);
+	if (!s || !name || !out4) return 0;
+	out4[0] = out4[1] = out4[2] = out4[3] = 0.0;
+	Overlay *ov = nullptr;
+	for (auto &o : s->overlays)
+		if (o.actor && (o.name == name || o.groupName == name)) { ov = &o; break; }
+	if (!ov || !ov->clamped || !ov->drapePD || !ov->baseLine) return -1;
+	sceneRedrapeClamped(s);                         // as the next render would leave it
+	DrawnSurf ds;
+	if (!drawnSurfOf(s, ds)) return -2;
+	std::map<vtkPolyData *, TileLat> cache;
+	auto gapOf = [&](vtkPolyData *pd, double &worst, double &cnt) {
+		vtkPoints *P = pd->GetPoints();
+		vtkCellArray *L = pd->GetLines();
+		if (!P || !L) return;
+		auto it = vtk::TakeSmartPointer(L->NewIterator());
+		for (it->GoToFirstCell(); !it->IsDoneWithTraversal(); it->GoToNextCell()) {
+			vtkIdList *ids = it->GetCurrentCell();
+			for (vtkIdType e = 0; e + 1 < ids->GetNumberOfIds(); ++e) {
+				double a[3], b[3];  P->GetPoint(ids->GetId(e), a);  P->GetPoint(ids->GetId(e + 1), b);
+				const double m[3] = { 0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2]) };
+				vtkPolyData *t = drawnTileAt(s, ds, (m[0] - ds.x0) / ds.dx, (m[1] - ds.y0) / ds.dy);
+				if (!t) continue;
+				const double h = tileHeightAt(tileLatOf(t, cache), m[0], m[1]);
+				if (std::isnan(h)) continue;
+				worst = std::max(worst, std::fabs(m[2] - h));
+				cnt += 1.0;
+			}
+		}
+	};
+	gapOf(ov->drapePD, out4[0], out4[2]);
+	gapOf(ov->baseLine, out4[1], out4[3]);
+	return 1;
+}
+
 // test hook: drive and read back one dock's undock / re-dock, so the dock geometry memory
 // (installDockGeometryMemory, 10_geometry.cpp) is PROVED rather than eyeballed. `name` is the dock's
 // objectName ("consoleDock", "profileDock", "sceneObjectsDock", "messagesDock").
@@ -15964,10 +16005,11 @@ GMTVTK_API int gmtvtk_grid_picture_h(void *handle, const char *name, unsigned ch
 // nowhere near the body and the crop is meaningless. There is also nothing to crop TO: a 3-D body
 // seen through the camera is a PICTURE of the window, so the whole viewport is what is wanted.
 //
-// Nothing is hidden either, for the same reason: the caller (the GMT.jl script export's globe/cube
-// path, gmtscript.jl) emits this one image and NOTHING else, so every decoration -- graticule,
-// vectors, labels, colour bar -- has to be IN it, where gmtvtk_capture_rect_rgb must hide them
-// because its caller draws them a second time itself.
+// Nothing is hidden either, for the same reason -- EXCEPT the colour bar, which the caller (the GMT.jl
+// script export's globe/cube path, gmtscript.jl) draws itself with GMT's `colorbar`, and the gizmo,
+// which is window chrome. Every
+// other decoration -- graticule, vectors, labels -- has to be IN the picture, where
+// gmtvtk_capture_rect_rgb must hide them because its caller draws them a second time itself.
 //
 // FOUR bands, RGBA: the window BACKGROUND is not part of the picture. A globe dropped into a GMT
 // figure must arrive as the planet alone — the viewer's wall colour is chrome, and pasting it into
@@ -15981,7 +16023,31 @@ GMTVTK_API int gmtvtk_grid_picture_h(void *handle, const char *name, unsigned ch
 GMTVTK_API int gmtvtk_capture_view_rgba(void *handle, unsigned char **outRgb, int *outW, int *outH) {
 	Scene *s = static_cast<Scene*>(handle);
 	if (!sceneAlive(s) || !outRgb || !outW || !outH) return 0;
+	// NO COLOUR BAR IN THE PICTURE. The GMT.jl figure draws its own (gmtscript.jl `_script_body_view!`
+	// emits a `colorbar` of the same CPT): a bar grabbed at screen resolution, light text made for the
+	// viewer's dark wall, is poor next to GMT's. So every piece of the window's bars — strip, ticks,
+	// numbers, axis labels, the Aquamoto land bar too — is hidden for THIS capture and put back exactly
+	// as it was. Only here: the Save dialog's copy goes through captureViewRGBA as it is.
+	std::vector<std::pair<vtkProp *, int>> hidden;
+	auto hide = [&](vtkProp *p) {
+		if (!p) return;
+		hidden.push_back({ p, p->GetVisibility() });
+		p->SetVisibility(0);
+	};
+	hide(s->bar);          hide(s->barTicks);
+	for (auto &ta : s->barLabels) hide(ta);
+	hide(s->aquaLandBar);  hide(s->aquaLandBarTicks);
+	for (auto &ta : s->aquaLandBarLabels) hide(ta);
+	// …and the GIZMO: an interaction handle (the VE cone and its "z x" readout on the globe), chrome of the
+	// window, not part of the figure. Its actors are only read and restored here; setGizmoVisible stays
+	// the one thing that decides what the gizmo shows.
+	if (Gizmo *g = s->giz) {
+		hide(g->shaft);  hide(g->vcone);  hide(g->shaftH);  hide(g->harrow);  hide(g->ring);
+		hide(g->label);  hide(g->azLabel);  hide(g->inclLabel);
+	}
 	vtkSmartPointer<vtkImageData> full = captureViewRGBA(s, 2);
+	for (auto &h : hidden) h.first->SetVisibility(h.second);
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();   // the window, as it was
 	if (!full) return 0;
 	int dims[3]; full->GetDimensions(dims);
 	if (dims[0] < 2 || dims[1] < 2 || full->GetNumberOfScalarComponents() != 4) return 0;

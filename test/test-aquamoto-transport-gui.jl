@@ -36,14 +36,17 @@
 	                                (Ptr{Cvoid}, Cint, Ptr{Cint}, Cint), h, 0, buf, Cint(length(buf)));
 	                      Int.(buf[1:max(n, 0)]))
 
-	# Hold for `secs` by SLEEPING (the Timer pump runs), then release and let it settle `settle` s.
-	function hold(h, st, dir, secs; settle = 3.0)
+	# Hold by SLEEPING (the Timer pump runs) until `moves` slices have been DRAWN, or `secs` have gone by
+	# (= a stalled transport), then release and let it settle `settle` s. NOT a fixed time: how many
+	# 2000x1500 slices fit in 2 s depends on what else the machine is doing (5 alone, 3 at the tail of the
+	# parallel suite), which made the item fail every other run while the transport was fine.
+	function hold(h, st, dir, secs; moves = 4, settle = 3.0)
 		renders(h, true)
 		paintlog(h, true)
 		v0 = aqf_realpress(h, dir, true)
 		@assert v0 >= 0 "arrow press hook failed: $v0"
 		drawn = Int[]; gap = 0.0; tl = time(); t0 = tl
-		while time() - t0 < secs
+		while time() - t0 < secs && dir * (st.cur + 1 - v0) < moves
 			sleep(0.01); t = time(); gap = max(gap, t - tl); tl = t
 			push!(drawn, st.cur)
 		end
@@ -72,13 +75,14 @@
 			IG._on_drop(f.h, nc);  aqf_pump(80)
 			st = IG._AQUA[f.h]
 			for dir in (+1, -1)
-				r = hold(f.h, st, dir, 2.0)
+				# Forward draws 5, so the reverse hold has room for its 4 above the first slice.
+				r = hold(f.h, st, dir, 10.0; moves = dir > 0 ? 5 : 4)
 				@info "hold $(nx)x$ny dir=$dir" r
 				isdefined(Main, :_log) && Main._log("    hold ", nx, "x", ny, " dir=", dir, ": ", r)
 				# SMOOTH: every layer the slider passed was PAINTED, one after the other, in order. A
 				# hold that freezes on one layer and then jumps ten skips the ones in between.
 				@test filter(!=(r.v0), r.painted) == collect(r.v0 + dir:dir:r.vrel)
-				# Moves in the asked direction, several DRAWN slices (a healthy 2 s hold draws 10+).
+				# Moves in the asked direction, several DRAWN slices (the hold lasts until 4 are drawn).
 				@test dir * (r.vrel - r.v0) > 3
 				@test r.ndrawn > 3
 				# Every drawn slice reached the screen.
@@ -129,7 +133,8 @@ end
 			renders(f.h, true); g0 = Base.gc_time_ns()
 			v0 = aqf_realpress(f.h, +1, true)
 			drawn = Int[]; gap = 0.0; gapat = 0.0; tl = time(); t0 = tl
-			while time() - t0 < 2.0
+			# Until 4 slices are DRAWN (10 s = stalled), not a fixed 2 s: see `hold` in the item above.
+			while time() - t0 < 10.0 && st.cur + 1 - v0 < 4
 				sleep(0.01); t = time(); (t - tl > gap) && (gap = t - tl; gapat = t - t0); tl = t
 				push!(drawn, st.cur)
 			end

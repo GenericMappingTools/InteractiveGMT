@@ -6821,6 +6821,7 @@ static void overlayRefreshSource(Scene *s, Overlay &o) {
 	const bool hooked = s && s->globe && s->globeHooks.count(o.actor.Get()) > 0;
 	if (hooked) globeAttachActor(s, o.actor, false);
 	if (o.tubeFlt && o.tubeRadius > 0.0) m->SetInputConnection(o.tubeFlt->GetOutputPort());
+	else if (o.clamped && o.drapePD)     m->SetInputData(o.drapePD);   // a clamped line is drawn from its drape
 	else                                 m->SetInputData(o.baseLine);
 	if (s && s->globe) globeAttachActor(s, o.actor, true);
 }
