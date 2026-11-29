@@ -776,6 +776,10 @@ static void polyDrapeCorners(Scene *s, const std::vector<std::array<double,3>> &
 	const int m = (int)corners.size();
 	if (m == 0) return;
 	const bool canDrape = !s->gridZ.empty();
+	// Heights from the surface AS DRAWN (the tiles on screen, on the grid's side of the dateline) — the
+	// one sampler a clamped line's drape uses too (DrawnSampler, 55_lineprops.cpp). The full-res grid
+	// left the outline off the coarser mesh on screen, by however much the zscale magnified.
+	DrawnSampler surf(s);
 	double spacing = 0.0;
 	if (canDrape) {
 		const double sx = std::abs(s->gdx), sy = std::abs(s->gdy);
@@ -793,12 +797,12 @@ static void polyDrapeCorners(Scene *s, const std::vector<std::array<double,3>> &
 			const double t = (double)k / nsub;
 			const double x = a[0] + t * dx, y = a[1] + t * dy;
 			double z = a[2] + t * (b[2] - a[2]);    // straight-segment fallback
-			if (canDrape) { const double h = sampleZ(s, x, y); if (!std::isnan(h)) z = h; }
+			if (canDrape) { const double h = surf.at(x, y); if (!std::isnan(h)) z = h; }
 			out.push_back({ x, y, z });
 		}
 	}
 	auto last = corners[m - 1];                     // the final corner — drape it too (else it floats
-	if (canDrape) { const double h = sampleZ(s, last[0], last[1]); if (!std::isnan(h)) last[2] = h; }
+	if (canDrape) { const double h = surf.at(last[0], last[1]); if (!std::isnan(h)) last[2] = h; }
 	out.push_back(last);                            // at the previous corner's z, off the ground)
 }
 
@@ -910,8 +914,9 @@ static void polyRebuildFill(Scene *s, Polygon &pg) {
 	double spacing = 0.0;
 	if (canDrape) { const double sx = std::abs(s->gdx), sy = std::abs(s->gdy);
 		spacing = (sx > 0 && sy > 0) ? std::min(sx, sy) : std::max(sx, sy); }
+	DrawnSampler surf(s);                              // the face stands on the surface its outline does
 	auto drapeZ = [&](double x, double y) -> double {
-		if (canDrape) { const double h = sampleZ(s, x, y); if (!std::isnan(h)) return h; }
+		if (canDrape) { const double h = surf.at(x, y); if (!std::isnan(h)) return h; }
 		return 0.0;
 	};
 

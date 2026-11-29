@@ -337,6 +337,9 @@ static void mbnavadjustMenuOpen(QWidget *win, Scene *s);
 #include <vtkTooltipItem.h>
 #include <vtkContextMouseEvent.h>
 #include <vtkObjectFactory.h>
+#include <vtkOpenGLTexture.h>        // GreyTexture (10_geometry.cpp): 1-byte pictures as 1-channel GPU textures
+#include <vtkOpenGLRenderWindow.h>
+#include <vtkTextureObject.h>
 
 // --- F3D-style shading (Tier 1: light rig + post passes, no assets) ----------
 #include <vtkLightKit.h>

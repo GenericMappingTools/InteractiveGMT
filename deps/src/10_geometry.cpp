@@ -1134,6 +1134,7 @@ struct Polygon {
 	std::string srcSrs; std::vector<double> srcXY;  // the system its x,y were drawn in + those x,y (2 per vertex), kept the first time the window changes system under it (sceneRecrossVectors)
 	bool   clamped = false;                  // draped on the terrain (see Overlay::clamped — same toggle,
 	std::vector<double> zClampSave;          // same one function, offered on every vector element's handle)
+	size_t drapeSig = 0;                     // on-screen tile set its outline was draped on (sceneRedrapeClamped)
 	std::string groupName;                   // when non-empty, polys sharing it fold under ONE collapsible Scene Objects node (e.g. "Slip model" — Import Model Slip patches)
 	bool closed = true;                      // closed ring (polygon/rect/circle) vs open chain (polyline)
 	bool zIsPlaceholder = false;             // the caller's data had no Z (every z sent was the 0 filler):
@@ -4189,6 +4190,116 @@ static void gridCopyToCM(std::vector<float> &dst, const float *z, int nx, int ny
 // that the extra triangles are invisible and cost only time (4 M measured ~0.7 s more per grid add).
 static const long long kMeshNodeBudget = 1500000;
 
+// A ONE-BYTE PICTURE (a grey band, a mask) AS A ONE-CHANNEL GPU TEXTURE. VTK 9.6's own loader
+// (vtkOpenGLTexture::Load) sends every texture of fewer than 3 components through MapScalarsToColors,
+// SetColorModeToDirectScalars or not: it keeps an RGBA copy (4 B/px) inside the vtkTexture and uploads
+// RGBA. Measured 2026-11-29: a 7000 x 7000 one-byte picture cost +547 MB at its first render, 12x its
+// own 47 MB. VTK's mapper draws a 1-channel texture object as grey (and a 2-channel one as grey + alpha)
+// by itself — vtkOpenGLPolyDataMapper reads `GetComponents()` — so only the upload needs replacing:
+// when the input is unsigned char with 1 or 2 components, this uploads the bytes as they are (GL_R8 /
+// GL_RG8) whenever VTK's loader would have rebuilt the texture, then hands over to that loader, which
+// finds nothing to rebuild and does the rest (activation, blending) as always. Anything else (RGB,
+// RGBA, other types) is VTK's own path, untouched. VTK itself is not modified.
+class GreyTexture : public vtkOpenGLTexture {
+public:
+	static GreyTexture *New();
+	vtkTypeMacro(GreyTexture, vtkOpenGLTexture);
+	void Load(vtkRenderer *ren) override {
+		vtkImageData *in = this->GetInput();
+		vtkDataArray *sc = in ? in->GetPointData()->GetScalars() : nullptr;
+		const int nc = sc ? sc->GetNumberOfComponents() : 0;
+		if (!this->ExternalTextureObject && !this->CubeMap && !this->IsDepthTexture && sc &&
+		    sc->GetDataType() == VTK_UNSIGNED_CHAR && (nc == 1 || nc == 2)) {
+			auto *renWin = static_cast<vtkOpenGLRenderWindow*>(ren->GetRenderWindow());
+			const vtkMTimeType t = this->LoadTime.GetMTime();
+			if (this->GetMTime() > t || in->GetMTime() > t || this->RenderWindow == nullptr ||
+			    renWin->GetGenericContext() != this->RenderWindow->GetGenericContext() ||
+			    renWin->GetContextCreationTime() > this->LoadTime) {
+				int dims[3];
+				in->GetDimensions(dims);
+				this->RenderWindow = renWin;
+				if (!this->TextureObject) this->TextureObject = vtkTextureObject::New();
+				this->TextureObject->SetUseSRGBColorSpace(this->GetUseSRGBColorSpace());
+				this->TextureObject->ResetFormatAndType();
+				this->TextureObject->SetContext(renWin);
+				this->TextureObject->Create2DFromRaw(dims[0], dims[1], nc, VTK_UNSIGNED_CHAR, sc->GetVoidPointer(0));
+				const int f = this->Interpolate ? vtkTextureObject::Linear : vtkTextureObject::Nearest;
+				this->TextureObject->SetMinificationFilter(f);
+				this->TextureObject->SetMagnificationFilter(f);
+				const int w = this->GetWrap() == vtkTexture::Repeat ? vtkTextureObject::Repeat :
+				              this->GetWrap() == vtkTexture::MirroredRepeat ? vtkTextureObject::MirroredRepeat :
+				              vtkTextureObject::ClampToEdge;
+				this->TextureObject->SetWrapS(w);
+				this->TextureObject->SetWrapT(w);
+				this->TextureObject->SetWrapR(w);
+				this->LoadTime.Modified();
+			}
+		}
+		vtkOpenGLTexture::Load(ren);
+	}
+protected:
+	GreyTexture() = default;
+	~GreyTexture() override = default;
+};
+vtkStandardNewMacro(GreyTexture);
+
+// THE texture for an image (dropped, derived, a drape): GreyTexture, so a one-byte picture stays one
+// byte on the GPU; RGB(A) pictures go through VTK's loader exactly as a plain vtkTexture would.
+static vtkSmartPointer<vtkTexture> newImageTexture() {
+	return vtkSmartPointer<vtkTexture>::Take(GreyTexture::New());
+}
+
+// IMAGE-TEXTURE BUDGET — the image counterpart of kMeshNodeBudget. An image's texture is uploaded to the
+// graphics card, and that upload is what costs: measured 2026-11-29 on a 7000 x 7000 picture, the first
+// render committed +360 MB for an RGBA texture (2x its size) and +547 MB for a ONE-byte grey/mask one
+// (12x), on integrated graphics all of it ordinary RAM charged to iGMT. A screen shows ~2-3 M pixels,
+// so a texture past this side is invisible detail paid for in memory. The FULL-RESOLUTION image stays
+// with the host (readout, computations, Save), exactly as a grid keeps its full z beside a capped mesh.
+static const int kImageTexMax = 4096;
+
+// The pixels to hand to the GPU for an image of iw x ih pixels, `nb` bytes each (row 0 = south, as
+// every texture buffer here): `img` itself when its long side fits kImageTexMax, else an AREA-AVERAGED
+// copy in `buf`, no larger than kImageTexMax on its long side, and iw/ih are set to that copy's size.
+// Each output texel averages exactly the source pixels whose span it covers, so the picture keeps its
+// place on its bounding box. With an alpha band (nb 2 or 4) the colour is averaged weighted by alpha —
+// a transparent pixel's hidden colour never bleeds into a visible edge (see _alpha_bleed!, drape.jl).
+static const unsigned char *capImageTexture(const unsigned char *img, int &iw, int &ih, int nb,
+                                            std::vector<unsigned char> &buf) {
+	if (!img || iw <= 0 || ih <= 0 || nb <= 0 || nb > 4 || std::max(iw, ih) <= kImageTexMax) return img;
+	const double sc = (double)kImageTexMax / std::max(iw, ih);
+	const int ow = std::max(1, (int)std::lround(iw * sc)), oh = std::max(1, (int)std::lround(ih * sc));
+	buf.assign((size_t)ow * oh * nb, 0);
+	const bool hasA = (nb == 2 || nb == 4);
+	const int nc = hasA ? nb - 1 : nb;                 // colour channels (alpha is the last band)
+	for (int r = 0; r < oh; ++r) {
+		const int y0 = (int)((long long)r * ih / oh);
+		const int y1 = std::max(y0 + 1, (int)((long long)(r + 1) * ih / oh));
+		for (int c = 0; c < ow; ++c) {
+			const int x0 = (int)((long long)c * iw / ow);
+			const int x1 = std::max(x0 + 1, (int)((long long)(c + 1) * iw / ow));
+			unsigned long long acc[4] = { 0, 0, 0, 0 }, accw[3] = { 0, 0, 0 }, wsum = 0;
+			for (int y = y0; y < y1; ++y) {
+				const unsigned char *p = img + ((size_t)y * iw + x0) * nb;
+				for (int x = x0; x < x1; ++x, p += nb) {
+					for (int k = 0; k < nb; ++k) acc[k] += p[k];
+					if (hasA) {
+						const unsigned a = p[nb - 1];
+						wsum += a;
+						for (int k = 0; k < nc; ++k) accw[k] += (unsigned long long)p[k] * a;
+					}
+				}
+			}
+			const unsigned long long n = (unsigned long long)(y1 - y0) * (x1 - x0);
+			unsigned char *o = buf.data() + ((size_t)r * ow + c) * nb;
+			for (int k = 0; k < nb; ++k) o[k] = (unsigned char)((acc[k] + n / 2) / n);
+			if (hasA && wsum > 0)
+				for (int k = 0; k < nc; ++k) o[k] = (unsigned char)((accw[k] + wsum / 2) / wsum);
+		}
+	}
+	iw = ow;  ih = oh;
+	return buf.data();
+}
+
 static vtkSmartPointer<vtkPolyData> makeGridFromArray(const float *z, int nx, int ny,
 													  double x0, double x1,
 													  double y0, double y1,
@@ -6277,6 +6388,8 @@ static double sceneZRef(Scene *s) {
 //
 // Symbol layers are NOT here: their glyphs must not be warped by the transform (a volcano is a glyph,
 // not geography), so their POINTS are moved instead — symbolApplyZ, one line further down applyVE.
+static bool sceneHasRealGrid(Scene *s);     // 55_lineprops.cpp: a grid to stand on (not an image placeholder)
+
 static void sceneGlobeSync(Scene *s) {
 	if (!s) return;
 	const bool on = s->globe;
@@ -6293,8 +6406,13 @@ static void sceneGlobeSync(Scene *s) {
 	globeAttachActor(s, s->profLine, on, true);
 	globeAttachActor(s, s->profMark, on, true);
 	globeAttachActor(s, s->rbHL, on, true);
+	// A POLYGON STANDS ON THE GROUND WHENEVER THERE IS GROUND: polyRebuildLine drapes its outline
+	// (polyDrapeCorners) and polyRebuildFill drapes its face node by node, whether or not "Clamp to
+	// ground" was ticked, so both already carry the terrain's z — lifting them to the raster ceiling as
+	// well is what left a drawn polygon hanging far above the globe.
+	const bool ground = sceneHasRealGrid(s);
 	for (auto &pg : s->polys) {
-		const int pv = pg.clamped ? VEC_GND : VEC_FLAT;         // same question, asked of the polygon
+		const int pv = (pg.clamped || ground) ? VEC_GND : VEC_FLAT;
 		globeAttachActor(s, pg.line, on, pv);      globeAttachActor(s, pg.fill, on, pv);
 		globeAttachActor(s, pg.faultPlane, on, VEC_FLAT);  globeAttachActor(s, pg.faultPlane3D, on, VEC_FLAT);
 		globeAttachActor(s, pg.faultArrows, on, VEC_FLAT);

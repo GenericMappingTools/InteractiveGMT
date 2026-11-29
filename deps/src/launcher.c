@@ -2041,16 +2041,48 @@ static void report_startup_failure(const char *root, const char *julia)
  * Exit code 0 = the user closed iGMT: the log is deleted and nothing is shown. Any other code: the
  * tail of the log from Julia's crash banner on ("Please submit a bug report..." / "Exception:" /
  * "signal (" / "ERROR:"), or the plain tail when no banner is there. The log is kept as evidence. */
+/* The native stack crashreport.cpp wrote for julia process `pid` (session_<pid>\stack.txt in
+ * %USERPROFILE%\.gmt\igmt_crashes, see src/crashreport.jl): the exception line and the faulting thread's
+ * frames, module+offset, without the module list after them. A fault in native code on a thread Julia
+ * does not own (Qt, VTK, TBB, GDAL workers) never reaches Julia's crash banner, so julia's log can hold
+ * nothing at all - then this is the only trace there is, and the box must show it. */
+static void read_native_stack(DWORD pid, char *out, size_t n)
+{
+	wchar_t path[MAX_PATH + 80];
+	const wchar_t *home = _wgetenv(L"USERPROFILE");
+	char line[600];
+	size_t k = 0, l;
+	FILE *f;
+
+	out[0] = 0;
+	if (!home || !*home) return;
+	_snwprintf(path, sizeof(path) / sizeof(path[0]), L"%ls\\.gmt\\igmt_crashes\\session_%lu\\stack.txt",
+	           home, (unsigned long)pid);
+	path[sizeof(path) / sizeof(path[0]) - 1] = 0;
+	if ((f = _wfopen(path, L"rb")) == NULL) return;
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, "modules", 7) == 0) break;          /* the frames are over */
+		l = strlen(line);
+		if (k + l + 1 >= n) break;
+		memcpy(out + k, line, l + 1);
+		k += l;
+	}
+	fclose(f);
+	while (k && (out[k - 1] == '\n' || out[k - 1] == '\r')) out[--k] = 0;
+}
+
 static void watch_julia(const char *julia)
 {
-	static char buf[24000];
-	char msg[26000];
-	DWORD code = 0;
+	static char buf[24000], stack[6000];
+	static char msg[32000];
+	DWORD code = 0, pid;
 	const char *start, *p;
 	static const char *marks[] = { "Please submit a bug report", "Exception:", "signal (", "ERROR:" };
 	size_t i;
+	int banner = 0;
 
 	if (!g_child) return;
+	pid = GetProcessId(g_child);
 	WaitForSingleObject(g_child, INFINITE);
 	if (!GetExitCodeProcess(g_child, &code)) code = 1;
 	CloseHandle(g_child);
@@ -2068,13 +2100,24 @@ static void watch_julia(const char *julia)
 		if (last) {
 			while (last > buf && last[-1] != '\n') last--;   /* from the start of that line */
 			start = last;
+			banner = 1;
 			break;
 		}
 	}
+	/* No crash banner from Julia: the fault was in native code Julia never saw. The native stack, when
+	 * there is one, goes in the box FIRST (it is the trace); the log's tail follows as context. */
+	read_native_stack(pid, stack, sizeof(stack));
 	if (!start[0]) start = "Julia wrote nothing before it died.";
-	snprintf(msg, sizeof(msg),
-	         "iGMT crashed (julia exit code 0x%08lX).\n\n%s\n\nJulia used: %s\nFull log: %s",
-	         (unsigned long)code, start, julia, g_julia_log[0] ? g_julia_log : "(none)");
+	if (!banner && stack[0])
+		snprintf(msg, sizeof(msg),
+		         "iGMT crashed (julia exit code 0x%08lX).\n\nNative stack:\n%s\n\nEnd of julia's log:\n%s\n\n"
+		         "Julia used: %s\nFull log: %s\nA crash report is offered at the next start of iGMT.",
+		         (unsigned long)code, stack, start, julia, g_julia_log[0] ? g_julia_log : "(none)");
+	else
+		snprintf(msg, sizeof(msg),
+		         "iGMT crashed (julia exit code 0x%08lX).\n\n%s\n\nJulia used: %s\nFull log: %s\n"
+		         "A crash report is offered at the next start of iGMT.",
+		         (unsigned long)code, start, julia, g_julia_log[0] ? g_julia_log : "(none)");
 	error_popup("iGMT crashed", msg);
 }
 #endif

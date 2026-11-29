@@ -30230,10 +30230,10 @@ static void buildSceneContent(Scene *s, vtkSmartPointer<vtkPolyData> pd,
 		tex_img->SetDimensions(iw, ih, 1);
 		tex_img->AllocateScalars(VTK_UNSIGNED_CHAR, ibands);
 		memcpy(tex_img->GetScalarPointer(), img, (size_t)iw * ih * ibands);
-		vtkNew<vtkTexture> tex;
+		vtkSmartPointer<vtkTexture> tex = newImageTexture();   // a one-byte picture stays one byte (GreyTexture, 10_geometry.cpp)
 		tex->SetInputData(tex_img);
 		tex->InterpolateOn();
-		tex->SetColorModeToDirectScalars();   // the bytes AS THEY ARE (no RGBA copy of a 1-band picture: see gmtvtk_add_surface_h)
+		tex->SetColorModeToDirectScalars();   // the bytes AS THEY ARE for RGB(A) (a 1-band picture: GreyTexture)
 
 		// Image overlay. The canvas spans the WHOLE grid bbox with alpha 0 outside the
 		// image footprint, so only the grid ∩ image area is painted; the CPT-coloured

@@ -603,25 +603,45 @@ static vtkSmartPointer<vtkPolyData> vtkioResolvePolyData(Scene *s, const std::st
 	return vtkPolyData::SafeDownCast(a->GetMapper()->GetInput());
 }
 
-// The RGB(A) raster behind an IMAGE layer, straight off the texture it is drawn with — already a
-// vtkImageData, so a .vti save writes exactly the pixels on screen. Null when `name` is not an image.
-static vtkSmartPointer<vtkImageData> vtkioResolveImage(Scene *s, const std::string &name) {
-	if (!s) return nullptr;
-	vtkTexture *t = nullptr;
-	if (name.empty() || name == s->surfName) {
-		if (s->drape) t = s->drape->GetTexture();
+// An IMAGE is never written from here: its texture is the SCREEN copy (capped at kImageTexMax, without
+// georeference), not the image. Image VTK saves go to Julia (saveObjectDialog), which holds the image at
+// full resolution and writes it through gmtvtk_write_vtk_image below.
+//
+// `buf` is w*h pixels of nb bytes, row 0 = SOUTH, x fastest (VTK's own order); point (i, j) sits at
+// (ox + i*dx, oy + j*dy) — the pixel centres. code "vtk_vti" = XML ImageData, "vtk_legacy" = legacy .vtk.
+// Returns 1 when written.
+extern "C" __declspec(dllexport) int gmtvtk_write_vtk_image(const char *path, const char *code,
+                                                          const unsigned char *buf, int w, int h, int nb,
+                                                          double ox, double oy, double dx, double dy) {
+	if (!path || !code || !buf || w < 1 || h < 1 || nb < 1 || nb > 4) return 0;
+	vtkNew<vtkImageData> im;
+	im->SetDimensions(w, h, 1);
+	im->SetOrigin(ox, oy, 0.0);
+	im->SetSpacing(dx, dy, 1.0);
+	vtkNew<vtkUnsignedCharArray> arr;
+	arr->SetName("image");
+	arr->SetNumberOfComponents(nb);
+	arr->SetNumberOfTuples((vtkIdType)w * h);
+	memcpy(arr->GetPointer(0), buf, (size_t)w * h * nb);
+	im->GetPointData()->SetScalars(arr);
+	if (std::strcmp(code, "vtk_vti") == 0) {
+		vtkNew<vtkXMLImageDataWriter> wr;
+		wr->SetFileName(path);
+		wr->SetInputData(im);
+		wr->SetDataModeToBinary();
+		return wr->Write() != 0 ? 1 : 0;
 	}
-	else {
-		for (auto &ex : s->extras) {
-			if (ex.name != name) continue;
-			t = ex.tex ? ex.tex.Get() : (ex.actor ? ex.actor->GetTexture() : nullptr);
-			break;
-		}
+	if (std::strcmp(code, "vtk_legacy") == 0) {
+		vtkNew<vtkDataSetWriter> wr;
+		wr->SetFileName(path);
+		wr->SetFileTypeToBinary();
+		wr->SetInputData(im);
+		return wr->Write() != 0 ? 1 : 0;
 	}
-	return t ? vtkImageData::SafeDownCast(t->GetInput()) : nullptr;
+	return 0;
 }
 
-// Write the named object in the requested VTK format. `code` is the Save dialog's format code
+// Write the named GRID or MESH in the requested VTK format. `code` is the Save dialog's format code
 // ("vtk_vti" / "vtk_vtp" / "vtk_legacy"). false + `err` when there is nothing of that shape to write.
 static bool vtkioSaveObject(Scene *s, const std::string &name, const std::string &code,
                             const std::string &path, std::string &err) {
@@ -631,11 +651,9 @@ static bool vtkioSaveObject(Scene *s, const std::string &name, const std::string
 	const bool haveGrid = vtkioResolveGrid(s, name, z, nx, ny, x0, x1, y0, y1);
 
 	if (code == "vtk_vti") {
-		// A grid layer writes its z as a float scalar; an IMAGE layer writes its texture's own RGB(A)
-		// raster. Both are vtkImageData, so one format entry covers the grid and the image Save lists.
-		vtkSmartPointer<vtkImageData> im = haveGrid ? vtkioGridToImage(*z, nx, ny, x0, x1, y0, y1, name)
-		                                            : vtkioResolveImage(s, name);
-		if (!im) { err = "no grid or image raster in this layer (a mesh saves as .vtp)"; return false; }
+		// A grid layer writes its z as a float scalar (an image is written by Julia: see above).
+		if (!haveGrid) { err = "no grid in this layer (a mesh saves as .vtp)"; return false; }
+		vtkSmartPointer<vtkImageData> im = vtkioGridToImage(*z, nx, ny, x0, x1, y0, y1, name);
 		vtkNew<vtkXMLImageDataWriter> w;
 		w->SetFileName(path.c_str());
 		w->SetInputData(im);
@@ -655,9 +673,7 @@ static bool vtkioSaveObject(Scene *s, const std::string &name, const std::string
 		vtkNew<vtkDataSetWriter> w;                       // legacy .vtk takes either dataset kind
 		w->SetFileName(path.c_str());
 		w->SetFileTypeToBinary();
-		vtkSmartPointer<vtkImageData> img = haveGrid ? nullptr : vtkioResolveImage(s, name);
-		if (haveGrid)   w->SetInputData(vtkioGridToImage(*z, nx, ny, x0, x1, y0, y1, name));
-		else if (img)   w->SetInputData(img);
+		if (haveGrid) w->SetInputData(vtkioGridToImage(*z, nx, ny, x0, x1, y0, y1, name));
 		else {
 			vtkSmartPointer<vtkPolyData> pd = vtkioResolvePolyData(s, name);
 			if (!pd) { err = "nothing renderable in this layer to write"; return false; }

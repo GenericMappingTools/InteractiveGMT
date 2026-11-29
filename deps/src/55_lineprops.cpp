@@ -1486,6 +1486,26 @@ static double tileHeightAt(const TileLat &L, double x, double y) {
 	return pa[2] + u * (pc[2] - pd[2]) + v * (pd[2] - pa[2]);
 }
 
+// THE HEIGHT OF THE SURFACE AS DRAWN at (x, y): the tile on screen there, on the grid's own side of the
+// dateline, else the active grid itself. One sampler for every vector that drapes — a clamped line's
+// drape (lineDrapeHeights) and a polygon's outline (polyDrapeCorners) — so the two can never stand on
+// different surfaces. Holds its tile cache for as many samples as the caller takes.
+struct DrawnSampler {
+	Scene *s;
+	DrawnSurf ds;
+	bool have = false;
+	std::map<vtkPolyData *, TileLat> cache;
+	explicit DrawnSampler(Scene *sc) : s(sc) { have = drawnSurfOf(s, ds); }
+	double at(double x, double y) {
+		const double gx = lonOntoGrid(s, x);
+		double h = std::numeric_limits<double>::quiet_NaN();
+		if (have)
+			if (vtkPolyData *t = drawnTileAt(s, ds, (gx - ds.x0) / ds.dx, (y - ds.y0) / ds.dy))
+				h = tileHeightAt(tileLatOf(t, cache), gx, y);
+		return std::isnan(h) ? sampleActiveZ(s, gx, y) : h;
+	}
+};
+
 // Re-read every drape vertex's height off the tiles on screen. Where no tile answers (off the grid, a
 // NaN hole, an untiled grid) the vertex keeps its grid height (drapeZ0).
 static void lineDrapeHeights(Scene *s, Overlay &o, const DrawnSurf *ds, size_t sig,
@@ -1642,7 +1662,8 @@ static void sceneRedrapeClamped(Scene *s) {
 	if (!s) return;
 	bool any = false;
 	for (auto &o : s->overlays) if (o.clamped && o.drapePD) { any = true;  break; }
-	if (!any) return;
+	const bool polyGround = !s->polys.empty() && sceneHasRealGrid(s);
+	if (!any && !polyGround) return;
 	DrawnSurf ds;
 	const bool have = drawnSurfOf(s, ds);
 	const size_t sig = have ? drawnSurfSig(s, ds) : 0;
@@ -1655,6 +1676,11 @@ static void sceneRedrapeClamped(Scene *s) {
 		else if (o.drapeSig != sig)
 			lineDrapeHeights(s, o, have ? &ds : nullptr, sig, cache);
 	}
+	// A polygon's outline is draped by its own rebuild (polyRebuildLine -> polyDrapeCorners, which reads
+	// the same DrawnSampler): re-run it when the tiles it was laid on have been replaced.
+	if (polyGround)
+		for (auto &pg : s->polys)
+			if (pg.line && pg.drapeSig != sig) { pg.drapeSig = sig;  polyRebuildLine(s, pg); }
 }
 
 // The GROUP half: clamp/unclamp every member of an overlay group at once — "Plate boundaries PB" is

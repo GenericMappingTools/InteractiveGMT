@@ -1866,8 +1866,9 @@ static const SaveFmt kGridFmts[] = {
 	{ "VTK XML PolyData",  "vtk_vtp",    "VTK XML PolyData (*.vtp)",      ".vtp" },
 	{ "VTK legacy",        "vtk_legacy", "VTK legacy (*.vtk)",            ".vtk" },
 };
-// Images always go through GMT.gdalwrite (driver by extension) — except the VTK entries, which
-// write the layer's own texture raster as a vtkImageData (same in-process path as the grid case).
+// Images always go to Julia: GMT.gdalwrite (driver by extension), and the two VTK entries through
+// gmtvtk_write_vtk_image (87_vtkio.cpp) — from the full-resolution image Julia holds, never from the
+// layer's screen texture (capped at kImageTexMax and without georeference).
 static const SaveFmt kImageFmts[] = {
 	{ "GeoTIFF",           "gtiff",      "GeoTIFF (*.tiff *.tif)",        ".tiff" },
 	{ "JPEG2000",          "jp2",        "JPEG2000 (*.jp2)",              ".jp2" },
@@ -1982,7 +1983,11 @@ static void saveObjectDialog(Scene *s, const char *kind, const QString &name) {
 	// missing; only the GMT/GDAL formats need it. The check therefore moves below the format choice.
 	SaveFormatDialog dlg(s ? s->win : nullptr, isGrid, name, isMesh);
 	if (dlg.exec() != QDialog::Accepted || dlg.path.isEmpty()) return;
-	if (vtkioIsVtkSaveCode(dlg.code)) {
+	// An IMAGE in a VTK format goes to Julia like every other image format: Julia holds the image at
+	// full resolution with its georeference, while what the viewer holds is only its screen texture
+	// (capped at kImageTexMax, 10_geometry.cpp). Julia writes it through gmtvtk_write_vtk_image.
+	const bool isImage = (QString(kind) == QLatin1String("image"));
+	if (vtkioIsVtkSaveCode(dlg.code) && !isImage) {
 		std::string err;
 		if (vtkioSaveObject(s, name.toStdString(), dlg.code.toStdString(), dlg.path.toStdString(), err)) {
 			if (s && s->win) s->win->statusBar()->showMessage("Saved " + dlg.path, 4000);

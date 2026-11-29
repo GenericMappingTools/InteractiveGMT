@@ -472,7 +472,8 @@ end
 # Kept separate from the callback so the whole compute path is testable without a live window.
 function _gridcalc_eval(objs::Vector{Tuple{String,GMTgrid}}, files::Dict{String,String}, expr::AbstractString;
                         rgbs::Vector{Tuple{String,GMTimage}} = Tuple{String,GMTimage}[],
-                        alias::Union{Nothing,Base.RefValue{Tuple{String,String}}} = nothing)
+                        alias::Union{Nothing,Base.RefValue{Tuple{String,String}}} = nothing,
+                        operands::Union{Nothing,Vector{String}} = nothing)
 	objs = _gc_with_reference(objs, files, expr)
 	ref = objs[1][2]
 	# Each name becomes a generated variable, the grid behind it read (and geometry-checked) the first
@@ -544,6 +545,10 @@ function _gridcalc_eval(objs::Vector{Tuple{String,GMTgrid}}, files::Dict{String,
 	isempty(badname) || throw(_GcRejected(badname))
 	isempty(vars) && throw(_GcRejected("the expression uses no grid (nothing to compute)"))
 	alias === nothing || (alias[] = _gc_alias_name(code, Dict{Symbol,String}(v => nm for (nm, v) in vars)))
+	# the operand names in the order they first appear in the expression (the `_gcN` numbers follow the
+	# substitution passes, longest name first, not the reading order)
+	operands === nothing || append!(operands, first.(sort(collect(vars);
+		by = p -> something(findfirst(Regex(String(p[2]) * "(?!\\d)"), code), 0:0)[1])))
 
 	# CHECK before computing: parse, then give every piece a kind (grid / mask / number) and refuse
 	# an operator handed the wrong one — `&` on a grid, `>` on a mask — with a message saying which
@@ -587,6 +592,15 @@ _gc_mask_kind(k::Symbol) = k === :mask || k === :bool
 # no temporary array is ever made. The operands arrive as ARGUMENTS of the compiled function, so it is
 # specialised on their concrete types (a `_GcF32` view, a `_GcAs` index, a plain buffer) — a tight loop.
 function _gc_run!(out::Vector, ex, m::Module, arrays::Vector{Pair{Symbol,Any}})
+	# The kernel reads every operand at every index of `out` under @inbounds: an operand with fewer
+	# elements would be read past its end — an access violation that kills the process, not a
+	# BoundsError. The geometry check (`_gc_same_geom`) compares dims from the COORDINATES, never the
+	# buffers, so the buffers are checked here, at the one door every evaluation passes through.
+	for (_, z) in arrays
+		length(z) == length(out) ||
+			throw(_GcRejected("an operand holds $(length(z)) values but the result needs $(length(out)): " *
+			                  "its data does not match its own limits/increments, so it cannot be combined node by node"))
+	end
 	vs   = Symbol[v for (v, _) in arrays]
 	body = _gc_at(ex, Set(vs))
 	f = Core.eval(m, :(function (_gc_out, $(vs...))
@@ -815,6 +829,133 @@ function _gc_commit_rgb!(scene::Ptr{Cvoid}, I::GMTimage, name::String)::Cint
 	return Cint(1)
 end
 
+# ---- A result too big to DISPLAY. The calculation itself only allocates the result (`_gc_run!`); it
+# is putting a whole Landsat scene ON SCREEN, beside the bands already shown, that can exhaust the
+# memory, and an allocation failing inside the viewer kills the process. So before the result goes to
+# the window its display cost is compared with the free memory, and when it does not fit the user is
+# offered to write it to a file instead.
+
+# :grid (a Float32 grid), :mask (a Bool image) or :rgb (an RGB image): what the result IS, which decides
+# how it is written and under which extension.
+_gc_result_kind(z)::Symbol = z isa GMTimage ? :rgb : eltype(z) == Bool ? :mask : :grid
+_gc_nodes(z)::Int = z isa GMTimage ? size(z.image, 1) * size(z.image, 2) : length(z)
+
+# Bytes the display still has to allocate for a result (the result itself already exists). MEASURED
+# 2026-11-29, peak commit of the process while a result was added to a window holding one grid and
+# rendered: a GRID cost ~230-320 MB whether it had 16 M or 49 M nodes — its mesh is capped at
+# kMeshNodeBudget nodes (10_geometry.cpp), so the cost is nearly all fixed (≤ 5 B/node on top); a MASK
+# of 49 M pixels cost 689 MB at peak (14.7 B/pixel), 11 B/pixel kept — the image path makes per-pixel
+# copies. An RGB result of 49 M pixels cost 941 MB (20.1 B/pixel), all of it kept after the render.
+const _GC_DISPLAY_FIXED = 320 * 2^20
+const _GC_DISPLAY_PER_NODE = Dict(:grid => 6, :mask => 8, :rgb => 21)    # mask: user's figure (2026-11-29)
+_gc_display_need(z)::Int = _GC_DISPLAY_FIXED + _GC_DISPLAY_PER_NODE[_gc_result_kind(z)] * _gc_nodes(z)
+
+# The free memory the check compares with. A Ref so a test can pretend to be a small machine.
+const _GC_FREE_MEMORY = Ref{Function}(() -> Int(Sys.free_memory()))
+# Tests: answers for the two dialogs (nothing = ask the user). `:cancel`, or the path to write.
+const _GC_DISK_ANSWER = Ref{Union{Nothing,Symbol,String}}(nothing)
+
+_gc_gb(b::Real) = string(round(b / 2^30; digits = 1), " GB")
+
+# The proposed file name for a result written to disk: the operands' common name — two Landsat bands
+# `LC09_…_SR_B4.TIF` and `LC09_…_SR_B5.TIF` share `LC09_…_SR`, the shared band letter being cut back
+# to the last separator — plus what the result is. No usable common part: `gridcalc`.
+function _gc_default_stem(names::Vector{String}, kind::Symbol)::String
+	stems = String[splitext(n)[1] for n in names if !isempty(n)]
+	p = isempty(stems) ? "" : stems[1]
+	for s in stems[2:end]
+		k = 0
+		for (a, b) in zip(p, s)
+			a == b || break
+			k += ncodeunits(a)
+		end
+		p = p[1:k]
+	end
+	if length(unique(stems)) > 1                          # a partial word left by different operands
+		k = findlast(c -> c in "_-. ", p)
+		p = k === nothing ? "" : p[1:prevind(p, k)]
+	end
+	p = strip(replace(p, r"[^\w\-.]" => "_"), ['_', '-', '.', ' '])
+	tail = kind === :mask ? "mask" : kind === :rgb ? "rgb" : "calc"
+	return length(p) >= 3 ? string(p, "_", tail) : (kind === :grid ? "gridcalc" : "gridcalc_" * tail)
+end
+
+# The extension, and the Save dialog's filter, for what is being written. An IMAGE (a mask, an RGB
+# picture) is a GeoTIFF. A GRID computed from satellite bands (UInt16 DNs, or band files that are
+# GeoTIFFs) stays a GeoTIFF like its bands — a Float32 one, readable by every GIS; any other grid is
+# netCDF, GMT's own grid format.
+function _gc_default_ext(kind::Symbol, names::Vector{String}, fromband::Bool)::String
+	kind === :grid || return ".tiff"
+	fromtif = any(n -> lowercase(splitext(n)[2]) in (".tif", ".tiff"), names)
+	return (fromband || fromtif) ? ".tiff" : ".nc"
+end
+function _gc_save_filter(kind::Symbol, ext::String)::String
+	kind === :grid || return "GeoTIFF image (*.tiff *.tif);;All files (*)"
+	f = ["GeoTIFF grid (*.tiff *.tif)", "netCDF grid (*.nc)", "Surfer grid (*.grd)"]
+	ext == ".nc" && (f = f[[2, 1, 3]])
+	return join(f, ";;") * ";;All files (*)"
+end
+
+# Write the result to `path` through the same writers File > Save uses (`_save_grid` / `_save_image`):
+# a grid on the reference grid's geometry, a mask as the Bool image the window would have shown, an
+# RGB picture as it is. A name with no extension gets `ext`.
+function _gc_write_result(path::String, z, kind::Symbol, ref::GMTgrid, ext::String, command::String)::String
+	path = _ensure_ext(path, ext, nothing)
+	pe = lowercase(splitext(path)[2])
+	if kind === :grid
+		G = GMT.mat2grid(eltype(z) == Float32 ? z : Float32.(z), ref)
+		_grid_command!(G, command)
+		_save_grid(G, pe == ".nc" ? "nc" : pe == ".grd" ? "surfer" : "gtiff", path)
+	elseif kind === :mask
+		_save_image(_bool_mask(_gc_mask_image(z, ref)), "gtiff", path)
+	else
+		_save_image(z, "gtiff", path)
+	end
+	return path
+end
+
+# The offer: a question (write to a file, or cancel), the Save dialog with the proposed name in the
+# band files' folder (or the remembered one), the write under the busy notice. Returns 2 ("already
+# told") in every case: nothing new is in the window, so the dialog has nothing to refresh.
+function _gc_offer_disk(scene::Ptr{Cvoid}, z, kind::Symbol, ref::GMTgrid, ops::Vector{String},
+                        files::Dict{String,String}, expr::AbstractString, legend::String, need::Int, free::Int,
+                        fromband::Bool)::Cint
+	nx, ny = _grid_dims(ref)
+	what = kind === :grid ? "grid" : kind === :mask ? "mask" : "RGB image"
+	ext  = _gc_default_ext(kind, ops, fromband)
+	stem = _gc_default_stem(ops, kind)
+	dirs = [dirname(files[n]) for n in ops if haskey(files, n)]      # the band files' own folder, if any
+	seed = isempty(dirs) ? stem * ext : joinpath(first(dirs), stem * ext)
+	answer = _GC_DISK_ANSWER[]
+	if answer === nothing
+		ccall(_fn(:gmtvtk_busy_close), Cvoid, ())           # never a busy notice over a question
+		r = ccall(_fn(:gmtvtk_ask_two_choices_h), Cint, (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cstring), scene,
+		          "Grid calculator",
+		          "The result is a $nx x $ny $what. Displaying it needs about $(_gc_gb(need)) more memory, " *
+		          "and this computer has $(_gc_gb(free)) free: showing it could make iGMT crash.\n\n" *
+		          "Write it to a file instead? It is not added to the window.",
+		          "Write to file…", "Cancel")
+		r == 0 || (_viewer_log_info(scene, "Grid calculator: result not displayed (not enough free memory), not written"); return Cint(2))
+		buf = Vector{UInt8}(undef, 32768)
+		n = ccall(_fn(:gmtvtk_ask_save_path_h), Cint, (Ptr{Cvoid}, Cstring, Cstring, Cstring, Ptr{UInt8}, Cint), scene,
+		          "Write the $what", seed, _gc_save_filter(kind, ext), buf, length(buf))
+		n > 0 || (_viewer_log_info(scene, "Grid calculator: result not displayed (not enough free memory), not written"); return Cint(2))
+		path = String(buf[1:n])
+	else
+		answer === :cancel && return Cint(2)
+		path = String(answer)
+	end
+	_TEST_MODE[] || ccall(_fn(:gmtvtk_busy_show), Cvoid, (Cstring,), "Writing $(basename(path))…")
+	try
+		path = _gc_write_result(path, z, kind, ref, ext,
+		                        "InteractiveGMT grid calculator: " * String(expr) * "  (" * legend * ")")
+	finally
+		_TEST_MODE[] || ccall(_fn(:gmtvtk_busy_close), Cvoid, ())
+	end
+	_viewer_log_info(scene, "Grid calculator: $what written to $path (not displayed: not enough free memory)")
+	return Cint(2)
+end
+
 # C callback (Compute button): `cparams` is the newline-separated "key=value" block described in
 # 30_app.cpp's JuliaGridCalcFn — expr / base / file1…fileN.
 # Returns Cint 1 on success, 0 on failure — the dialog turns this into its own modal answer.
@@ -833,12 +974,21 @@ function _on_gridcalc(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 		objs = _gc_with_reference(_gridcalc_objects(scene, _get(d, "base")), files, expr)
 
 		alias = Ref(("", ""))
-		z = _gridcalc_eval(objs, files, expr; rgbs = _gridcalc_rgbs(scene, _get(d, "base")), alias = alias)
+		ops = String[]
+		z = _gridcalc_eval(objs, files, expr; rgbs = _gridcalc_rgbs(scene, _get(d, "base")), alias = alias,
+		                   operands = ops)
 		# Named by the operands' aliases (A, B, …), never by their full names; the legend goes to the
 		# info console and, for a grid, into its recipe.
 		short, legend = alias[]
 		title = _gc_unique_name(scene, length(short) <= 60 ? short : first(short, 60) * "…")
 		_viewer_log_info(scene, "Grid calculator: " * title * " — " * legend)
+		# Too big to SHOW on this machine: displaying it is what would run out of memory (the maths is
+		# done, the result exists), so the user is offered to write it to disk instead of risking a crash.
+		kind = _gc_result_kind(z)
+		need = _gc_display_need(z)
+		free = _GC_FREE_MEMORY[]()
+		need > free && return _gc_offer_disk(scene, z, kind, objs[1][2], ops, files, expr, legend, need, free,
+		                                     _gc_from_uint16(scene, _get(d, "base"), files, expr))
 		z isa GMTimage && return _gc_commit_rgb!(scene, z, title)
 		eltype(z) == Bool && return _commit_mask!(scene, _gc_mask_image(z, objs[1][2]), title)
 		G = GMT.mat2grid(eltype(z) == Float32 ? z : Float32.(z), objs[1][2])   # already Float32: no copy

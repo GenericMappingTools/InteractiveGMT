@@ -51,6 +51,8 @@ GMTVTK_API void *gmtvtk_view_grid(const float *z, int nx, int ny, double x0, dou
 								 const double *cz, const double *crgb, int ncolor, const unsigned char *img,
 								 int iw, int ih, int ibands, int edges, int triangulate, int image_only, const char *title,
 								 int zlayout) {
+	std::vector<unsigned char> capBuf;                 // the image's texture within its budget (capImageTexture)
+	if (img && iw > 0 && ih > 0 && ibands > 0) img = capImageTexture(img, iw, ih, ibands, capBuf);
 	double zmin = 0.0, zmax = 1.0;
 	// Plain CPT grid (no drape, not a bare image) -> TILED render: no giant single polydata; the
 	// tile actors are built in buildAndShow from z. Drape / image_only keep the single-polydata
@@ -748,6 +750,32 @@ GMTVTK_API int gmtvtk_ask_two_choices_h(void *handle, const char *title, const c
 	if (box.clickedButton() == a) return 0;
 	if (box.clickedButton() == b) return 1;
 	return -1;
+}
+
+// A modal Save-as dialog over this window, for a host that has to ask WHERE to write (grid calculator:
+// a result too big to display, written to disk instead). `seed` is the proposed file name, or a full
+// path when the host knows a fitting folder; a bare name opens in the remembered default folder, and
+// with none remembered in Documents — never in the program folder Qt would pick by itself. `filter`
+// is a Qt filter string ("GeoTIFF (*.tiff);;All files (*)"). The chosen path (UTF-8) goes into `out`;
+// returns its byte length, or 0 when the dialog was cancelled (or `out` is too small for the path).
+GMTVTK_API int gmtvtk_ask_save_path_h(void *handle, const char *title, const char *seed, const char *filter,
+                                      char *out, int outlen) {
+	if (!out || outlen <= 0) return 0;
+	out[0] = 0;
+	Scene *s = static_cast<Scene*>(handle);
+	QWidget *parent = sceneAlive(s) ? static_cast<QWidget*>(s->win) : nullptr;
+	const QString name = QString::fromUtf8(seed ? seed : "");
+	QString start = QFileInfo(name).isAbsolute() ? name : prefStartDir(name);
+	if (!QFileInfo(start).isAbsolute())
+		start = QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(start);
+	const QString fn = QFileDialog::getSaveFileName(parent, QString::fromUtf8(title ? title : "Save"), start,
+	                                                QString::fromUtf8(filter ? filter : ""));
+	if (fn.isEmpty()) return 0;
+	rememberStartDir(fn);
+	const QByteArray u = QDir::toNativeSeparators(fn).toUtf8();
+	if (u.size() >= outlen) return 0;
+	std::memcpy(out, u.constData(), (size_t)u.size() + 1);
+	return (int)u.size();
 }
 
 // Fill (on=1) or unfill the line overlay(s) called `name` — the host's door to the SAME
@@ -5498,6 +5526,8 @@ GMTVTK_API int gmtvtk_image_set_pixels_h(void *handle, const char *name, const u
 	ExtraObj *ex = imageExtraByName(s, name ? name : "", isPrimary);
 	vtkTexture *tx = ex ? ex->tex.Get() : (isPrimary ? s->drape->GetTexture() : nullptr);
 	if (!tx) return 0;
+	std::vector<unsigned char> capBuf;                 // the same budget as the image's first upload
+	img = capImageTexture(img, iw, ih, ibands, capBuf);
 	vtkNew<vtkImageData> tex_img;
 	tex_img->SetDimensions(iw, ih, 1);
 	tex_img->AllocateScalars(VTK_UNSIGNED_CHAR, ibands);
@@ -16719,6 +16749,8 @@ GMTVTK_API int gmtvtk_add_surface_h(void *handle, const float *z, int nx, int ny
 	double zmin = 0.0, zmax = 1.0;
 	ExtraObj ex;
 	const bool hasImg = (img && iw > 0 && ih > 0 && ibands > 0);
+	std::vector<unsigned char> capBuf;                 // the image's texture within its budget (capImageTexture)
+	if (hasImg) img = capImageTexture(img, iw, ih, ibands, capBuf);
 	// THE SAME SURFACE A BASE GRID GETS. A plain grid opened FIRST is the base: a zoom pyramid of
 	// makeGridTile tiles (each real node its own square when the grid has NaNs, a NaN node no square,
 	// normals from each node's real full-res neighbours), refined as the camera moves. Opened SECOND it
@@ -16759,12 +16791,12 @@ GMTVTK_API int gmtvtk_add_surface_h(void *handle, const float *z, int nx, int ny
 		tex_img->SetDimensions(iw, ih, 1);
 		tex_img->AllocateScalars(VTK_UNSIGNED_CHAR, ibands);
 		memcpy(tex_img->GetScalarPointer(), img, (size_t)iw * ih * ibands);
-		ex.tex = vtkSmartPointer<vtkTexture>::New();
+		ex.tex = newImageTexture();
 		ex.tex->SetInputData(tex_img); ex.tex->InterpolateOn();
-		// THE BYTES AS THEY ARE. In its default colour mode a vtkTexture maps a ONE-component texture
-		// through a lookup table into a full RGBA copy it keeps, and uploads that: measured 2026-11-14, a
-		// 15 MB grey band cost +150-200 MB (4000x4000), a Landsat band ~9x its size. Direct scalars upload
-		// the byte itself (drawn as grey); for 3/4-band textures it is what default already did.
+		// THE BYTES AS THEY ARE. Direct scalars alone does NOT do it for a one-byte picture: VTK's loader
+		// maps any texture of < 3 components into a kept RGBA copy whatever the colour mode (measured
+		// 2026-11-29, 12x the picture's size). newImageTexture (GreyTexture, 10_geometry.cpp) uploads it
+		// as a 1-channel texture; for 3/4-band textures direct scalars is what VTK's own loader honours.
 		ex.tex->SetColorModeToDirectScalars();
 		ex.isImage = true;
 		ex.bx0 = x0; ex.bx1 = x1; ex.by0 = y0; ex.by1 = y1;
@@ -16831,7 +16863,8 @@ GMTVTK_API int gmtvtk_add_surface_h(void *handle, const float *z, int nx, int ny
 			tex_img->SetDimensions(iw, ih, 1);
 			tex_img->AllocateScalars(VTK_UNSIGNED_CHAR, ibands);
 			memcpy(tex_img->GetScalarPointer(), img, (size_t)iw * ih * ibands);
-			vtkNew<vtkTexture> tex; tex->SetInputData(tex_img); tex->InterpolateOn(); tex->SetColorModeToDirectScalars();
+			vtkSmartPointer<vtkTexture> tex = newImageTexture();   // a one-byte picture stays one byte (GreyTexture)
+			tex->SetInputData(tex_img); tex->InterpolateOn(); tex->SetColorModeToDirectScalars();
 			vtkNew<vtkPolyDataMapper> dmap;
 			dmap->SetInputConnection(norms->GetOutputPort());
 			dmap->ScalarVisibilityOff();
@@ -16917,6 +16950,8 @@ GMTVTK_API int gmtvtk_promote_surface_h(void *handle, const float *z, int nx, in
 
 	const bool hasImg    = (img && iw > 0 && ih > 0 && ibands > 0);
 	const bool imageOnly = (image_only != 0);
+	std::vector<unsigned char> capBuf;                 // the image's texture within its budget (capImageTexture)
+	if (hasImg) img = capImageTexture(img, iw, ih, ibands, capBuf);
 
 	// z range + scales from the REAL data (the launcher's were for the 0..1 placeholder).
 	double zmin = 1e30, zmax = -1e30;

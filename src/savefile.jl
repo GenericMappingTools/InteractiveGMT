@@ -196,6 +196,44 @@ function _save_image(I, ::String, path::String)
 	end
 end
 
+# An image in a VTK format (.vti, legacy .vtk): the image ITSELF at full resolution — never the viewer's
+# screen texture, which is capped at kImageTexMax (10_geometry.cpp) and carries no georeference. Pixels
+# go over in VTK's own order (row 0 = south, x fastest): a one-band image (grey, a Bool mask as 0/1) as
+# one byte per pixel, anything else as RGB(A) through `_drape_buf`, the same packer the display uses.
+# Points sit on the pixel centres of the image's own range.
+function _save_image_vtk(I::GMTimage, fmt::AbstractString, path::String)
+	one = ndims(I.image) == 2 || size(I.image, 3) == 1
+	# the same test the display makes (`_grey_texture`, drape.jl): a Bool mask first — it carries a grey
+	# palette, so the indexed check alone sent it to RGBA — and an index that IS its grey (a plain ramp)
+	if one && (eltype(I.image) === Bool || !_img_is_indexed(I) || _grey_ramp_palette(I))
+		S = I.image;  lay = I.layout
+		rowmajor = length(lay) >= 2 && lay[2] == 'R'
+		w, h = rowmajor ? (size(S, 1), size(S, 2)) : (size(S, 2), size(S, 1))
+		pix = _pixaccess(S, lay, false, 1, rowmajor, w, h)
+		nf  = _north_first(lay, rowmajor)
+		buf = Vector{UInt8}(undef, w * h)
+		Threads.@threads for r in 0:h-1                 # output row 0 = SOUTH
+			lat = nf ? h - r : r + 1
+			@inbounds for lon in 1:w
+				buf[r * w + lon] = UInt8(clamp(pix(lat, lon, 1), 0, 255))
+			end
+		end
+		nb = 1
+	else
+		buf, w, h, nb = _drape_buf(I)
+	end
+	pixreg = I.registration == 1
+	dx = (I.range[2] - I.range[1]) / (pixreg ? w : max(w - 1, 1))
+	dy = (I.range[4] - I.range[3]) / (pixreg ? h : max(h - 1, 1))
+	ox = I.range[1] + (pixreg ? dx / 2 : 0.0)
+	oy = I.range[3] + (pixreg ? dy / 2 : 0.0)
+	ok = ccall(_fn(:gmtvtk_write_vtk_image), Cint,
+	           (Cstring, Cstring, Ptr{UInt8}, Cint, Cint, Cint, Cdouble, Cdouble, Cdouble, Cdouble),
+	           path, String(fmt), buf, w, h, nb, ox, oy, dx, dy)
+	ok == 1 || error("the VTK writer could not write $path")
+	return path
+end
+
 # File > Save Image on a window showing a GRID: the picture that grid displays (`gmtvtk_grid_picture_h`
 # — the viewer's own bake, CPT + shading, one pixel per node, first row north) as an RGB GMTimage on
 # the grid's OWN geometry: its x/y vectors carry the registration, so the image lands on exactly the
@@ -240,8 +278,13 @@ function _on_save(scene::Ptr{Cvoid}, req::Cstring)::Cvoid
 		elseif (kind == "image")
 			I = _find_object(scene, :image, name)
 			I === nothing && error("No image to save in this window")
-			path = _ensure_ext(path, get(_IMG_EXT, fmt, ".tiff"), _IMG_EXT)
-			_save_image(I, fmt, path)
+			if startswith(fmt, "vtk_")                  # VTK ImageData / legacy: full resolution, georeferenced
+				path = _ensure_ext(path, fmt == "vtk_vti" ? ".vti" : ".vtk", nothing)
+				_save_image_vtk(I, fmt, path)
+			else
+				path = _ensure_ext(path, get(_IMG_EXT, fmt, ".tiff"), _IMG_EXT)
+				_save_image(I, fmt, path)
+			end
 		elseif (kind == "gridimage")
 			G = _find_object(scene, :grid, name)
 			G === nothing && error("No grid to save in this window")

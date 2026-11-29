@@ -298,3 +298,53 @@ end
 		try rm(f3, force = true) catch end     # GDAL may still hold the .tif open (Windows)
 	end
 end
+
+# The kernel reads every operand under @inbounds: an operand shorter than the result would be read past
+# its end (an access violation that kills iGMT). `_gc_run!` checks the buffers before it starts.
+@testitem "gridcalc: an operand shorter than the result is refused, never read past its end" tags=[:unit, :fast] begin
+	IG = InteractiveGMT
+	out = Vector{Float32}(undef, 100)
+	arrs = Pair{Symbol,Any}[:_gc1 => rand(Float32, 100), :_gc2 => IG._GcF32(rand(UInt16, 60))]
+	@test try IG._gc_run!(out, :(_gc1 + _gc2), Module(:T), arrs); false catch x; x isa IG._GcRejected end
+	arrs[2] = :_gc2 => rand(Float32, 100)
+	@test IG._gc_run!(out, :(_gc1 + _gc2), Module(:T), arrs) == arrs[1][2] .+ arrs[2][2]
+end
+
+# A result too big to display is offered to disk: the proposed name, extension and writers.
+@testitem "gridcalc: a result written to disk instead of displayed" tags=[:unit, :fast] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	b4, b5 = "LC09_L2SP_204033_20231103_SR_B4.TIF", "LC09_L2SP_204033_20231103_SR_B5.TIF"
+	@test IG._gc_default_stem([b5, b4], :grid) == "LC09_L2SP_204033_20231103_SR_calc"
+	@test IG._gc_default_stem([b4], :mask) == "LC09_L2SP_204033_20231103_SR_B4_mask"
+	@test IG._gc_default_stem(["a", "b"], :grid) == "gridcalc"
+	@test IG._gc_default_stem(["layer B", "topo"], :rgb) == "gridcalc_rgb"
+	@test IG._gc_default_ext(:grid, [b5, b4], false) == ".tiff"      # from band files: a GeoTIFF like them
+	@test IG._gc_default_ext(:grid, ["topo", "layer0.grd"], true) == ".tiff"    # from a UInt16 band
+	@test IG._gc_default_ext(:grid, ["topo", "layer0.grd"], false) == ".nc"
+	@test IG._gc_default_ext(:mask, ["topo"], false) == ".tiff"
+	@test IG._gc_default_ext(:rgb, ["topo"], false) == ".tiff"
+	@test startswith(IG._gc_save_filter(:grid, ".nc"), "netCDF")
+	@test startswith(IG._gc_save_filter(:grid, ".tiff"), "GeoTIFF grid")
+
+	# the operands are reported in the order they first appear
+	A = GMT.mat2grid(Float32[1 2 3; 4 5 6]; x = [0.0, 1, 2], y = [0.0, 1])
+	B = GMT.mat2grid(Float32[6 5 4; 3 2 1]; x = [0.0, 1, 2], y = [0.0, 1])
+	ops = String[]
+	z = IG._gridcalc_eval(Tuple{String,IG.GMTgrid}[("A", A), ("B", B)], Dict{String,String}(), "(B - A) / (B + A)";
+	                      operands = ops)
+	@test ops == ["B", "A"]
+
+	# the need grows with the result; a small machine is below it
+	@test IG._gc_display_need(z) > IG._GC_DISPLAY_FIXED
+	@test IG._gc_result_kind(z) === :grid && IG._gc_result_kind(z .> 0) === :mask
+
+	d = mktempdir()
+	for ext in (".nc", ".tiff")
+		p = IG._gc_write_result(joinpath(d, "ndvi"), z, :grid, A, ext, "test")   # no extension typed: ext added
+		@test p == joinpath(d, "ndvi" * ext) && isfile(p)
+		G = IG._gmtread_trb(p)
+		@test isapprox(collect(IG._zmat(G)), collect(IG._zmat(GMT.mat2grid(z, A))); nans = true)
+	end
+	p = IG._gc_write_result(joinpath(d, "m.tiff"), z .> 0, :mask, A, ".tiff", "test")
+	@test isfile(p)
+end
