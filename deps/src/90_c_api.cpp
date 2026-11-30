@@ -4951,7 +4951,7 @@ GMTVTK_API void gmtvtk_set_shade_intensity_h(void *handle, const float *inten, i
 		if (X) {
 			ExternShade &XE = X->shadeIn;
 			XE = ExternShade();
-			XE.inten.assign(inten, inten + (size_t)nx * ny);
+			externShadeLoad(XE, inten, (size_t)nx * ny);
 			XE.nx = nx;  XE.ny = ny;  XE.x0 = x0;  XE.x1 = x1;  XE.y0 = y0;  XE.y1 = y1;
 			XE.model = model;
 			XE.owner = X->name;
@@ -4962,7 +4962,7 @@ GMTVTK_API void gmtvtk_set_shade_intensity_h(void *handle, const float *inten, i
 	}
 	ExternShade &E = (side == 1) ? s->shadeInLand : s->shadeIn;
 	E.rgb.clear();                       // a reflectance replaces a method-1 picture on this side
-	E.inten.assign(inten, inten + (size_t)nx * ny);
+	externShadeLoad(E, inten, (size_t)nx * ny);
 	E.nx = nx;   E.ny = ny;
 	E.x0 = x0;   E.x1 = x1;
 	E.y0 = y0;   E.y1 = y1;
@@ -5008,7 +5008,7 @@ GMTVTK_API void gmtvtk_set_shade_intensity_named_h(void *handle, const char *nam
 		if (ex.name != nm) continue;
 		ex.shadeIn = ExternShade();
 		if (inten && nx >= 2 && ny >= 2) {
-			ex.shadeIn.inten.assign(inten, inten + (size_t)nx * ny);
+			externShadeLoad(ex.shadeIn, inten, (size_t)nx * ny);
 			ex.shadeIn.nx = nx;  ex.shadeIn.ny = ny;
 			ex.shadeIn.x0 = x0;  ex.shadeIn.x1 = x1;  ex.shadeIn.y0 = y0;  ex.shadeIn.y1 = y1;
 			ex.shadeIn.model = model;

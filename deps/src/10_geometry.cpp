@@ -931,7 +931,11 @@ struct GridZ {
 // Scene::shadeInLand -- because water and land are two images standing on two different surfaces;
 // they are the SAME struct read through the SAME haveExternShade/externShadeAt, never a fork.
 struct ExternShade {
-	std::vector<float> inten;      // column-major inten[ix*ny + iy], the gridZ layout
+	// THE INTENSITY GRID (grdgradient's output, what grdimage -I takes), ONE BYTE PER NODE: value/iscale
+	// rounded to -127..127, -128 = NaN (user's order, 2026-11-30: never a 4-byte float copy). Written only
+	// by externShadeLoad, read only by externShadeAt (40_shading.cpp).
+	std::vector<int8_t> inten;     // column-major inten[ix*ny + iy], the gridZ layout
+	float  iscale = 0.0f;          // value = inten * iscale
 	int    nx = 0, ny = 0;
 	double x0 = 0.0, x1 = 0.0, y0 = 0.0, y1 = 0.0;
 	int    model = 0;              // the Mirone illum_model that produced it (0 = none loaded)
@@ -993,6 +997,31 @@ struct ImgDN {
 		}
 		return true;
 	}
+};
+
+// A GRID SEEN FLAT IS A PICTURE (gridPicture, 70_window.cpp). In flat 2-D a grid layer whose colour is
+// a per-node function of its own data — unlit (plain CPT) or BAKED (hillshade A/B, method 7, a loaded
+// reflectance, day/night) — is drawn as ONE quad carrying one texture, and its mesh tiles are freed:
+//   * unlit:  an INDEX texture, 1 B/node (0 = NaN, 1..255 = z over the colour range; a class grid: one
+//             index per class) + a 256-entry palette, looked up in the fragment shader;
+//   * baked:  an RGB texture, 3 B/node, painted by bakeLayerRGBA — THE plain-grid bake.
+// The texture bytes are generated at UPLOAD and freed: the GPU holds the only copy. Method 1 (VTK's
+// own lit render) is not a picture — it is light on geometry — so it keeps the tiles.
+struct FlatPic {
+	bool   on = false;                       // the layer currently draws its picture
+	bool   rgb = false;                      // RGB texture (baked) vs index + palette (unlit)
+	bool   exact = false;                    // index = class number (a class grid), not a quantised z
+	vtkSmartPointer<vtkTexture> tex, pal;
+	vtkSmartPointer<vtkActor>   actor;       // the BASE's quad actor (an extra draws through its own actor)
+	vtkProp3D *group = nullptr;              // the base: the assembly it was put in (a rebuild = stale)
+	// what the texture was made from — any change regenerates it
+	const float *z = nullptr;
+	int    nx = 0, ny = 0;
+	double lo = 0.0, hi = 0.0, frame[4] = { 0, 0, 0, 0 };
+	bool   pix = false;
+	long   styleGen = -1;                    // Scene::styleGen (every shading input bumps it)
+	vtkMTimeType lutStamp = 0;
+	double nan[3] = { -1, -1, -1 }, ve = 0.0;
 };
 
 struct ExtraObj {
@@ -1086,6 +1115,7 @@ struct ExtraObj {
 	std::vector<vtkPolyData *> lodShown;
 	uint64_t lodFrame = 0;                   // bumped each refine; tiles store lastUsed
 	size_t lodBytes = 0;                     // resident tile geometry, against Scene::lodBudgetBytes
+	FlatPic pic;                             // flat 2-D: the layer as ONE picture quad (gridPicture, 70_window.cpp)
 	vtkSmartPointer<vtkScalarsToColors> lut; // this grid's colour map (for the retargeted colorbar)
 	// The CPT CONTROL NODES this layer's lut was built from — the same pair the base keeps in
 	// Scene::baseCz / baseCrgb, and kept for the same reason: a lut can be USED but not REBUILT from,
@@ -1643,6 +1673,7 @@ struct Scene {
 	// Quadtree of tiles; coarse near root, refined per-frame by screen-space error so only the
 	// visible region at the needed resolution is resident. surfGroup holds the live tile actors.
 	QuadNode *quadRoot = nullptr;
+	FlatPic   basePic;                       // flat 2-D: the base as ONE picture quad (gridPicture, 70_window.cpp)
 	vtkSmartPointer<vtkScalarsToColors> surfLut;     // shared LUT for lazily-built tiles
 	bool     surfCtfRange = false;
 	double   nanColor[3] = { 1.0, 1.0, 1.0 };         // Preferences "NaN fill colour" (seeded from QSettings at build)

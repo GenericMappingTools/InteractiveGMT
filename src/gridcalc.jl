@@ -846,9 +846,17 @@ _gc_nodes(z)::Int = z isa GMTimage ? size(z.image, 1) * size(z.image, 2) : lengt
 # kMeshNodeBudget nodes (10_geometry.cpp), so the cost is nearly all fixed (≤ 5 B/node on top); a MASK
 # of 49 M pixels cost 689 MB at peak (14.7 B/pixel), 11 B/pixel kept — the image path makes per-pixel
 # copies. An RGB result of 49 M pixels cost 941 MB (20.1 B/pixel), all of it kept after the render.
+# A GRID (2026-11-30): in a flat 2-D window it is ONE picture, 1 B/node unlit or 3 B/node shaded
+# (FlatPic, 10_geometry.cpp) — the larger is asked for; lit by VTK (method 1) it is the tile pyramid,
+# whose cost is bounded by the tile cache, not by the grid (the ~320 MB measured above). So a grid needs
+# the larger of the two, never their sum.
 const _GC_DISPLAY_FIXED = 320 * 2^20
-const _GC_DISPLAY_PER_NODE = Dict(:grid => 6, :mask => 8, :rgb => 21)    # mask: user's figure (2026-11-29)
-_gc_display_need(z)::Int = _GC_DISPLAY_FIXED + _GC_DISPLAY_PER_NODE[_gc_result_kind(z)] * _gc_nodes(z)
+const _GC_DISPLAY_PER_NODE = Dict(:grid => 3, :mask => 8, :rgb => 21)    # mask: user's figure (2026-11-29)
+function _gc_display_need(z)::Int
+	kind = _gc_result_kind(z)
+	per = _GC_DISPLAY_PER_NODE[kind] * _gc_nodes(z)
+	return kind === :grid ? max(_GC_DISPLAY_FIXED, per) : _GC_DISPLAY_FIXED + per
+end
 
 # The free memory the check compares with. A Ref so a test can pretend to be a small machine.
 const _GC_FREE_MEMORY = Ref{Function}(() -> Int(Sys.free_memory()))

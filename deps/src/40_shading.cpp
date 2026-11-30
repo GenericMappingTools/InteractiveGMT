@@ -122,7 +122,29 @@ static inline void dropExternShadeSide(Scene *s, int side) {
 // retry here would only be a second, sampler-side opinion about the same question — and one that
 // changes how EVERY model is sampled, including the ones that were never in the wrong frame.
 static inline double externShadeAt(const ExternShade &e, double x, double y) {
-	return sampleGrid(e.inten.data(), e.nx, e.ny, e.x0, e.x1, e.y0, e.y1, x, y);
+	// sampleGrid's bilinear rule, on the 1-byte grid (column-major, as it was pushed)
+	const int nx = e.nx, ny = e.ny;
+	if (nx < 2 || ny < 2 || (int)e.inten.size() != nx * ny) return std::numeric_limits<double>::quiet_NaN();
+	const double dx = (e.x1 - e.x0) / (nx - 1), dy = (e.y1 - e.y0) / (ny - 1);
+	if (dx == 0.0 || dy == 0.0) return std::numeric_limits<double>::quiet_NaN();
+	const double fx = (x - e.x0) / dx, fy = (y - e.y0) / dy;
+	if (fx < 0.0 || fy < 0.0 || fx > nx - 1 || fy > ny - 1) return std::numeric_limits<double>::quiet_NaN();
+	const int i0 = std::min((int)fx, nx - 2), j0 = std::min((int)fy, ny - 2);
+	const double tx = fx - i0, ty = fy - j0;
+	const int8_t *q = e.inten.data();
+	const int8_t q00 = q[(size_t)i0 * ny + j0],       q10 = q[(size_t)(i0 + 1) * ny + j0];
+	const int8_t q01 = q[(size_t)i0 * ny + j0 + 1],   q11 = q[(size_t)(i0 + 1) * ny + j0 + 1];
+	if (q00 == -128 || q10 == -128 || q01 == -128 || q11 == -128) return std::numeric_limits<double>::quiet_NaN();
+	return e.iscale * ((1-tx)*(1-ty)*q00 + tx*(1-ty)*q10 + (1-tx)*ty*q01 + tx*ty*q11);
+}
+// THE ONE WRITER of an intensity grid: n floats in, one byte per node kept (see ExternShade::inten).
+static inline void externShadeLoad(ExternShade &e, const float *v, size_t n) {
+	float amax = 0.0f;
+	for (size_t k = 0; k < n; ++k) if (!std::isnan(v[k])) amax = std::max(amax, std::fabs(v[k]));
+	e.iscale = (amax > 0.0f) ? amax / 127.0f : 1.0f;
+	e.inten.resize(n);
+	for (size_t k = 0; k < n; ++k)
+		e.inten[k] = std::isnan(v[k]) ? (int8_t)-128 : (int8_t)std::lround(v[k] / e.iscale);
 }
 static inline double externShadeAt(const Scene *s, double x, double y) {
 	return externShadeAt(s->shadeIn, x, y);

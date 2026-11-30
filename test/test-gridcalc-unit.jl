@@ -334,8 +334,12 @@ end
 	                      operands = ops)
 	@test ops == ["B", "A"]
 
-	# the need grows with the result; a small machine is below it
-	@test IG._gc_display_need(z) > IG._GC_DISPLAY_FIXED
+	# a grid needs the larger of its picture (3 B/node) and the tile bound, never their sum
+	@test IG._gc_display_need(z) == IG._GC_DISPLAY_FIXED
+	big = 1:400_000_000                              # 400 M nodes, no memory: only its length is read
+	@test IG._gc_display_need(big) == 3 * length(big)
+	# an image keeps its measured fixed + per-pixel cost
+	@test IG._gc_display_need(z .> 0) > IG._GC_DISPLAY_FIXED
 	@test IG._gc_result_kind(z) === :grid && IG._gc_result_kind(z .> 0) === :mask
 
 	d = mktempdir()

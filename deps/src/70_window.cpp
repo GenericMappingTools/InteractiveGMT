@@ -3301,6 +3301,7 @@ static bool sceneUpdateBaseGridZ(Scene *s, const float *z, int nx, int ny,
 
 static void refineQuadtree(Scene *s) {
 	if (!s->quadRoot || !s->ren) return;
+	if (s->basePic.on) return;                   // the base is drawn as its picture: no tiles to mesh
 	vtkCamera *cam = s->ren->GetActiveCamera(); if (!cam) return;
 	double camPos[3]; cam->GetPosition(camPos);
 	int *sz = s->ren->GetSize(); const double vpH = (sz && sz[1] > 0) ? sz[1] : 600.0;
@@ -3360,8 +3361,12 @@ static void onLodCamera(vtkObject*, unsigned long, void *cd, void*) {
 
 // Re-fit the BASE pyramid if the camera moved or the viewport was resized since its last pass. Called
 // from the render's StartEvent (AxisLabelCB), beside refineExtraLods: ONE door for every pyramid.
+static bool basePicture(Scene *s);   // below: flat 2-D, the base as ONE picture quad (FlatPic)
 static void refineBaseLodIfDue(Scene *s) {
 	if (!s || !s->quadRoot || !s->surfGroup || !s->ren) return;
+	const bool wasPicture = s->basePic.on;
+	if (basePicture(s)) return;                  // a picture has no pyramid to fit
+	if (wasPicture) { refineQuadtree(s); return; }   // just left it: the tiles come back for this frame
 	const int *sz = s->ren->GetSize();
 	const bool resized = sz && (sz[0] != s->lodVp[0] || sz[1] != s->lodVp[1]);
 	if (s->lodDirty || resized) refineQuadtree(s);
@@ -3418,10 +3423,397 @@ static void collectShownPD(QuadNode *n, std::vector<vtkPolyData *> &out) {
 	for (int k = 0; k < 4; ++k) collectShownPD(n->child[k], out);
 }
 
+// ── A GRID SEEN FLAT IS A PICTURE (FlatPic, 10_geometry.cpp) ────────────────────────────────────────
+// ONE path for every grid layer, the base and the extras alike: what the layer's picture is made of
+// (PicSrc), which picture it is (picModeOf), ONE texture class that makes its bytes at upload and keeps
+// none (GridPicTexture), ONE quad, ONE shader lookup (picUpdate). The base and an extra differ only in
+// where the quad is drawn: an extra through its own actor (its lodPD), the base through one quad actor
+// placed in its tile assembly, so everything that talks to the base's tiles (visibility, opacity,
+// stacking, styling) reaches it unchanged. While a picture is shown, the layer's mesh tiles are freed.
+static const int kPicTexMax = 16384;      // GL's usual 2-D texture limit; past it the picture is subsampled
+
+// Everything ONE layer's picture is made from. tag -1 = the base surface, else an extra's tag.
+struct PicSrc {
+	const GridZ *gz = nullptr;
+	int    nx = 0, ny = 0;
+	double x0 = 0.0, x1 = 0.0, y0 = 0.0, y1 = 0.0, zmin = 0.0, zmax = 1.0;
+	vtkScalarsToColors *lut = nullptr;
+	bool   ctfRange = false;               // colours keyed to the CPT's own nodes (configureGridMapper)
+	const LayerShade  *look = nullptr;      // THIS layer's look
+	const ExternShade *ext  = nullptr;      // THIS layer's own reflectance (nullptr = none of its own)
+	bool   categorical = false, pix = false;
+	double zfac = 0.0;                      // its own axis mapping for the bake (0 = the window's)
+	double ve = 1.0;
+};
+
+static bool picSrc(Scene *s, int tag, PicSrc &p) {
+	if (!s) return false;
+	if (tag < 0) {
+		if (s->gridZ.empty() || !s->surfLut) return false;
+		p.gz = &s->gridZ;  p.nx = s->gnx;  p.ny = s->gny;
+		p.x0 = s->gx0;  p.x1 = s->gx1;  p.y0 = s->gy0;  p.y1 = s->gy1;  p.zmin = s->zmin;  p.zmax = s->zmax;
+		p.lut = s->surfLut.Get();  p.ctfRange = s->surfCtfRange;  p.look = &s->look;
+		p.ext = externShadeOwns(s, s->surfName) ? &s->shadeIn : nullptr;
+		p.categorical = s->baseCategorical;
+		p.pix = (s->gridHasNaN || s->baseCategorical) && !s->aquaWindow;   // the tiles' own switch
+		p.zfac = 0.0;  p.ve = s->ve;
+		return true;
+	}
+	for (auto &ex : s->extras) {
+		if (ex.tag != tag || ex.isImage || ex.isMesh || ex.gridZ.empty() || !ex.lut || !ex.actor) continue;
+		p.gz = &ex.gridZ;  p.nx = ex.gnx;  p.ny = ex.gny;
+		p.x0 = ex.gx0;  p.x1 = ex.gx1;  p.y0 = ex.gy0;  p.y1 = ex.gy1;  p.zmin = ex.zmin;  p.zmax = ex.zmax;
+		p.lut = ex.lut.Get();
+		vtkMapper *m = ex.actor->GetMapper();
+		p.ctfRange = m && m->GetUseLookupTableScalarRange();
+		p.look = &ex.look;  p.ext = &ex.shadeIn;
+		p.categorical = ex.categorical;
+		p.pix = (ex.gridHasNaN || ex.categorical) && !s->aquaWindow;
+		p.zfac = (ex.zmax > ex.zmin) ? sceneZRefFor(s, ex.zmin, ex.zmax, ex.gx0, ex.gx1, ex.gy0, ex.gy1) : 0.0;
+		p.ve = ex.ve;
+		return true;
+	}
+	return false;
+}
+
+// The z range the layer's colours are keyed to: the CPT's own nodes, or the layer's data range.
+static void picRange(const PicSrc &p, double &lo, double &hi) {
+	if (p.ctfRange) { const double *r = p.lut->GetRange();  lo = r[0];  hi = r[1]; }
+	else            { lo = p.zmin;  hi = p.zmax; }
+}
+
+// A class grid fits one byte per node when its classes are whole numbers spanning at most 255 values.
+static bool picClassesFit(const PicSrc &p) {
+	return p.zmax >= p.zmin && p.zmax - p.zmin <= 254.0 &&
+	       p.zmin == std::floor(p.zmin) && p.zmax == std::floor(p.zmax);
+}
+
+enum PicMode { PIC_NONE = 0, PIC_INDEX = 1, PIC_RGB = 2 };
+
+// Which picture this layer is in the current view, if any.
+//   unlit                      -> the index picture (1 B/node)
+//   baked shade or day/night   -> the RGB picture (3 B/node), painted by bakeLayerRGBA
+//   method 1                   -> none: VTK's own lit render IS light on geometry (never a bake for it)
+static PicMode picModeOf(Scene *s, const PicSrc &p) {
+	if (!s->flat2d || s->globe || s->aquaWindow || !p.lut || !p.gz || p.gz->empty() || p.nx < 2 || p.ny < 2)
+		return PIC_NONE;
+	const LayerShade &lk = *p.look;
+	const bool canBake = vtkColorTransferFunction::SafeDownCast(p.lut) != nullptr;   // bakeLayerRGBA's colour map
+	const bool baked = !lk.noShade && (lk.useHillshade || (lk.litBake && lk.pbrBake));
+	if (baked) return canBake ? PIC_RGB : PIC_NONE;
+	if (!lk.noShade) return PIC_NONE;
+	if (s->dayNight.on || (p.categorical && !picClassesFit(p))) return canBake ? PIC_RGB : PIC_NONE;
+	return PIC_INDEX;
+}
+
+// The bake's light, taken from THIS layer's look (an Aquamoto side is lit the same way, from its own).
+static AquaSideShade picSideShade(Scene *s, const LayerShade &lk) {
+	AquaSideShade a;  a.valid = true;
+	a.useHillshade = lk.useHillshade && !lk.noShade;
+	a.hillGrd = lk.hillGrd;
+	a.litBake = lk.litBake && lk.pbrBake && !lk.noShade && !lk.useHillshade;   // method 7 only
+	a.lightAz = lk.lightAz;  a.lightEl = lk.lightEl;  a.hillAmbient = lk.hillAmbient;  a.hillGain = lk.hillGain;
+	a.roughness = lk.roughness;  a.metallic = lk.metallic;
+	a.lightIntensity = s->lightIntensity;  a.fillIntensity = s->fillIntensity;
+	return a;
+}
+
+// THE PICTURE TEXTURE. Its bytes are a pure function of the layer (z, colours, look), so they are made at
+// UPLOAD time into a scratch buffer, sent to the GPU (GL_R8 index or GL_RGB8 picture) and freed: the GPU
+// holds the only copy. A context re-creation just makes them again. VTK's own loader is handed a 1x1
+// placeholder input it finds nothing to rebuild from, as GreyTexture does, and does the rest.
+class GridPicTexture : public vtkOpenGLTexture {
+public:
+	static GridPicTexture *New();
+	vtkTypeMacro(GridPicTexture, vtkOpenGLTexture);
+	Scene *scene = nullptr;
+	int    tag = -1, w = 0, h = 0, step = 1;
+	bool   rgb = false, exact = false;
+	double lo = 0.0, hi = 1.0;
+
+	void fillIndex(const PicSrc &p, unsigned char *dst) const {
+		const GridLay lay = gridLay(p.nx, p.ny, p.gz->layout());
+		const float *z = p.gz->data();
+		const double sc = exact ? 1.0 : ((hi > lo) ? 254.0 / (hi - lo) : 0.0);
+		vtkSMPTools::For(0, h, [&](vtkIdType r0, vtkIdType r1) {   // row 0 = south, as every texture here
+			for (vtkIdType r = r0; r < r1; ++r) {
+				unsigned char *o = dst + (size_t)r * w;
+				const int iy = std::min((int)r * step, p.ny - 1);
+				for (int c = 0; c < w; ++c) {
+					const float v = lay.at(z, std::min(c * step, p.nx - 1), iy);
+					if (std::isnan(v)) { o[c] = 0; continue; }
+					double k = (v - lo) * sc;
+					k = k < 0.0 ? 0.0 : (k > 254.0 ? 254.0 : k);
+					o[c] = (unsigned char)(1 + (int)(k + 0.5));
+				}
+			}
+		});
+	}
+	// THE plain-grid bake (bakeLayerRGBA), one texel per node (or per `step` nodes), with this layer's
+	// own look, reflectance and axis mapping; RGBA compacted to RGB in place.
+	bool fillRGB(const PicSrc &p, std::vector<unsigned char> &buf) const {
+		vtkColorTransferFunction *ctf = vtkColorTransferFunction::SafeDownCast(p.lut);
+		if (!ctf) return false;
+		const AquaSideShade A = picSideShade(scene, *p.look);
+		const double dx = (p.x1 - p.x0) / (p.nx - 1), dy = (p.y1 - p.y0) / (p.ny - 1);
+		const double wx1 = p.x0 + dx * std::min((w - 1) * step, p.nx - 1);
+		const double wy1 = p.y0 + dy * std::min((h - 1) * step, p.ny - 1);
+		bakeLayerRGBA(scene, p.gz->data(), p.nx, p.ny, p.x0, p.y0, dx, dy, ctf, p.zmin, p.zmax,
+		              p.x0, wx1, p.y0, wy1, w, h, buf, nullptr, p.gz->layout(), &A, p.ext, p.zfac);
+		if (buf.size() != (size_t)w * h * 4) return false;
+		for (size_t i = 0, n = (size_t)w * h; i < n; ++i) {
+			buf[3 * i] = buf[4 * i];  buf[3 * i + 1] = buf[4 * i + 1];  buf[3 * i + 2] = buf[4 * i + 2];
+		}
+		return true;
+	}
+	void Load(vtkRenderer *ren) override {
+		auto *renWin = static_cast<vtkOpenGLRenderWindow*>(ren->GetRenderWindow());
+		vtkImageData *in = this->GetInput();
+		const vtkMTimeType t = this->LoadTime.GetMTime();
+		PicSrc p;
+		if (scene && w > 0 && h > 0 && picSrc(scene, tag, p) &&
+		    (this->GetMTime() > t || (in && in->GetMTime() > t) || this->RenderWindow == nullptr ||
+		     renWin->GetGenericContext() != this->RenderWindow->GetGenericContext() ||
+		     renWin->GetContextCreationTime() > this->LoadTime)) {
+			std::vector<unsigned char> buf;
+			bool ok = true;
+			if (rgb) ok = fillRGB(p, buf);
+			else { buf.resize((size_t)w * h);  fillIndex(p, buf.data()); }
+			if (ok) {
+				this->RenderWindow = renWin;
+				if (!this->TextureObject) this->TextureObject = vtkTextureObject::New();
+				this->TextureObject->ResetFormatAndType();
+				this->TextureObject->SetContext(renWin);
+				this->TextureObject->Create2DFromRaw(w, h, rgb ? 3 : 1, VTK_UNSIGNED_CHAR, buf.data());
+				this->TextureObject->SetMinificationFilter(vtkTextureObject::Nearest);   // one node = one texel
+				this->TextureObject->SetMagnificationFilter(vtkTextureObject::Nearest);
+				this->TextureObject->SetWrapS(vtkTextureObject::ClampToEdge);
+				this->TextureObject->SetWrapT(vtkTextureObject::ClampToEdge);
+				this->LoadTime.Modified();
+			}
+		}                                          // buf freed here: the GPU holds the only copy
+		vtkOpenGLTexture::Load(ren);
+	}
+protected:
+	GridPicTexture() = default;
+	~GridPicTexture() override = default;
+};
+vtkStandardNewMacro(GridPicTexture);
+
+static const char *kPicIndexFS =
+	"float igmtIdx = texture(igmtPicTex, tcoordVCVSOutput).r;\n"
+	"gl_FragData[0] = vec4(texture(igmtPaletteTex, vec2((igmtIdx * 255.0 + 0.5) / 256.0, 0.5)).rgb,"
+	" gl_FragData[0].a);\n";
+static const char *kPicRgbFS =
+	"gl_FragData[0] = vec4(texture(igmtPicTex, tcoordVCVSOutput).rgb, gl_FragData[0].a);\n";
+
+// The palette of an index picture: 256 RGB from the layer's own colour map; index 0 = the NaN colour.
+static void picBuildPalette(Scene *s, const PicSrc &p, FlatPic &P, double lo, double hi, bool exact) {
+	vtkNew<vtkImageData> pal;
+	pal->SetDimensions(256, 1, 1);
+	pal->AllocateScalars(VTK_UNSIGNED_CHAR, 3);
+	unsigned char *q = static_cast<unsigned char*>(pal->GetScalarPointer());
+	for (int c = 0; c < 3; ++c) q[c] = (unsigned char)(s->nanColor[c] * 255.0 + 0.5);
+	for (int k = 1; k < 256; ++k) {
+		const int i = std::min(k - 1, 254);
+		const double v = exact ? lo + i : lo + (hi - lo) * i / 254.0;
+		double rgb[3];
+		p.lut->GetColor(v, rgb);
+		for (int c = 0; c < 3; ++c) q[3 * k + c] = (unsigned char)(std::clamp(rgb[c], 0.0, 1.0) * 255.0 + 0.5);
+	}
+	if (!P.pal) {
+		P.pal = vtkSmartPointer<vtkTexture>::New();
+		P.pal->InterpolateOff();
+		P.pal->SetColorModeToDirectScalars();
+	}
+	P.pal->SetInputData(pal);
+}
+
+// The quad: the layer's frame at its floor (its drawn z scale is 0 in flat 2-D). A NaN or class grid
+// draws each node as its own square (the tiles' pixelCells), so its quad reaches half a cell past the
+// outer nodes; otherwise the frame is the outer nodes and the texel centres sit on them. It carries a
+// "z" scalar and up normals like a tile, so whatever styles a tile can style it too.
+static void picSetQuad(const PicSrc &p, int w, int h, int step, vtkPolyData *dst) {
+	const double dx = (p.x1 - p.x0) / (p.nx - 1), dy = (p.y1 - p.y0) / (p.ny - 1);
+	const double ex1 = p.x0 + dx * std::min((w - 1) * step, p.nx - 1);   // the last node the texture holds
+	const double ey1 = p.y0 + dy * std::min((h - 1) * step, p.ny - 1);
+	const double hx = p.pix ? 0.5 * dx * step : 0.0, hy = p.pix ? 0.5 * dy * step : 0.0;
+	const double u0 = p.pix ? 0.0 : 0.5 / w, u1 = p.pix ? 1.0 : 1.0 - 0.5 / w;
+	const double v0 = p.pix ? 0.0 : 0.5 / h, v1 = p.pix ? 1.0 : 1.0 - 0.5 / h;
+	const double zq = p.zmin;
+	vtkNew<vtkPoints> pts;  pts->SetDataTypeToFloat();
+	pts->InsertNextPoint(p.x0 - hx, p.y0 - hy, zq);
+	pts->InsertNextPoint(ex1 + hx,  p.y0 - hy, zq);
+	pts->InsertNextPoint(ex1 + hx,  ey1 + hy,  zq);
+	pts->InsertNextPoint(p.x0 - hx, ey1 + hy,  zq);
+	vtkNew<vtkFloatArray> tc;  tc->SetNumberOfComponents(2);  tc->SetName("tc");
+	tc->InsertNextTuple2(u0, v0);  tc->InsertNextTuple2(u1, v0);
+	tc->InsertNextTuple2(u1, v1);  tc->InsertNextTuple2(u0, v1);
+	vtkNew<vtkFloatArray> zv;  zv->SetName("z");
+	vtkNew<vtkFloatArray> nr;  nr->SetNumberOfComponents(3);  nr->SetName("Normals");
+	for (int k = 0; k < 4; ++k) { zv->InsertNextValue((float)zq);  nr->InsertNextTuple3(0.0, 0.0, 1.0); }
+	vtkNew<vtkCellArray> cells;
+	const vtkIdType t0[3] = { 0, 1, 2 }, t1[3] = { 0, 2, 3 };
+	cells->InsertNextCell(3, t0);  cells->InsertNextCell(3, t1);
+	vtkNew<vtkPolyData> q;
+	q->SetPoints(pts);  q->SetPolys(cells);
+	q->GetPointData()->SetTCoords(tc);
+	q->GetPointData()->SetScalars(zv);
+	q->GetPointData()->SetNormals(nr);
+	dst->ShallowCopy(q);
+	dst->Modified();
+}
+
+// Take the picture off an actor: its textures and its shader lookup go, the texture is released.
+static void picDetach(FlatPic &P, vtkActor *act) {
+	if (act) {
+		act->GetProperty()->RemoveTexture("igmtPicTex");
+		act->GetProperty()->RemoveTexture("igmtPaletteTex");
+		act->GetShaderProperty()->ClearFragmentShaderReplacement("//VTK::TCoord::Impl", true);
+	}
+	P.tex = nullptr;  P.pal = nullptr;  P.on = false;  P.z = nullptr;  P.styleGen = -1;
+}
+
+// Make `act` draw this layer's picture of kind `mode`, into `dst` (the actor's mapper input), rebuilding
+// only what changed. Returns true when what is drawn changed.
+static bool picUpdate(Scene *s, const PicSrc &p, int tag, PicMode mode, FlatPic &P, vtkActor *act, vtkPolyData *dst) {
+	const bool rgb = (mode == PIC_RGB);
+	const bool exact = !rgb && p.categorical;           // picModeOf: a class grid on the index picture fits
+	double lo, hi;
+	if (exact) { lo = p.zmin;  hi = p.zmax; }
+	else       picRange(p, lo, hi);
+	const int step = std::max(1, (int)std::ceil(std::max(p.nx, p.ny) / (double)kPicTexMax));
+	const int w = (p.nx - 1) / step + 1, h = (p.ny - 1) / step + 1;
+	const vtkMTimeType lutT = p.lut->GetMTime();
+	const bool nanMoved = P.nan[0] != s->nanColor[0] || P.nan[1] != s->nanColor[1] || P.nan[2] != s->nanColor[2];
+	const bool frameMoved = P.frame[0] != p.x0 || P.frame[1] != p.x1 || P.frame[2] != p.y0 || P.frame[3] != p.y1;
+	const bool dataMoved = P.z != p.gz->data() || P.nx != p.nx || P.ny != p.ny || P.lo != lo || P.hi != hi ||
+	                       P.exact != exact || P.rgb != rgb;
+	const bool texDirty = !P.tex || dataMoved ||
+	                      (rgb && (P.styleGen != s->styleGen || P.lutStamp != lutT || nanMoved || frameMoved || P.ve != p.ve));
+	const bool modeSwitch = P.on && P.rgb != rgb;
+	if (texDirty) {
+		GridPicTexture *t = P.tex ? GridPicTexture::SafeDownCast(P.tex) : nullptr;
+		if (!t) {
+			vtkSmartPointer<GridPicTexture> nt = vtkSmartPointer<GridPicTexture>::Take(GridPicTexture::New());
+			vtkNew<vtkImageData> ph;           // VTK's loader wants an input: 1 byte, never uploaded
+			ph->SetDimensions(1, 1, 1);
+			ph->AllocateScalars(VTK_UNSIGNED_CHAR, 1);
+			nt->SetInputData(ph);
+			nt->InterpolateOff();
+			nt->SetColorModeToDirectScalars();
+			P.tex = nt;
+			t = nt;
+		}
+		t->scene = s;  t->tag = tag;  t->rgb = rgb;  t->exact = exact;
+		t->w = w;  t->h = h;  t->step = step;  t->lo = lo;  t->hi = hi;
+		t->Modified();                         // regenerated at the next upload
+	}
+	if (rgb) P.pal = nullptr;
+	else if (!P.pal || P.lutStamp != lutT || P.lo != lo || P.hi != hi || P.exact != exact || nanMoved)
+		picBuildPalette(s, p, P, lo, hi, exact);
+	bool geom = false;
+	if (!P.on || P.pix != p.pix || frameMoved || P.nx != p.nx || P.ny != p.ny) {
+		picSetQuad(p, w, h, step, dst);
+		geom = true;
+	}
+	vtkShaderProperty *sp = act->GetShaderProperty();
+	if (!P.on || modeSwitch) {
+		if (modeSwitch) sp->ClearFragmentShaderReplacement("//VTK::TCoord::Impl", true);
+		sp->AddFragmentShaderReplacement("//VTK::TCoord::Impl", true, rgb ? kPicRgbFS : kPicIndexFS, false);
+	}
+	act->GetProperty()->SetTexture("igmtPicTex", P.tex);
+	if (rgb) act->GetProperty()->RemoveTexture("igmtPaletteTex");
+	else     act->GetProperty()->SetTexture("igmtPaletteTex", P.pal);
+	P.z = p.gz->data();  P.nx = p.nx;  P.ny = p.ny;  P.lo = lo;  P.hi = hi;  P.pix = p.pix;
+	P.exact = exact;  P.rgb = rgb;  P.styleGen = s->styleGen;  P.lutStamp = lutT;  P.ve = p.ve;
+	for (int c = 0; c < 3; ++c) P.nan[c] = s->nanColor[c];
+	P.frame[0] = p.x0;  P.frame[1] = p.x1;  P.frame[2] = p.y0;  P.frame[3] = p.y1;
+	const bool changed = geom || texDirty || modeSwitch || !P.on;
+	P.on = true;
+	return changed;
+}
+
+// ONE extra, for this frame. true = it draws its picture (its tile pyramid is skipped); false = tiles.
+static bool extraPicture(Scene *s, ExtraObj &ex, bool &changed) {
+	changed = false;
+	PicSrc p;
+	const PicMode mode = picSrc(s, ex.tag, p) ? picModeOf(s, p) : PIC_NONE;
+	if (mode == PIC_NONE) {
+		if (ex.pic.on) {
+			picDetach(ex.pic, ex.actor);
+			ex.lodPD->Initialize();
+			ex.lodPD->Modified();
+			ex.lodShown.clear();                // the refine that follows re-appends the tiles it needs
+			changed = true;
+		}
+		return false;
+	}
+	if (!ex.pic.on) {
+		// The pyramid's geometry is not needed while the layer is a picture: every tile is freed (the
+		// nodes stay -- a few bytes each -- and the tiles come back from them on the way out).
+		std::vector<QuadNode *> res;
+		collectTiles(ex.lodRoot, res);
+		for (QuadNode *q : res) {
+			q->tilePD = nullptr;  q->cTilePD = nullptr;  q->bytes = 0;  q->cBytes = 0;
+			q->inScene = false;  q->cInScene = false;
+		}
+		ex.lodBytes = 0;
+		ex.lodShown.clear();
+	}
+	changed = picUpdate(s, p, ex.tag, mode, ex.pic, ex.actor, ex.lodPD);
+	return true;
+}
+
+// THE BASE, for this frame. Its picture is one quad actor placed in its own tile assembly -- a member of
+// `s->tiles` like any tile, so surfActors, visibility, opacity and stacking reach it with no change --
+// and every tile actor is freed while it is there. true = picture shown (do not refine the pyramid).
+static bool basePicture(Scene *s) {
+	FlatPic &P = s->basePic;
+	if (P.on && P.group != (vtkProp3D *)s->surfGroup.Get()) P = FlatPic();   // the surface was rebuilt under it
+	PicSrc p;
+	const bool can = s->quadRoot && s->surfGroup && !s->imageOnly && !s->layerImgMode && picSrc(s, -1, p);
+	const PicMode mode = can ? picModeOf(s, p) : PIC_NONE;
+	if (mode == PIC_NONE) {
+		if (P.on) {
+			picDetach(P, P.actor);
+			if (s->surfGroup) s->surfGroup->RemovePart(P.actor);
+			for (size_t k = 0; k < s->tiles.size(); ++k)
+				if (s->tiles[k] == P.actor) { s->tiles.erase(s->tiles.begin() + k); break; }
+			P = FlatPic();
+			s->lodDirty = true;                 // the pyramid owes the view its tiles again
+		}
+		return false;
+	}
+	if (!P.on) {
+		freeSubtreeActors(s, s->quadRoot);      // every tile, full and stand-in, released
+		vtkNew<vtkPolyData> pd;
+		vtkNew<vtkPolyDataMapper> m;
+		m->SetInputData(pd);
+		configureGridMapper(m, s->surfLut, s->zmin, s->zmax, s->surfCtfRange);   // as every tile's mapper
+		P.actor = vtkSmartPointer<vtkActor>::New();
+		P.actor->SetMapper(m);
+		P.actor->GetProperty()->SetEdgeColor(0.12, 0.12, 0.12);
+		P.actor->GetProperty()->SetLineWidth(1.0);
+		P.actor->GetProperty()->SetEdgeVisibility(s->surfEdges);
+		s->surfGroup->AddPart(P.actor);
+		s->tiles.push_back(P.actor);
+		P.group = s->surfGroup.Get();
+		applySurfStyle(s, P.actor);             // the material, through the one door every tile takes
+	}
+	vtkPolyData *dst = vtkPolyData::SafeDownCast(P.actor->GetMapper()->GetInput());
+	picUpdate(s, p, -1, mode, P, P.actor, dst);
+	return true;
+}
+
 // Re-fit ONE grid extra's tiles to the current camera. Returns true when what it shows changed.
 static bool refineExtraLod(Scene *s, ExtraObj &ex) {
 	if (!s || !s->ren || !ex.lodRoot || !ex.lodPD || !ex.actor || ex.gridZ.empty() || ex.gnx < 2 || ex.gny < 2)
 		return false;
+	{
+		bool qChanged = false;                 // flat 2-D: the layer as ONE picture quad, no tiles
+		if (extraPicture(s, ex, qChanged)) return qChanged;
+	}
 	vtkCamera *cam = s->ren->GetActiveCamera();
 	if (!cam) return false;
 	double camPos[3]; cam->GetPosition(camPos);

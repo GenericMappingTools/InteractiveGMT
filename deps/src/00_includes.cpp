@@ -263,6 +263,7 @@
 #pragma push_macro("emit")
 #undef emit
 #include <vtkSMPTools.h>            // parallel-for (TBB backend) for the hillshade / PBR bakes
+#include <vtkShaderProperty.h>      // the flat-2-D index quad's palette lookup (gridPicture block, 70_window.cpp)
 #pragma pop_macro("emit")
 #include <vtkMatrix4x4.h>
 #include <vtkPolyDataAlgorithm.h>

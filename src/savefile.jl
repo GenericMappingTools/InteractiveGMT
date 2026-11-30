@@ -25,12 +25,32 @@
 # when the window is destroyed — see `_forget_window!` below for why that is not optional.
 const _SCENE_OBJS = Dict{Ptr{Cvoid}, Vector{Tuple{Symbol,String,Any}}}()
 
+# GMT's grid/image header keeps title, remark and command in FIXED fields of 80, 160 and 320 bytes, and
+# GMT.jl lays a string into them with `repeat("\0", N - length(s))` (gmt_main.jl). A longer string makes
+# every GMT call on that object fail — "can't repeat a string -41 times" was a 361-character one, met by
+# Illumination on an NDVI grid — and a non-ASCII one comes out the wrong size (length counts characters,
+# the field holds bytes). So the three fields are made what GMT can hold: ASCII, at most N-1 bytes (the
+# C terminator), a cut one ending in "...". Applied at the door every window object passes
+# (`_remember_object!`) and by `_grid_command!`, so no object iGMT hands to GMT can carry one.
+function _gmt_header_safe!(D)
+	for (f, n) in ((:title, 80), (:remark, 160), (:command, 320))
+		hasproperty(D, f) || continue
+		s = getproperty(D, f)
+		s isa AbstractString || continue
+		t = map(c -> isascii(c) ? c : '?', String(s))
+		ncodeunits(t) > n - 1 && (t = first(t, n - 4) * "...")
+		t == s || setproperty!(D, f, t)
+	end
+	return D
+end
+
 # Remember a grid/image just added to `scene` so File>Save / the Scene Objects "Save…" can write it.
 # Returns `data` so it can be used inline. name="" is fine for an unnamed primary (lookup falls back
 # to first-of-kind). Idempotent enough: a re-added (kind,name,data) just appends a duplicate — callers
 # REPLACING a same-named object (e.g. recomputing "North component") must `_forget_object!` first.
 function _remember_object!(scene::Ptr{Cvoid}, kind::Symbol, name, data)
 	scene == C_NULL && return data
+	_gmt_header_safe!(data)                       # every object a window holds can be handed to GMT
 	v = get!(() -> Tuple{Symbol,String,Any}[], _SCENE_OBJS, scene)
 	push!(v, (kind, name === nothing ? "" : String(name), data))
 	return data

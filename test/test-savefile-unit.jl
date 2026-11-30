@@ -40,3 +40,25 @@
 		@test occursin("WholeExtent=\"0 4999 0 299 0 0\"", hv) && occursin("Spacing=\"0.01 0.01 1\"", hv)
 	end
 end
+
+# GMT keeps title / remark / command in fixed 80 / 160 / 320-byte header fields and GMT.jl fills them
+# with repeat("\0", N - length(s)): a longer or non-ASCII string broke every GMT call on the object
+# ("Illumination FAILED: can't repeat a string -41 times" on an NDVI grid). An object that enters a
+# window (_remember_object!) or gets a command stamped (_grid_command!) must be GMT-safe.
+@testitem "save: a window grid's header strings always fit GMT's fields" tags=[:unit, :fast] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	mk() = (G = GMT.mat2grid(Float32[1 2 3; 4 5 6; 7 8 9]; x = [0.0, 1, 2], y = [0.0, 1, 2]);
+	        G.title = "NDVI — "^20;  G.remark = "r"^300;  G.command = "c ≤ "^100;  G)
+	G = mk()
+	@test_throws ArgumentError GMT.grdgradient(G; E = "s315/45")       # the defect, as GMT.jl meets it
+	IG._remember_object!(Ptr{Cvoid}(UInt(1)), :grid, "ndvi", G)
+	for (f, n) in ((:title, 80), (:remark, 160), (:command, 320))
+		s = getproperty(G, f)
+		@test isascii(s) && ncodeunits(s) <= n - 1
+	end
+	@test endswith(G.remark, "...") && startswith(G.title, "NDVI ? ")
+	@test GMT.grdgradient(G; E = "s315/45") isa GMT.GMTgrid               # now GMT takes it
+	H = IG._grid_command!(mk(), "x"^400)
+	@test ncodeunits(H.command) == 319 && endswith(H.command, "...")
+	delete!(IG._SCENE_OBJS, Ptr{Cvoid}(UInt(1)))
+end

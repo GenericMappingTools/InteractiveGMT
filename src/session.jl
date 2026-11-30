@@ -93,7 +93,7 @@ end
 # GMT.jl call records how it was made. Returns G for inline use.
 function _grid_command!(G::GMTgrid, cmd::String)
 	G.command = cmd
-	return G
+	return _gmt_header_safe!(G)                   # GMT holds 320 ASCII bytes (savefile.jl)
 end
 
 # ── manifest (hand-controlled text; no JSON/TOML dependency) ──────────────────────────────────
