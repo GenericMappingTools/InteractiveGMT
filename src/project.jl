@@ -139,13 +139,15 @@ function _displayed_image(scene::Ptr{Cvoid})
 	k, nm = _active_element(scene)
 	k == 2 || return "", nothing
 	objs = get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[])
-	for (kd, n, o) in objs
-		(kd === :image && n == nm && o isa GMTimage) && return n, o
+	for i in eachindex(objs)                          # (the picture AS SHOWN: `_display_entry!`, savefile.jl)
+		(objs[i][1] === :image && objs[i][2] == nm && objs[i][3] isa GMTimage) &&
+			return objs[i][2], _display_entry!(scene, objs, i)
 	end
 	I = _find_object_exact(scene, :image, nm)       # a base relabelled after it was opened
 	I isa GMTimage && return "", I
-	for (kd, n, o) in objs                            # the base image: registered under ""
-		(kd === :image && isempty(n) && o isa GMTimage) && return "", o
+	for i in eachindex(objs)                          # the base image: registered under ""
+		(objs[i][1] === :image && isempty(objs[i][2]) && objs[i][3] isa GMTimage) &&
+			return "", _display_entry!(scene, objs, i)
 	end
 	return "", nothing
 end

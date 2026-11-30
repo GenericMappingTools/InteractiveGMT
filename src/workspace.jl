@@ -55,8 +55,8 @@ function _ws_scene_objects(scene::Ptr{Cvoid})
 			# THE name lookup (savefile.jl): it already resolves the base whether it was registered
 			# under "" or under its own name -- never a second resolver here.
 			# An unnamed base has no label to look up: "" is the shared key for the window's primary.
-			d = isempty(surf) && label == "Surface" ? _find_object(scene, kind, "") :
-			                                          _find_object_exact(scene, kind, label)
+			d = isempty(surf) && label == "Surface" ? _find_object(scene, kind, ""; shown=false) :
+			                                          _find_object_exact(scene, kind, label; shown=false)
 			d === nothing && continue
 			if d isa GMTimage                     # its full-precision original, when it has one
 				d = get(origs, label, label == surf ? get(origs, "", d) : d)

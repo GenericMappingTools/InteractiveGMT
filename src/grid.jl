@@ -524,8 +524,10 @@ function _displayed_image_at(scene::Ptr{Cvoid}, x::Real, y::Real)
 	name = GC.@preserve buf unsafe_string(pointer(buf))
 	I = _find_object_exact(scene, :image, name)
 	if !(I isa GMTimage)                               # the base image: registered under ""
-		for (kd, nm, d) in get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[])
-			(kd === :image && isempty(nm) && d isa GMTimage) && (I = d; break)
+		objs = get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[])
+		for i in eachindex(objs)                       # the picture AS SHOWN (`_display_entry!`, savefile.jl)
+			(objs[i][1] === :image && isempty(objs[i][2]) && objs[i][3] isa GMTimage) &&
+				(I = _display_entry!(scene, objs, i); break)
 		end
 	end
 	return I isa GMTimage ? (name, I) : ("", nothing)

@@ -77,8 +77,8 @@ end
 function _find_object_named(scene::Ptr{Cvoid}, kind::Symbol)
 	v = get(_SCENE_OBJS, scene, nothing)
 	if v !== nothing
-		for (k, n, d) in v
-			k === kind && return n, d
+		for i in eachindex(v)
+			v[i][1] === kind && return v[i][2], _display_entry!(scene, v, i)
 		end
 	end
 	fig = get(_FIGREG, scene, nothing)
@@ -99,18 +99,18 @@ function _active_grid(scene::Ptr{Cvoid}, name::AbstractString = _active_grid_nam
 	return isempty(name) ? _find_object(scene, :grid, "") : _find_object_exact(scene, :grid, name)
 end
 
-function _find_object(scene::Ptr{Cvoid}, kind::Symbol, name::AbstractString)
+function _find_object(scene::Ptr{Cvoid}, kind::Symbol, name::AbstractString; shown::Bool=true)
 	v = get(_SCENE_OBJS, scene, nothing)
 	if v !== nothing
 		if !isempty(name)
-			for (k, n, d) in v
-				(k === kind && n == name) && return d
+			for i in eachindex(v)
+				(v[i][1] === kind && v[i][2] == name) && return _display_entry!(scene, v, i, shown)
 			end
-			b = _find_base_named(scene, kind, name)      # the base under ITS OWN name (see below)
+			b = _find_base_named(scene, kind, name; shown=shown)      # the base under ITS OWN name (see below)
 			b === nothing || return b
 		end
-		for (k, n, d) in v
-			k === kind && return d                       # first of kind = the primary
+		for i in eachindex(v)
+			v[i][1] === kind && return _display_entry!(scene, v, i, shown)   # first of kind = the primary
 		end
 	end
 	fig = get(_FIGREG, scene, nothing)                   # fallback: the window's primary figure
@@ -126,14 +126,14 @@ end
 # it falls through to being read as a raw file path), never silently swapped for an unrelated grid —
 # _find_object's fallback picked the window's PRIMARY (bathymetry) grid for a Source/Nest miss, so a
 # name typo/mismatch silently wrote the bathymetry into source.grd/layerN.grd instead of erroring.
-function _find_object_exact(scene::Ptr{Cvoid}, kind::Symbol, name::AbstractString)
+function _find_object_exact(scene::Ptr{Cvoid}, kind::Symbol, name::AbstractString; shown::Bool=true)
 	isempty(name) && return nothing
 	v = get(_SCENE_OBJS, scene, nothing)
 	v === nothing && return nothing
-	for (k, n, d) in v
-		(k === kind && n == name) && return d
+	for i in eachindex(v)
+		(v[i][1] === kind && v[i][2] == name) && return _display_entry!(scene, v, i, shown)
 	end
-	return _find_base_named(scene, kind, name)
+	return _find_base_named(scene, kind, name; shown=shown)
 end
 
 # The BASE surface, when `name` is the name the window itself knows it by. The base is registered in
@@ -145,16 +145,37 @@ end
 # resolved to no scene grid, fell through to being read as a FILE, and died with "Cannot find file
 # layer0.grd". One resolver for both name lookups, so a caller cannot see the base under one door and
 # not the other. The surfName is read from the LIVE scene, never cached: it is the panel's own label.
-function _find_base_named(scene::Ptr{Cvoid}, kind::Symbol, name::AbstractString)
+function _find_base_named(scene::Ptr{Cvoid}, kind::Symbol, name::AbstractString; shown::Bool=true)
 	(scene == C_NULL || isempty(name)) && return nothing
 	v = get(_SCENE_OBJS, scene, nothing)
 	v === nothing && return nothing
 	surf = try String(get(_scene_state(scene), "surf_name", "")) catch; "" end
 	surf == name || return nothing
-	for (k, n, d) in v
-		(k === kind && isempty(n)) && return d           # the base is the entry registered unnamed
+	for i in eachindex(v)
+		(v[i][1] === kind && isempty(v[i][2])) && return _display_entry!(scene, v, i, shown)   # the base: registered unnamed
 	end
 	return nothing
+end
+
+# ONE COPY OF AN IMAGE (user's order, 2026-11-30: "strip the memory wastes"). An image wider than 8
+# bits (a 16-bit Landsat band, an Int16/Float raster) is DRAWN from an 8-bit stretch of it, and the
+# window used to keep that 8-bit copy as the row's object for its whole life, beside the original
+# (`_IMG_ORIG`, also pinned by the viewer for the readout): 58 MB per Landsat band for a picture nobody
+# had asked for. The row's object is now the ORIGINAL itself, and the 8-bit copy a tool works on is made
+# HERE, the first time one asks, and then kept in its place — a tool may edit it in place (Flip, Auto
+# histogram stretch, PhotoCraft), and that edit must stay. A Bool mask is never stretched (`_grey_texture`
+# draws it from its own bytes). Every reader that wants the picture AS SHOWN goes through the lookups
+# above, which all land here; a reader that wants full precision takes `_IMG_ORIG` (the same object)
+# and asks with `shown=false`, so it never makes a copy it is about to throw away (the Workspace).
+_wants_u8_copy(d) = d isa GMTimage && !(eltype(d.image) === UInt8 || eltype(d.image) === Bool)
+function _display_entry!(scene::Ptr{Cvoid}, v::Vector{Tuple{Symbol,String,Any}}, i::Int, shown::Bool=true)
+	k, n, d = v[i]
+	(shown && k === :image && _wants_u8_copy(d)) || return d
+	J = _gmt_header_safe!(_stretch_to_u8(d))         # exactly the picture `_add_image_to_scene` drew
+	v[i] = (k, n, J)
+	fig = get(_FIGREG, scene, nothing)                # the figure's own object follows its registry row
+	(fig isa QtImage && fig.I === d) && (_FIGREG[scene] = QtImage(fig.h, J))
+	return J
 end
 
 # Canonical on-disk extension for each format code (kept in sync with the C++ dialog filters).

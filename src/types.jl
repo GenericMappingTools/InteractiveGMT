@@ -34,6 +34,14 @@ struct QtImage
 	I::GMTimage
 end
 
+# A store-only .igmtz zip opened by its directory: name => (0-based data offset, size). Its methods and
+# the reason it exists live with the zip reader (session.jl `_zip_read`); defined here because
+# xysession.jl, included before session.jl, takes one as an argument.
+struct _ZipEntries <: AbstractDict{String,Vector{UInt8}}
+	path::String
+	index::Dict{String,Tuple{Int,Int}}
+end
+
 # A live EMPTY viewer window (a drag-and-drop launcher): drop a grid/image/table file onto it
 # (or any window) to open it in a new window. Holds only the opaque C handle.
 struct QtEmpty

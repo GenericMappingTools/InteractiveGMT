@@ -2335,7 +2335,10 @@ function _add_image_to_scene(scene::Ptr{Cvoid}, I::GMTimage, name; promote=false
 		  scene, z, Cint(2), Cint(2), ir[1], ir[2], ir[3], ir[4], Cint(geog),
 		  C_NULL, C_NULL, Cint(0), img, Cint(iw), Cint(ih), Cint(ibands), Cint(1), String(name), Cint(0))
 	ok == 0 && @warn "drop: window is closed; image not added"
-	ok != 0 && _remember_object!(scene, :image, name, I)  # Scene Objects "Save…" / File>Save can write it
+	# Scene Objects "Save…" / File>Save can write it. The ORIGINAL is registered, never the 8-bit copy the
+	# texture was just made from: that copy dies here, and a tool that wants it gets it rebuilt on demand
+	# (`_display_entry!`, savefile.jl) -- one copy of a 16-bit band in memory, not two.
+	ok != 0 && _remember_object!(scene, :image, name, Iorig)
 	# drawn from an 8-bit copy -> the readout gets the real values (DN), see `_push_image_dn`
 	(ok != 0 && (Iorig !== I || ismask)) && _push_image_dn(scene, String(name), Iorig)   # a mask reads 0/1
 	# An INDEXED image's colormap IS its legend: hand the used entries over so the image's group gets a
@@ -2363,7 +2366,7 @@ function _add_image_to_scene(scene::Ptr{Cvoid}, I::GMTimage, name; promote=false
 		                     scene, crs.proj4, crs.wkt, Cint(crs.epsg))
 	end
 	# As for grids: re-register the promoted launcher so `fig` is the actual image figure.
-	promote && ok != 0 && _register_fig!(QtImage(scene, I))
+	promote && ok != 0 && _register_fig!(QtImage(scene, Iorig))   # the registered object (see above)
 	return ok != 0
 end
 

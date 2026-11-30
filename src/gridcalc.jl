@@ -397,10 +397,12 @@ end
 # on screen.
 function _gridcalc_rgbs(scene::Ptr{Cvoid}, basenm::AbstractString)
 	out = Tuple{String,GMTimage}[]
-	for (kind, nm, data) in get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[])
+	objs = get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[])
+	for i in eachindex(objs)
+		kind, nm, data = objs[i]
 		(kind === :image && data isa GMTimage) || continue
-		I = data
-		_gc_is_rgb(I) || continue
+		_gc_is_rgb(data) || continue                  # (band count only: never copies a one-band original)
+		I = _display_entry!(scene, objs, i)           # the picture AS SHOWN (savefile.jl)
 		label = isempty(nm) ? String(basenm) : nm
 		any(t -> t[1] == label, out) || push!(out, (label, I))
 	end

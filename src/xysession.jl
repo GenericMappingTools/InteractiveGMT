@@ -84,7 +84,7 @@ end
 Rebuild a saved X,Y window (`entries` = the session zip's members) in a fresh X,Y window: its pages
 and series first, then the rest of the state (gmtvtk_xyplot_session_apply).
 """
-function _xy_load_session(path::AbstractString, entries::Dict{String,Vector{UInt8}})
+function _xy_load_session(path::AbstractString, entries::_ZipEntries)
 	str = String(copy(entries["session.manifest"]))
 	secs = _xy_manifest_sections(str)
 	win = Dict{String,String}()

@@ -180,9 +180,9 @@ _w32(io, x) = write(io, htol(UInt32(x)))
 _r16(d, o) = UInt16(d[o+1]) | (UInt16(d[o+2]) << 8)
 _r32(d, o) = UInt32(d[o+1]) | (UInt32(d[o+2]) << 8) | (UInt32(d[o+3]) << 16) | (UInt32(d[o+4]) << 24)
 
-"Build a standard store-only zip from `files` (Vector of (name, bytes)) as an in-memory byte vector."
-function _zip_bytes(files)
-	io = IOBuffer(); central = IOBuffer(); n = 0
+"Write a standard store-only zip of `files` (Vector of (name, bytes)) to `io`, entry by entry."
+function _zip_write_io(io::IO, files)
+	central = IOBuffer(); n = 0
 	for (name, data) in files
 		nb = Vector{UInt8}(codeunits(String(name)))
 		crc = _crc32(data); sz = UInt32(length(data)); off = UInt32(position(io))
@@ -203,16 +203,21 @@ function _zip_bytes(files)
 	# end of central directory
 	_w32(io, 0x06054b50); _w16(io, 0); _w16(io, 0); _w16(io, n); _w16(io, n)
 	_w32(io, length(cdbytes)); _w32(io, cdoff); _w16(io, 0)
-	return take!(io)
+	return io
 end
 
+"Build a standard store-only zip from `files` (Vector of (name, bytes)) as an in-memory byte vector."
+_zip_bytes(files) = take!(_zip_write_io(IOBuffer(), files))
+
+# Written STRAIGHT to the file, entry by entry: building the whole archive in memory first held every
+# sidecar twice over (the entries, then the archive) -- a second copy of the session in RAM for nothing.
 "Write `files` (Vector of (name, bytes)) to a standard store-only zip at `path`."
-_zip_write(path::String, files) = (open(f -> write(f, _zip_bytes(files)), path, "w"); path)
+_zip_write(path::String, files) = (open(f -> _zip_write_io(f, files), path, "w"); path)
 
 """
-The session writer: `_zip_write`, but never leaves `path` empty or half written. The bytes are built
-first, written to a temporary file beside `path`, read back and checked (every entry there, sizes
-equal), and only then moved over `path`. Any failure leaves the previous file as it was.
+The session writer: `_zip_write`, but never leaves `path` empty or half written. The archive is
+written to a temporary file beside `path`, its directory read back and checked (every entry there,
+sizes equal), and only then moved over `path`. Any failure leaves the previous file as it was.
 """
 function _zip_write_safe(path::String, files)
 	isempty(files) && error("zip: nothing to write to '$path'")
@@ -220,15 +225,14 @@ function _zip_write_safe(path::String, files)
 	total = sum(length(d) + 128 + 2 * ncodeunits(String(n)) for (n, d) in files)
 	total >= typemax(UInt32) &&
 		error("zip: $(round(total / 2^30; digits=2)) GB is beyond the 4 GB a zip file can hold")
-	bytes = _zip_bytes(files)
 	tmp = path * ".part"
 	try
-		open(f -> write(f, bytes), tmp, "w")
-		back = _zip_read(tmp)
+		_zip_write(tmp, files)
+		back = _zip_read(tmp)                        # the directory only: no entry is read back
 		length(back) == length(files) || error("zip: '$tmp' has $(length(back)) entries, $(length(files)) were written")
 		for (n, d) in files
-			b = get(back, String(n), nothing)
-			(b === nothing || length(b) != length(d)) && error("zip: entry '$n' did not survive the write")
+			sz = _zip_entry_size(back, String(n))
+			(sz < 0 || sz != length(d)) && error("zip: entry '$n' did not survive the write")
 		end
 		mv(tmp, path; force=true)
 	catch
@@ -238,34 +242,80 @@ function _zip_write_safe(path::String, files)
 	return path
 end
 
-"Parse store-only zip bytes -> Dict(name => bytes)."
-function _zip_parse(d::Vector{UInt8})
-	# locate EOCD: scan backwards for its signature (comment length is 0, so it is near the end)
-	sig = UInt8[0x50, 0x4b, 0x05, 0x06]; eocd = -1
-	for i in (length(d) - 21):-1:1
-		if d[i] == sig[1] && d[i+1] == sig[2] && d[i+2] == sig[3] && d[i+3] == sig[4]
-			eocd = i - 1; break                     # 0-based offset of EOCD
+# A STORE-ONLY ZIP, OPENED BY ITS DIRECTORY. Reading a session used to slurp the whole file into memory
+# and then copy every entry out of it -- a 218 MB session cost 436 MB before a single layer was built,
+# held for the whole load (user's order, 2026-11-30: "strip the memory wastes"). Now only the central
+# directory is read: name => (data offset, size). An entry's bytes are read from the file when someone
+# asks for that entry (`entries[name]`), and a sidecar goes to its temp file in chunks (`_zip_extract`),
+# never whole through memory. Reads like the Dict it replaces: `entries[k]`, `get`, `haskey`, `keys`.
+# (The struct itself is in types.jl.)
+Base.length(z::_ZipEntries) = length(z.index)
+Base.keys(z::_ZipEntries) = keys(z.index)
+Base.haskey(z::_ZipEntries, k::String) = haskey(z.index, k)
+function Base.get(z::_ZipEntries, k::String, default)
+	e = get(z.index, k, nothing)
+	e === nothing && return default
+	return open(io -> (seek(io, e[1]); read(io, e[2])), z.path)
+end
+function Base.iterate(z::_ZipEntries, st...)
+	r = iterate(z.index, st...)
+	r === nothing && return nothing
+	return (r[1][1] => z[r[1][1]]), r[2]
+end
+_zip_entry_size(z::_ZipEntries, k::String) = (e = get(z.index, k, nothing); e === nothing ? -1 : e[2])
+
+# Copy entry `k` of `z` to the file `dest`, 8 MB at a time.
+function _zip_extract(z::_ZipEntries, k::String, dest::String)
+	off, n = z.index[k]
+	buf = Vector{UInt8}(undef, min(n, 8 << 20))
+	open(z.path) do src
+		seek(src, off)
+		open(dest, "w") do out
+			left = n
+			while left > 0
+				m = min(left, length(buf))
+				readbytes!(src, buf, m) == m || error("zip: '$(z.path)' ends inside entry '$k'")
+				write(out, view(buf, 1:m))
+				left -= m
+			end
 		end
 	end
-	eocd < 0 && error("zip: no end-of-central-directory record (empty or truncated file)")
-	total = Int(_r16(d, eocd + 10)); cdoff = Int(_r32(d, eocd + 16))
-	out = Dict{String,Vector{UInt8}}(); p = cdoff
-	for _ in 1:total
-		_r32(d, p) == 0x02014b50 || error("zip: bad central-directory signature")
-		csize  = Int(_r32(d, p + 20)); fnlen = Int(_r16(d, p + 28))
-		exlen  = Int(_r16(d, p + 30)); cmlen = Int(_r16(d, p + 32))
-		lho    = Int(_r32(d, p + 42))
-		name   = String(d[p + 46 + 1 : p + 46 + fnlen])
-		lfn    = Int(_r16(d, lho + 26)); lex = Int(_r16(d, lho + 28))
-		dstart = lho + 30 + lfn + lex                # 0-based data offset
-		out[name] = d[dstart + 1 : dstart + csize]
-		p += 46 + fnlen + exlen + cmlen
-	end
-	return out
+	return dest
 end
 
-"Read a store-only zip file -> Dict(name => bytes)."
-_zip_read(path::String) = _zip_parse(read(path))
+"Index a store-only zip file -> `_ZipEntries` (name => bytes, read on demand)."
+function _zip_read(path::String)
+	open(path) do io
+		len = filesize(io)
+		len < 22 && error("zip: no end-of-central-directory record (empty or truncated file)")
+		# locate EOCD: scan backwards for its signature (comment length is 0, so it is near the end)
+		tail = min(len, 22 + 0xffff)
+		seek(io, len - tail); d = read(io, tail)
+		eocd = -1
+		for i in (length(d) - 21):-1:1
+			if d[i] == 0x50 && d[i+1] == 0x4b && d[i+2] == 0x05 && d[i+3] == 0x06
+				eocd = i - 1; break                     # 0-based offset of EOCD within `d`
+			end
+		end
+		eocd < 0 && error("zip: no end-of-central-directory record (empty or truncated file)")
+		total = Int(_r16(d, eocd + 10)); cdsize = Int(_r32(d, eocd + 12)); cdoff = Int(_r32(d, eocd + 16))
+		seek(io, cdoff); c = read(io, cdsize)
+		out = Dict{String,Tuple{Int,Int}}(); p = 0
+		h = Vector{UInt8}(undef, 30)
+		for _ in 1:total
+			_r32(c, p) == 0x02014b50 || error("zip: bad central-directory signature")
+			csize  = Int(_r32(c, p + 20)); fnlen = Int(_r16(c, p + 28))
+			exlen  = Int(_r16(c, p + 30)); cmlen = Int(_r16(c, p + 32))
+			lho    = Int(_r32(c, p + 42))
+			name   = String(c[p + 46 + 1 : p + 46 + fnlen])
+			seek(io, lho); readbytes!(io, h, 30) == 30 || error("zip: truncated local header for '$name'")
+			lfn    = Int(_r16(h, 26)); lex = Int(_r16(h, 28))
+			out[name] = (lho + 30 + lfn + lex, csize)   # 0-based data offset, size
+			p += 46 + fnlen + exlen + cmlen
+		end
+		return _ZipEntries(String(path), out)
+	end
+end
 
 # ── save / load orchestration ────────────────────────────────────────────────────────────────
 # Map a recipe kind to the savefile.jl object kind (:grid / :image) used by _find_object.
@@ -300,7 +350,10 @@ function _session_pack_generated(scene::Ptr{Cvoid}, r::ElementRecipe, used::Set{
 	objkind = _session_obj_kind(r)
 	# EXACT name match for a named element (never the "first of kind" fallback, which would grab an
 	# unrelated grid and serialize it twice); the unnamed base uses the ordered first-of-kind.
-	obj = isempty(r.name) ? _find_object(scene, objkind, "") : _find_object_exact(scene, objkind, r.name)
+	# shown=false: the element's own data (a 16-bit band at full precision), never an 8-bit display copy
+	# made just to be written out (`_display_entry!`, savefile.jl) -- reloaded, it is stretched as before.
+	obj = isempty(r.name) ? _find_object(scene, objkind, ""; shown=false) :
+	                        _find_object_exact(scene, objkind, r.name; shown=false)
 	obj === nothing && error("session: no live $(objkind) named '$(r.name)' to serialize")
 	ext = objkind === :grid ? ".nc" : ".tif"
 	tmp = tempname() * ext
@@ -1022,7 +1075,7 @@ end
 # embedded a file at its unpacked copy. A file already there with the same bytes is reused (the
 # session opened a second time); a DIFFERENT file of that name is never overwritten — the next free
 # "<session>_files_2", "_3", … folder is used instead.
-function _session_unpack_files!(recipes::Vector{ElementRecipe}, entries::Dict{String,Vector{UInt8}}, path::String)
+function _session_unpack_files!(recipes::Vector{ElementRecipe}, entries::_ZipEntries, path::String)
 	packed = [k for k in keys(entries) if startswith(k, "files/")]
 	isempty(packed) && return
 	base = joinpath(dirname(abspath(path)), splitext(basename(path))[1] * "_files")
@@ -1158,14 +1211,14 @@ end
 
 # Rehydrate a recipe's data object: read the disk source (:file) or the zip sidecar (:generated);
 # :menu recipes carry no data (rebuilt from params). Returns the GMT object or nothing.
-function _session_load_object(r::ElementRecipe, entries::Dict{String,Vector{UInt8}})
+function _session_load_object(r::ElementRecipe, entries::_ZipEntries)
 	if r.kind === :curtain                               # returns the curtain's image PATH, not a GMT object
 		if get(r.params, "image_origin", "") == "file"
 			return get(r.params, "image", "")
 		end
 		id = get(r.params, "image", ""); key = "data/" * id
 		haskey(entries, key) || (@warn "session: curtain texture missing, skipped" key=key; return nothing)
-		tmp = tempname() * ".png"; write(tmp, entries[key]); return tmp
+		tmp = tempname() * ".png"; _zip_extract(entries, key, tmp); return tmp
 	end
 	if r.origin === :file
 		isfile(r.source) || (@warn "session: source file missing, layer skipped" file=r.source; return nothing)
@@ -1173,7 +1226,7 @@ function _session_load_object(r::ElementRecipe, entries::Dict{String,Vector{UInt
 	elseif r.origin === :generated
 		key = "data/" * r.source
 		haskey(entries, key) || (@warn "session: sidecar missing, layer skipped" key=key; return nothing)
-		tmp = tempname() * splitext(r.source)[2]; write(tmp, entries[key])
+		tmp = tempname() * splitext(r.source)[2]; _zip_extract(entries, key, tmp)   # streamed, never whole in RAM
 		data = _gmtread_trb(tmp)
 		# The temp copy is only scaffolding: failing to delete it must never cost the layer just read.
 		# On Windows the GeoTIFF reader can still hold the file (EBUSY) — that threw here and the whole
@@ -1300,12 +1353,18 @@ function _session_report_lost(scene::Ptr{Cvoid}, path::String, lost::Vector{Stri
 	return nothing
 end
 
+# Every menu-recipe branch below (basemap, geography, focal, Okada, Illumination, contours, curtain) is
+# reached through `Base.invokelatest`: a FUNCTION BARRIER, so compiling this function never compiles a
+# tool the session does not hold. Called directly, the first Load Session JIT-compiled all of them --
+# measured 2026-11-30: +403 MB of process memory for a session of pictures, +289 MB of it the
+# Illumination tool alone (user's order the same day: "strip the memory wastes"). A branch is now
+# compiled the first time a session really replays one.
 function _session_replay!(fig, r::ElementRecipe, obj, display, target::Ptr{Cvoid})
 	src = r.origin === :file ? r.source : ""             # keep :file ref on re-save; else data (:generated)
 	if fig === nothing                                   # base layer: create the window
 		if r.kind === :basemap                           # menu base (no data): the callback frames + adds it
 			sc = _session_base_scene(target)
-			_on_basemap(sc, get(r.params, "copt", ""))
+			Base.invokelatest(_on_basemap, sc, get(r.params, "copt", ""))
 			return get(_FIGREG, sc, QtEmpty(sc))
 		end
 		# An Okada request is computed ON the window's grid: with no grid there is nothing to compute it
@@ -1335,24 +1394,24 @@ function _session_replay!(fig, r::ElementRecipe, obj, display, target::Ptr{Cvoid
 	end
 	h = getfield(fig, :h)
 	if r.kind === :geography                             # menu layer: re-dispatch the saved request
-		_on_geography(h, get(r.params, "req", ""))
-		_session_apply_overlay_pen!(h, r)                # re-apply any saved Line-properties edits
+		Base.invokelatest(_on_geography, h, get(r.params, "req", ""))
+		Base.invokelatest(_session_apply_overlay_pen!, h, r)                # re-apply any saved Line-properties edits
 		return fig
 	elseif r.kind === :basemap                           # basemap tile on top of the existing window
-		_on_basemap(h, get(r.params, "copt", ""))
+		Base.invokelatest(_on_basemap, h, get(r.params, "copt", ""))
 		return fig
 	elseif r.kind === :curtain                           # `obj` is the texture PATH from _session_load_object
-		(fig isa QtFigure && obj isa AbstractString && !isempty(obj)) && _session_replay_curtain!(fig, r, String(obj))
+		(fig isa QtFigure && obj isa AbstractString && !isempty(obj)) && Base.invokelatest(_session_replay_curtain!, fig, r, String(obj))
 		return fig
 	elseif r.kind === :focal                             # re-dispatch the catalog request (newlines unescaped)
-		_on_focal(h, replace(get(r.params, "cparams", ""), '\x1e' => '\n'))
+		Base.invokelatest(_on_focal, h, replace(get(r.params, "cparams", ""), '\x1e' => '\n'))
 		return fig
 	elseif r.kind === :elastic                           # recompute the Okada field from its request block
 		# A raster kind (see `israster`), so it replays with the grids and BEFORE the vectors -- adding a
 		# surface during the vector pass would outrank, and bury, every overlay already put back.
 		# adopt=false: the saved `checked` + `state` decide what this window shows and how it is framed.
 		fig isa QtFigure || error("Okada deformation not restored: the grid it was computed on is missing")
-		_on_elastic(h, _elastic_request(r.params); adopt=false)
+		Base.invokelatest(_on_elastic, h, _elastic_request(r.params); adopt=false)
 		return fig
 	elseif r.kind === :illum                             # re-dispatch the Illumination model onto the rebuilt grid
 		# The reflectance is DERIVED, never stored: the same request block, through the same door the
@@ -1360,12 +1419,12 @@ function _session_replay!(fig, r::ElementRecipe, obj, display, target::Ptr{Cvoid
 		# (after every raster), so the grid it lights is already there; the shading state that goes
 		# with it lands afterwards, in _session_apply_display! -- which keeps this reflectance
 		# (gmtvtk_apply_scene_state restores the look with keepExternShade).
-		_on_hillshade(h, replace(get(r.params, "cparams", ""), '\x1e' => '\n'))
+		Base.invokelatest(_on_hillshade, h, replace(get(r.params, "cparams", ""), '\x1e' => '\n'))
 		return fig
 	elseif r.kind === :contour                           # re-run the contour request on its grid
 		# The traced lines and labels are never in the session (the recipe owns the "Contours" group,
 		# so the vector snapshot leaves them out): the request recreates them, after every raster.
-		_contour_session_replay!(h, r)
+		Base.invokelatest(_contour_session_replay!, h, r)
 		return fig
 	end
 	obj === nothing && return fig                        # data-backed layers: skip on missing source
@@ -1455,7 +1514,7 @@ function _on_load_session(scene::Ptr{Cvoid}, path::String)
 		ccall(_fn(:gmtvtk_progress_update), Cvoid, (Cint,), 10)
 		meta, display, recipes = _session_read_manifest(String(copy(entries["session.manifest"])))
 		# An X,Y tool session (its File > Session > Save, xysession.jl): same container, its own window.
-		get(meta, "kind", "") == "xyplot" && return _xy_load_session(path, entries)
+		get(meta, "kind", "") == "xyplot" && return Base.invokelatest(_xy_load_session, path, entries)
 		_session_unpack_files!(recipes, entries, path)   # a portable session's files, unpacked beside it
 		fig = nothing
 		# Replay RASTERS first (grids/images/basemap), then vector/menu layers — vectors are always drawn on
@@ -1521,22 +1580,24 @@ function _on_load_session(scene::Ptr{Cvoid}, path::String)
 		# whatever they already put back is asked of the SCENE ITSELF — the same serializers, read again
 		# now — and skipped, instead of guessing from recipe kinds which names they own. A name that is
 		# already standing is never added twice.
-		haskey(entries, "drawn/polys.txt")  && _session_rebuild_polys!(fig, String(entries["drawn/polys.txt"]))
-		haskey(entries, "drawn/faults.txt") && _session_rebuild_faults!(fig, String(entries["drawn/faults.txt"]))
-		haskey(entries, "drawn/texts.txt")  && _session_rebuild_texts!(fig, String(entries["drawn/texts.txt"]))
+		# (Each through `Base.invokelatest`: compiled only when the session holds that family -- the
+		# function barrier `_session_replay!` explains.)
+		haskey(entries, "drawn/polys.txt")  && Base.invokelatest(_session_rebuild_polys!, fig, String(entries["drawn/polys.txt"]))
+		haskey(entries, "drawn/faults.txt") && Base.invokelatest(_session_rebuild_faults!, fig, String(entries["drawn/faults.txt"]))
+		haskey(entries, "drawn/texts.txt")  && Base.invokelatest(_session_rebuild_texts!, fig, String(entries["drawn/texts.txt"]))
 		if fig !== nothing
 			hf = getfield(fig, :h)
 			have_ov = Set{String}(ov.name for ov in _parse_overlays_blob(_serialize_overlays_raw(hf)))
 			have_sl = Set{String}(sl.name for sl in _parse_symbols_blob(_serialize_symbols_raw(hf)))
 			haskey(entries, "drawn/overlays.txt") &&
-				_session_rebuild_overlays!(fig, String(entries["drawn/overlays.txt"]), have_ov)
+				Base.invokelatest(_session_rebuild_overlays!, fig, String(entries["drawn/overlays.txt"]), have_ov)
 			haskey(entries, "drawn/symbols.txt") &&
-				_session_rebuild_symbols!(fig, String(entries["drawn/symbols.txt"]), have_sl)
+				Base.invokelatest(_session_rebuild_symbols!, fig, String(entries["drawn/symbols.txt"]), have_sl)
 			haskey(entries, "drawn/rulers.txt") &&
-				_session_rebuild_rulers!(fig, String(entries["drawn/rulers.txt"]))
+				Base.invokelatest(_session_rebuild_rulers!, fig, String(entries["drawn/rulers.txt"]))
 			# LAST: every map arrow's attributes back on the arrow layers and drawn shapes just rebuilt
 			haskey(entries, "drawn/arrows.txt") &&
-				_session_apply_arrow_styles!(hf, String(entries["drawn/arrows.txt"]))
+				Base.invokelatest(_session_apply_arrow_styles!, hf, String(entries["drawn/arrows.txt"]))
 		end
 		ccall(_fn(:gmtvtk_progress_update), Cvoid, (Cint,), 95)
 		# The checkboxes exactly as they were saved, FIRST: they decide which raster is the active one,
