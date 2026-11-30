@@ -2704,6 +2704,39 @@ static QuadNode *buildQuadNode(int i0, int i1, int j0, int j1, int level,
 	return n;
 }
 
+// Every node's own z range (QuadNode::zlo/zhi), exact: each leaf scans its node block once, a parent
+// is the union of its children -- one pass over the grid for the whole tree. A NaN node is drawn at
+// `fill` (makeGridTile's fillZ), so a block holding one includes it.
+static void quadZRange(QuadNode *n, const float *z, int nx, int ny, int zlayout, float fill) {
+	if (!n) return;
+	if (n->leaf) {
+		const GridLay L = gridLay(nx, ny, zlayout);
+		float lo = INFINITY, hi = -INFINITY;
+		bool nan = false;
+		for (int j = n->j0; j <= n->j1; ++j)
+			for (int i = n->i0; i <= n->i1; ++i) {
+				const float v = L.at(z, i, j);
+				if (std::isnan(v)) { nan = true; continue; }
+				if (v < lo) lo = v;
+				if (v > hi) hi = v;
+			}
+		if (nan || lo > hi) { lo = std::min(lo, fill); hi = std::max(hi, fill); }
+		n->zlo = lo;  n->zhi = hi;
+		return;
+	}
+	float lo = INFINITY, hi = -INFINITY;
+	for (int k = 0; k < 4; ++k) {
+		quadZRange(n->child[k], z, nx, ny, zlayout, fill);
+		if (n->child[k]) { lo = std::min(lo, n->child[k]->zlo); hi = std::max(hi, n->child[k]->zhi); }
+	}
+	n->zlo = lo;  n->zhi = hi;
+}
+// The tree's ranges, computed the first time a refine meets it (a new pyramid, or one whose z was
+// replaced: that path resets the root's zlo to NaN).
+static void quadZRangeEnsure(QuadNode *root, const float *z, int nx, int ny, int zlayout, float fill) {
+	if (root && z && std::isnan(root->zlo)) quadZRange(root, z, nx, ny, zlayout, fill);
+}
+
 // Put a node's tile on screen. Two separate steps, because they cost wildly different amounts:
 // BUILDING the geometry (makeGridTile: meshes up to ~513x513 quads out of s->gridZ, on the calling
 // thread, inside the camera callback) versus merely ADDING an already-built actor to the assembly.
@@ -2913,8 +2946,11 @@ static void evictLRU(Scene *s) {
 // inward, vtkCamera::GetFrustumPlanes) in world coords, or nullptr = no cull (the globe bends tiles
 // off the flat world this box lives in). `zHalfW` = the layer's half z span in SCALED world.
 static bool lodFrustum(Scene *s, double fr[24]);   // below: the planes of THIS window's camera, or false
+// The 4 SIDE planes only (left, right, bottom, top). The near/far pair is the depth range VTK fits to
+// whatever was drawn the frame before; with each node's own exact z box an on-screen node can fall past
+// it, get culled, and come up as its coarse stand-in in the middle of the view.
 static bool lodBoxOutside(const double *fr, double x0, double x1, double y0, double y1, double z0, double z1) {
-	for (int p = 0; p < 6; ++p) {
+	for (int p = 0; p < 4; ++p) {
 		const double a = fr[4*p], b = fr[4*p+1], c = fr[4*p+2], d = fr[4*p+3];
 		// the box corner farthest along the inward normal: if even it is outside, the whole box is
 		const double x = (a >= 0) ? x1 : x0, y = (b >= 0) ? y1 : y0, z = (c >= 0) ? z1 : z0;
@@ -2934,16 +2970,184 @@ static void dropSubtreeG(QuadNode *n, Drop &drop) {
 }
 // `show(n)` = n's full tile on screen (and its stand-in off), `showOff(n)` = n's off-screen stand-in on
 // screen (and its full tile off), `drop(n)` = both off.
+// Sampled cells of a node's full tile (the count ensureNodeActor charges).
+static inline double lodNodeCells(const QuadNode *n) {
+	return (double)((n->i1 - n->i0) / n->step + 2) * (double)((n->j1 - n->j0) / n->step + 2);
+}
+// THE CELL BUDGET OF ONE VIEW: what may be meshed ON SCREEN at once, from the window's own pixel count.
+// At the tau = 4 px node gap a view needs ~(W/4)x(H/4) cells; tiles are whole 513x513 blocks, so a cut
+// lands with some partly visible ones -- the factor 8 leaves room for that, and the floor keeps a small
+// window crisp. Without it nothing bounded the total: a 3-D view near a global 21600x9600 grid meshed
+// 7.5 M cells in ONE zoom step and the process climbed into the tens of GB.
+static double lodCellBudget(Scene *s) {
+	const int *sz = (s && s->ren) ? s->ren->GetSize() : nullptr;
+	const double px = (sz && sz[0] > 0 && sz[1] > 0) ? (double)sz[0] * sz[1] : 1920.0 * 1080.0;
+	// A SAFETY NET, not a quality setting: 2 cells per screen pixel is ~32x what a 4 px node gap needs,
+	// so no ordinary view ever reaches it (when one did, at 1/2 cell per pixel, parallel views -- every
+	// node the same priority -- left arbitrary patches coarse beside sharp ones).
+	return std::max(4.0e6, 2.0 * px);
+}
+
+// THE GLOBE'S GEOMETRY for the LOD test. On the globe (and the cube body) a tile is bent through
+// Scene::globeXf -- the ONE lon/lat/z -> XYZ map -- and then the layer's own prop matrix, so the flat
+// lon/lat box says nothing about where it is: its visibility and its distance are measured on the
+// body itself, from the node's corners, edge midpoints and centre sent through that same map.
+struct LodGlobe {
+	vtkAbstractTransform *xf = nullptr;   // Scene::globeXf (raw lon, lat, z in)
+	vtkMatrix4x4 *m = nullptr;            // the tiles' prop matrix (assembly / layer actor)
+	double fr[24];                        // the camera's frustum planes in world coordinates
+	bool cull = false;                    // fr is valid
+};
+// World position of (lon, lat, z) on the body.
+static inline void lodGlobePoint(const LodGlobe &g, double lon, double lat, double z, double out[3]) {
+	double p[3] = { lon, lat, z }, q[3];
+	g.xf->TransformPoint(p, q);
+	if (g.m) {
+		const double in4[4] = { q[0], q[1], q[2], 1.0 };
+		double o4[4];
+		g.m->MultiplyPoint(in4, o4);
+		const double w = (o4[3] != 0.0) ? o4[3] : 1.0;
+		out[0] = o4[0] / w;  out[1] = o4[1] / w;  out[2] = o4[2] / w;
+	}
+	else { out[0] = q[0];  out[1] = q[1];  out[2] = q[2]; }
+}
+// A node on the body: a bounding sphere (centre, radius) over its samples at both ends of its own z
+// range, with the bulge of the arc between samples added, and whether it lies wholly beyond the horizon.
+struct LodGlobeNode { double c[3]; double r; double dmin; bool hidden; };
+static LodGlobeNode lodGlobeNode(const LodGlobe &g, const QuadNode *n, const double cam[3]) {
+	LodGlobeNode o{};
+	const double zl = std::isnan(n->zlo) ? 0.0 : n->zlo, zh = std::isnan(n->zhi) ? 0.0 : n->zhi;
+	const double xs[3] = { n->cx - n->hx, n->cx, n->cx + n->hx };
+	const double ys[3] = { std::max(-90.0, n->cy - n->hy), n->cy, std::min(90.0, n->cy + n->hy) };
+	double P[18][3];
+	int k = 0;
+	for (double z : { zl, zh })
+		for (double y : ys)
+			for (double x : xs) lodGlobePoint(g, x, y, z, P[k++]);
+	double ctr[3] = { 0, 0, 0 };
+	for (int i = 0; i < 18; ++i) for (int a = 0; a < 3; ++a) ctr[a] += P[i][a] / 18.0;
+	double r = 0.0;
+	for (int i = 0; i < 18; ++i) {
+		const double dx = P[i][0] - ctr[0], dy = P[i][1] - ctr[1], dz = P[i][2] - ctr[2];
+		r = std::max(r, std::sqrt(dx*dx + dy*dy + dz*dz));
+	}
+	// planet centre (the body's own origin, through the same prop matrix) and its radius here
+	double C[3];
+	{
+		double z0[4] = { 0, 0, 0, 1 }, o4[4] = { 0, 0, 0, 1 };
+		if (g.m) g.m->MultiplyPoint(z0, o4);
+		C[0] = o4[0];  C[1] = o4[1];  C[2] = o4[2];
+	}
+	double R = 0.0;
+	for (int i = 0; i < 18; ++i) {
+		const double dx = P[i][0] - C[0], dy = P[i][1] - C[1], dz = P[i][2] - C[2];
+		R = std::max(R, std::sqrt(dx*dx + dy*dy + dz*dz));
+	}
+	// samples are half the node apart: the arc between two of them bows out by R(1 - cos(half-gap))
+	const double span = std::max(2.0 * n->hx, 2.0 * n->hy);                          // degrees
+	const double bulge = R * (1.0 - std::cos(vtkMath::RadiansFromDegrees(std::min(span, 180.0) * 0.25)));
+	r += bulge;
+	o.c[0] = ctr[0];  o.c[1] = ctr[1];  o.c[2] = ctr[2];  o.r = r;
+	double dmin = 1e300;
+	for (int i = 0; i < 18; ++i) {
+		const double dx = P[i][0] - cam[0], dy = P[i][1] - cam[1], dz = P[i][2] - cam[2];
+		dmin = std::min(dmin, std::sqrt(dx*dx + dy*dy + dz*dz));
+	}
+	o.dmin = std::max(dmin - bulge, 1e-6);
+	// BEYOND THE HORIZON: every sample faces away from the camera (q . (cam - C) < |q|^2, i.e. the camera
+	// is below that point's tangent plane), with the bulge as margin. Only for nodes small enough that
+	// 9 samples a side cannot all sit behind while part of the node faces the camera.
+	o.hidden = false;
+	if (span <= 60.0) {
+		const double vc[3] = { cam[0] - C[0], cam[1] - C[1], cam[2] - C[2] };
+		bool all = true;
+		for (int i = 0; i < 18 && all; ++i) {
+			const double q[3] = { P[i][0] - C[0], P[i][1] - C[1], P[i][2] - C[2] };
+			const double qq = q[0]*q[0] + q[1]*q[1] + q[2]*q[2];
+			const double ql = std::sqrt(qq);
+			if (q[0]*vc[0] + q[1]*vc[1] + q[2]*vc[2] >= qq - bulge * ql) all = false;
+		}
+		o.hidden = all;
+	}
+	return o;
+}
+// The LodGlobe of THIS window's base tiles, or false when the window is not showing the body.
+static bool lodGlobeOf(Scene *s, vtkProp3D *prop, LodGlobe &g) {
+	if (!s || !s->globe || !s->globeXf || !s->ren) return false;
+	vtkCamera *cam = s->ren->GetActiveCamera();
+	const int *sz = s->ren->GetSize();
+	if (!cam || !sz || sz[0] <= 0 || sz[1] <= 0) return false;
+	g.xf = s->globeXf.Get();
+	g.m = prop ? prop->GetMatrix() : nullptr;
+	cam->GetFrustumPlanes((double)sz[0] / (double)sz[1], g.fr);
+	g.cull = true;
+	for (int k = 0; k < 24; ++k) if (!std::isfinite(g.fr[k])) { g.cull = false; break; }
+	return true;
+}
+
 template <class Show, class ShowOff, class Drop>
-static void refineNodeG(QuadNode *n, const double camPos[3], double vpH, double tanHalfFov, double parScale,
+static void refineNodeG(QuadNode *root, const double camPos[3], double vpH, double tanHalfFov, double parScale,
                         bool parallel, double tau, double zmidW, double xfac, uint64_t frame,
-                        Show &show, ShowOff &showOff, Drop &drop, const double *fr = nullptr, double zHalfW = 0.0) {
-	// node centre in SCALED world (the layer's transform applies xfac on X, its z scale on Z)
-	const double pc[3] = { n->cx * xfac, n->cy, zmidW };
-	if (fr) {
-		const double ax = std::abs(xfac), pad = 1e-6 * (n->hx * ax + n->hy + zHalfW) + 1e-12;
-		if (lodBoxOutside(fr, (n->cx - n->hx) * ax - pad, (n->cx + n->hx) * ax + pad,
-		                  n->cy - n->hy - pad, n->cy + n->hy + pad, zmidW - zHalfW - pad, zmidW + zHalfW + pad)) {
+                        Show &show, ShowOff &showOff, Drop &drop, const double *fr = nullptr, double zHalfW = 0.0,
+                        double zScaleW = 0.0, double cellBudget = 0.0, const LodGlobe *glb = nullptr) {
+	if (!root) return;
+	// A node's z box in SCALED world: its own (QuadNode::zlo/zhi x the layer's z scale) when known, else
+	// the layer's whole range (zmidW +- zHalfW).
+	auto zbox = [&](const QuadNode *n, double &zA, double &zB) {
+		zA = zmidW - zHalfW;  zB = zmidW + zHalfW;
+		if (zScaleW != 0.0 && !std::isnan(n->zlo)) {
+			zA = n->zlo * zScaleW;  zB = n->zhi * zScaleW;
+			if (zA > zB) std::swap(zA, zB);
+		}
+	};
+	// Wholly outside the camera frustum? (On the body: its bounding sphere outside a plane, or the node
+	// wholly beyond the horizon.)
+	auto outside = [&](const QuadNode *n) -> bool {
+		if (glb) {
+			const LodGlobeNode gn = lodGlobeNode(*glb, n, camPos);
+			if (gn.hidden) return true;
+			if (glb->cull)
+				for (int p = 0; p < 4; ++p) {                    // side planes only (see lodBoxOutside)
+					const double *f = glb->fr + 4 * p;
+					if (f[0]*gn.c[0] + f[1]*gn.c[1] + f[2]*gn.c[2] + f[3] < -gn.r) return true;
+				}
+			return false;
+		}
+		if (!fr) return false;
+		double zA, zB;  zbox(n, zA, zB);
+		const double ax = std::abs(xfac), pad = 1e-6 * (n->hx * ax + n->hy + 0.5 * (zB - zA)) + 1e-12;
+		return lodBoxOutside(fr, (n->cx - n->hx) * ax - pad, (n->cx + n->hx) * ax + pad,
+		                     n->cy - n->hy - pad, n->cy + n->hy + pad, zA - pad, zB + pad);
+	};
+	// Screen size of the node gap, in pixels.
+	auto pxOf = [&](const QuadNode *n) -> double {
+		if (glb) {
+			// one degree of arc is one world unit on the body (globeR = 180/pi); distance = to the node's
+			// NEAREST point on the body, so a node the camera hovers over is never judged by its far corner
+			const double sp = n->worldSpacing;
+			if (parallel) return (parScale > 0.0) ? sp * vpH / (2.0 * parScale) : 1e9;
+			const LodGlobeNode gn = lodGlobeNode(*glb, n, camPos);
+			return sp * vpH / (2.0 * gn.dmin * tanHalfFov);
+		}
+		const double sp = n->worldSpacing * std::max(xfac, 1.0);       // scaled node gap
+		if (parallel) return (parScale > 0.0) ? sp * vpH / (2.0 * parScale) : 1e9;
+		double zA, zB;  zbox(n, zA, zB);
+		const double dvx = n->cx * xfac - camPos[0], dvy = n->cy - camPos[1], dvz = 0.5 * (zA + zB) - camPos[2];
+		double dist = std::sqrt(dvx*dvx + dvy*dvy + dvz*dvz); if (dist < 1e-6) dist = 1e-6;
+		return sp * vpH / (2.0 * dist * tanHalfFov);
+	};
+
+	// THE CUT, refined COARSEST-LOOKING NODE FIRST. A node whose gap shows wider than `tau` pixels is
+	// replaced by its four children, largest error first, for as long as the view's cell budget allows.
+	// When the budget is not reached this is exactly the old depth-first rule -- every node with
+	// px > tau is split -- so the picture is unchanged; when it is reached, the nodes left over stay
+	// one level coarser instead of the window meshing without bound.
+	struct Cut { QuadNode *n; bool split; };
+	std::vector<Cut> cut;
+	std::vector<std::pair<double, size_t>> heap;                       // (px, index into cut)
+	double used = 0.0;
+	auto admit = [&](QuadNode *n) {
+		if (outside(n)) {
 			// OFF SCREEN: its tiny stand-in, not its full tile. It used to be the node's own full tile
 			// (up to 513x513 samples, 4 vertices per node on a grid with NaNs) -- and every refine level
 			// on the way down leaves ~3 such siblings, so a 16x zoom on a Landsat-size grid meshed 40
@@ -2952,26 +3156,32 @@ static void refineNodeG(QuadNode *n, const double camPos[3], double vpH, double 
 			for (int k = 0; k < 4; ++k) dropSubtreeG(n->child[k], drop);
 			return;
 		}
+		used += lodNodeCells(n);
+		cut.push_back({ n, false });
+		if (!n->leaf) {
+			const double p = pxOf(n);
+			if (p > tau) { heap.push_back({ p, cut.size() - 1 }); std::push_heap(heap.begin(), heap.end()); }
+		}
+	};
+	admit(root);
+	while (!heap.empty()) {
+		std::pop_heap(heap.begin(), heap.end());
+		const size_t idx = heap.back().second;
+		heap.pop_back();
+		QuadNode *n = cut[idx].n;
+		double kids = 0.0;
+		// only the children ON screen are meshed in full; an off-screen one is a tiny stand-in
+		for (int k = 0; k < 4; ++k) if (n->child[k] && !outside(n->child[k])) kids += lodNodeCells(n->child[k]);
+		if (cellBudget > 0.0 && used - lodNodeCells(n) + kids > cellBudget) continue;   // stays at its level
+		cut[idx].split = true;
+		used -= lodNodeCells(n);
+		drop(n);                                                        // too coarse -> its children
+		for (int k = 0; k < 4; ++k) if (n->child[k]) admit(n->child[k]);
 	}
-	const double sp = n->worldSpacing * std::max(xfac, 1.0);       // scaled node gap
-	double px;
-	if (parallel) {
-		px = (parScale > 0.0) ? sp * vpH / (2.0 * parScale) : 1e9;
-	}
-	else {
-		const double dvx = pc[0]-camPos[0], dvy = pc[1]-camPos[1], dvz = pc[2]-camPos[2];
-		double dist = std::sqrt(dvx*dvx + dvy*dvy + dvz*dvz); if (dist < 1e-6) dist = 1e-6;
-		px = sp * vpH / (2.0 * dist * tanHalfFov);
-	}
-	if (n->leaf || px <= tau) {
-		show(n); n->lastUsed = frame;                               // draw at this LOD
-		for (int k = 0; k < 4; ++k) dropSubtreeG(n->child[k], drop);   // shed finer detail
-	}
-	else {
-		drop(n);                                                    // too coarse -> recurse
-		for (int k = 0; k < 4; ++k)
-			refineNodeG(n->child[k], camPos, vpH, tanHalfFov, parScale, parallel, tau, zmidW, xfac, frame, show, showOff,
-			            drop, fr, zHalfW);
+	for (const Cut &c : cut) {
+		if (c.split) continue;
+		show(c.n); c.n->lastUsed = frame;                               // draw at this LOD
+		for (int k = 0; k < 4; ++k) dropSubtreeG(c.n->child[k], drop);   // shed finer detail
 	}
 }
 
@@ -2994,12 +3204,20 @@ static void refineNode(Scene *s, QuadNode *n, vtkCamera *cam, const double camPo
 	auto show    = [s](QuadNode *q) { dropNodeCoarse(s, q); ensureNodeActor(s, q); };
 	auto showOff = [s](QuadNode *q) { dropNodeActor(s, q);  ensureNodeCoarse(s, q); };
 	auto drop    = [s](QuadNode *q) { dropNodeActor(s, q);  dropNodeCoarse(s, q); };
-	const double zmid = 0.5 * (s->zmin + s->zmax) * s->zfac * s->ve;
-	const double zhalf = std::abs(0.5 * (s->zmax - s->zmin) * s->zfac * s->ve);
+	// The z scale the tiles are DRAWN with (the assembly's own; 0 in flat 2-D), never zfac*ve: a box at the
+	// 3-D height sits outside a flat view's depth range and its tiles were culled to coarse stand-ins.
+	double gsc[3] = { 1.0, 1.0, s->zfac * s->ve };
+	if (s->surfGroup) s->surfGroup->GetScale(gsc);
+	const double zs = gsc[2];
+	const double zmid = 0.5 * (s->zmin + s->zmax) * zs;
+	const double zhalf = std::abs(0.5 * (s->zmax - s->zmin) * zs);
 	double fr[24];
 	const bool cull = lodFrustum(s, fr);
+	quadZRangeEnsure(n, s->gridZ.data(), s->gnx, s->gny, s->gridZ.layout(), (float)s->zmin);
+	LodGlobe glb;
+	const bool onGlobe = lodGlobeOf(s, s->surfGroup.Get(), glb);
 	refineNodeG(n, camPos, vpH, tanHalfFov, parScale, parallel, tau, zmid, s->xfac, s->lodFrame, show, showOff, drop,
-	            cull ? fr : nullptr, zhalf);
+	            cull ? fr : nullptr, zhalf, zs, lodCellBudget(s), onGlobe ? &glb : nullptr);
 }
 
 // Release every cached tile in a subtree. The LOD cache is keyed to the GEOMETRY, so when the z it
@@ -3073,6 +3291,7 @@ static bool sceneUpdateBaseGridZ(Scene *s, const float *z, int nx, int ny,
 		s->baseCrgb.assign(crgb, crgb + (size_t)3 * ncolor);
 	}
 	freeSubtreeActors(s, s->quadRoot);   // every cached mesh describes the OLD heights
+	s->quadRoot->zlo = NAN;              // …and so do the nodes' z boxes: recomputed by the next refine
 	refineQuadtree(s);                   // re-mesh exactly what the camera can see, no more
 	sceneRedrapeImages(s);               // …and so does every draped image: re-lay it on the new z
 	applyShading(s);                     // the relief moved -> so did its light
@@ -3231,13 +3450,18 @@ static bool refineExtraLod(Scene *s, ExtraObj &ex) {
 		q->cInScene = true;  q->inScene = false;
 	};
 	auto drop = [](QuadNode *q) { q->inScene = false;  q->cInScene = false; };
-	const double zref = sceneZRefForExtra(s, ex) * ex.ve;
+	// the z scale this layer is DRAWN with (its actor's own; 0 in flat 2-D) -- see refineNode
+	double asc[3] = { 1.0, 1.0, sceneZRefForExtra(s, ex) * ex.ve };
+	ex.actor->GetScale(asc);
+	const double zref = asc[2];
 	const double zmid = 0.5 * (ex.zmin + ex.zmax) * zref;
 	const double zhalf = std::abs(0.5 * (ex.zmax - ex.zmin) * zref);
 	double fr[24];
 	const bool cull = lodFrustum(s, fr);
+	quadZRangeEnsure(ex.lodRoot, ex.gridZ.data(), ex.gnx, ex.gny, ex.gridZ.layout(), (float)ex.zmin);
 	refineNodeG(ex.lodRoot, camPos, vpH, tanHalf, cam->GetParallelScale(), parallel, /*tau=*/4.0,
-	            zmid, s->xfac, ex.lodFrame, show, showOff, drop, cull ? fr : nullptr, zhalf);
+	            zmid, s->xfac, ex.lodFrame, show, showOff, drop, cull ? fr : nullptr, zhalf, zref, lodCellBudget(s),
+	            [&]() -> const LodGlobe * { static thread_local LodGlobe g; return lodGlobeOf(s, ex.actor.Get(), g) ? &g : nullptr; }());
 
 	std::vector<vtkPolyData *> shown;
 	collectShownPD(ex.lodRoot, shown);
@@ -9503,6 +9727,15 @@ public:
 	}
 	QString revertArg() const { return (revertChk && revertChk->isChecked()) ? "1" : "0"; }
 
+	// The window keeps ONE Binarize dialog; when the menu or an image handle asks for a DIFFERENT image
+	// than the one it holds (e.g. the mask it just committed), it re-opens on that one — the same "init"
+	// op the constructor sends — instead of coming back still working on the old image.
+	void retarget(const QString &imgName) {
+		if (imgName == srcName) return;
+		if (revertChk) { QSignalBlocker b(revertChk); revertChk->setChecked(false); }
+		if (send("init;" + imgName)) srcName = imgName;
+	}
+
 	// `imgName` = Scene Objects name of the image to threshold; empty means the window's primary
 	// image. It goes to Julia with the "init" op, so the dialog always works on the image the user
 	// pointed at (a window can hold several).
@@ -9690,6 +9923,7 @@ static bool binarizeHasDialog(Scene *scene) { return g_binarizeDlgs.count(scene)
 static void binarizeReopen(Scene *scene, const char *name) {
 	auto it = g_binarizeDlgs.find(scene);
 	if (it != g_binarizeDlgs.end() && it->second->dlg) {
+		it->second->retarget(QString::fromUtf8(name ? name : ""));
 		it->second->unpark();   // parked? the row goes away and the SAME dialog comes back
 		return;
 	}
@@ -33585,6 +33819,7 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	QAction *aBinarize = mImage->addAction("&Binarize Image…", [win, s]() {
 		auto it = g_binarizeDlgs.find(s);                    // hidden earlier? bring back the SAME one
 		if (it != g_binarizeDlgs.end() && it->second->dlg) {
+			it->second->retarget(displayedImageName(s));
 			it->second->unpark();   // parked? the row goes away and the SAME dialog comes back
 			return;
 		}

@@ -17161,6 +17161,7 @@ static int showLayerImageTail(Scene *s, const unsigned char *rgba, int txW, int 
 			memcpy(id->GetScalarPointer(), rgba, (size_t)txW * txH * 4);
 			id->Modified(); tx->Modified();
 			s->gridZ.set(z, nx, ny, zlayout);   // hover now reads the NEW layer's z, where it lies
+			if (s->quadRoot) s->quadRoot->zlo = NAN;   // node z boxes follow the new z
 			s->zmin = cz[0]; s->zmax = cz[ncolor - 1];
 			if (name && name[0]) s->surfName = name;
 			s->customLayerTexture = isCustom;

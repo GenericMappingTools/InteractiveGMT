@@ -59,6 +59,7 @@ static void sceneSetGridLayer(Scene *s, const float *z, int nx, int ny,
 	if (!s || !z || nx < 1 || ny < 1) return;
 	s->gridPlaceholder = placeholder;
 	s->gridZ.set(z, nx, ny, zlayout);   // the host's buffer, read where it lies (GridZ) -- never a copy
+	if (s->quadRoot) s->quadRoot->zlo = NAN;   // the pyramid's node z boxes are recomputed from THIS z
 	s->gnx = nx; s->gny = ny;
 	s->gx0 = x0; s->gx1 = x1; s->gy0 = y0; s->gy1 = y1;
 	s->gdx = (dx > 0.0) ? dx : ((nx > 1) ? (x1 - x0) / (nx - 1) : 0.0);

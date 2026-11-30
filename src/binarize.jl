@@ -282,6 +282,10 @@ function _bin_init(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, wanted::AbstractString=""
 	srcname, I = isempty(wanted) ? _displayed_image(scene) :
 	                               (String(wanted), _find_object(scene, :image, wanted))
 	(I isa GMTimage) || error("No image in this window to binarize")
+	# A MASK (a Bool image from `_commit_mask!`, or a two-state 8-bit one) is already binarized: the
+	# dialog opens ON it — no threshold, the mask IS the current mask — so Revert, Clean white dust,
+	# Fill holes, Label and Undo work on it, and the preview shows it.
+	(eltype(I.image) == Bool || _is_mask_image(I)) && return _bin_init_mask(scene, dlg, String(srcname), I)
 	# The displayed object of a 16-bit image is its 8-bit display copy; the image IS the original,
 	# and it is thresholded in its own DNs.
 	O = get(get(_IMG_ORIG, scene, Dict{String,GMTimage}()), String(srcname), nothing)
@@ -310,6 +314,29 @@ function _bin_init(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, wanted::AbstractString=""
 	H.data && ccall(_fn(:gmtvtk_binarize_set_data_range), Cvoid, (Ptr{Cvoid}, Cdouble, Cdouble), dlg, H.lo, H.hi)
 	ccall(_fn(:gmtvtk_binarize_set_histogram), Cvoid, (Ptr{Cvoid}, Ptr{Cdouble}, Cint), dlg, cnt, Cint(length(cnt)))
 	_bin_push!(st, dlg; level=level)
+	return
+end
+
+# op "init" on a MASK. Its "on" state is `true` (Bool) or the larger of the two values (a 0/1 or
+# 0/255 UInt8). The working image is that mask as 0/255 grey (`_bin_mask`, the same builder every
+# other mask here goes through), so a method button or a histogram drag still thresholds something
+# sensible, and it is also the "original" an Apply-to-original masks.
+function _bin_mask_state(scene::Ptr{Cvoid}, srcname::String, I::GMTimage)::_BinState
+	A  = ndims(I.image) == 3 ? view(I.image, :, :, 1) : I.image
+	on = eltype(A) == Bool ? A : (A .== maximum(A))
+	Ig = _bin_mask(I, on)
+	H  = _image_hist(Ig)
+	return _BinState(scene, srcname, Ig, Ig, H.counts[1], H.lo, H.binw, Ig, Ig, Matrix{Int32}(undef, 0, 0))
+end
+function _bin_init_mask(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, srcname::String, I::GMTimage)
+	st  = _bin_mask_state(scene, srcname, I)
+	Ig  = st.Ig
+	cnt = st.counts
+	_BINSTATE[dlg] = st
+	_viewer_log_info(scene, "Binarize: mask \"$(isempty(srcname) ? "(primary)" : srcname)\", " *
+		"$(size(Ig.image, 1))x$(size(Ig.image, 2)) px, $(count(!=(0), Ig.image)) pixels on")
+	ccall(_fn(:gmtvtk_binarize_set_histogram), Cvoid, (Ptr{Cvoid}, Ptr{Cdouble}, Cint), dlg, cnt, Cint(length(cnt)))
+	_bin_push!(st, dlg; level=127.0)
 	return
 end
 

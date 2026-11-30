@@ -90,6 +90,12 @@ Section "iGMT" SecMain
   ; its JLLs. setup.jl builds and precompiles it into this depot; iGMT's update fast-forwards it.
   SetOutPath "$INSTDIR\depot\dev\GMT"
   File /r "${STAGE}\depot\dev\GMT\*.*"
+
+  ; The viewer: gmtvtk.dll and its VTK/Qt/TBB runtime, IN the installer (make_installer.ps1 stages it),
+  ; where deps/build.jl keeps the runtime and src/libgmtvtk.jl loads it: <depot>\gmtvtk_runtime. With
+  ; build.jl's two markers beside it, setup.jl's run of build.jl finds it current and downloads nothing.
+  SetOutPath "$INSTDIR\depot\gmtvtk_runtime"
+  File /r "${STAGE}\runtime\*.*"
   SetOutPath "$INSTDIR"
 
   ; The private depot, set before julia starts. The trailing ';' appends Julia's own bundled

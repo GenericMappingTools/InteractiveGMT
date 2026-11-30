@@ -3806,6 +3806,12 @@ struct QuadNode {
 	double cx = 0, cy = 0;            // region centre (true coords)
 	double hx = 0, hy = 0;            // region half-extents (true coords): the box the view-frustum test uses
 	double worldSpacing = 0;          // true-coord node gap at this node's step
+	// THIS NODE'S OWN z range (true z units), for the view-frustum box. NaN = not computed yet (the
+	// root's NaN means the whole tree is owed: quadZRangeEnsure, 70_window.cpp). The box used to take
+	// the WHOLE LAYER's z range for every node: on a global grid that is a slab ~a tenth of the map
+	// tall, so in a 3-D view nodes below and beside the screen still touched the frustum and were
+	// meshed at full resolution -- 6.2 M cells per zoom step on a 21600x9600 grid, tens of GB.
+	float zlo = NAN, zhi = NAN;
 	QuadNode *child[4] = { nullptr, nullptr, nullptr, nullptr };
 	vtkSmartPointer<vtkActor> actor;  // built geometry; null = not resident (nothing cached)
 	vtkSmartPointer<vtkPolyData> tilePD;   // a GRID EXTRA's tile geometry (its pyramid has no actor per

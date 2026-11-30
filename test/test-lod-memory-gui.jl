@@ -68,3 +68,49 @@
 		ve_close(h)
 	end
 end
+
+# THE GLOBE, 2026-11-30. On the body the flat lon/lat box test cannot be used (tiles are bent through
+# globeXf), and it used to be switched OFF there: every node counted as on screen, so a zoom meshed the
+# WHOLE grid at full resolution -- a 21600 x 9600 global gravity grid took 34 GB and froze 20 s per
+# wheel step. Visibility and distance are now measured on the body (lodGlobeNode, 70_window.cpp).
+@testitem "LOD: on the globe a zoom meshes what is on screen, not the planet" tags=[:gui, :lod] setup=[GmtvtkTest] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	include(joinpath(@__DIR__, "ve_helpers.jl"))
+	nx, ny = 4097, 2049                                  # global, 0.088 deg, ~30% NaN (pixelCells tiles)
+	xs = collect(range(-180.0, 180.0, length = nx));  ys = collect(range(-90.0, 90.0, length = ny))
+	z = let st = UInt64(0x9E3779B97F4A7C15), z = Matrix{Float32}(undef, ny, nx)
+		for ix in 1:nx, iy in 1:ny
+			st = st * 0x5851F42D4C957F2D + 0x14057B7EF767814F
+			u = Float64(st >> 11) / Float64(UInt64(1) << 53)
+			z[iy, ix] = u < 0.3 ? NaN32 : Float32(300 * sin(ix / 90) * cos(iy / 70))
+		end
+		z
+	end
+	G = GMT.mat2grid(z, x = xs, y = ys)
+	stats(h) = begin
+		o = zeros(Float64, 11)
+		ccall(GmtvtkTest._test_fn(:gmtvtk_lod_stats_test), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), h, o) == 1 ||
+			error("no tiled base surface")
+		(full = Int(o[1]), points = Int(o[3]), resident = o[4], budget = o[5])
+	end
+	h = ccall(IG._fn(:gmtvtk_open_empty), Ptr{Cvoid}, (Cstring,), "lod globe")
+	try
+		ve_pump(10)
+		IG._drop_into(h, G, "global relief"; promote = true, source = "")
+		ve_pump(30)
+		ccall(IG._fn(:gmtvtk_apply_scene_state), Cvoid, (Ptr{Cvoid}, Cstring), h, "viewmode=2")   # the globe
+		ve_pump(30)
+		for k in 1:4                                     # 2x .. 16x
+			ccall(IG._fn(:gmtvtk_orbit), Cvoid, (Ptr{Cvoid}, Cdouble, Cdouble, Cdouble), h, 0.0, 0.0, 2.0)
+			ve_pump(15)
+			sk = stats(h)
+			@info "LOD on the globe at zoom x$(2^k)" sk.full sk.points resident_MB = sk.resident / 2^20
+			@test sk.resident <= sk.budget + 256 * 2^20  # cache within budget (+ what is on screen)
+		end
+		s16 = stats(h)
+		@test s16.full > 0                              # the zoomed area IS drawn in full tiles…
+		@test s16.points < nx * ny ÷ 4                  # …but not the planet (old: the whole grid, full res)
+	finally
+		ve_close(h)
+	end
+end

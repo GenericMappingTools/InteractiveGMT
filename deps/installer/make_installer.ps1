@@ -241,6 +241,64 @@ try {
     else { $env:JULIA_DEPOT_PATH = $saveddepot }
 }
 
+# --- the viewer: gmtvtk.dll + its VTK/Qt/TBB runtime, shipped IN the installer ---
+# Always run (also with -SkipStage / -SkipEnv): the DLL changes far more often than GMT.
+# Staged as <stage>\runtime\deps\build\..., installed as <INSTDIR>\depot\gmtvtk_runtime\deps\build\...:
+# the folder deps/build.jl keeps the runtime in (SHARED_ROOT) and src/libgmtvtk.jl loads it from, so
+# Check for Updates keeps refreshing the very files the installer put there. What is staged is what an
+# online install would have downloaded: the pinned full bundle (deps/RUNTIME_VERSION) with the dll-only
+# zip extracted over it, plus the two markers build.jl reads -- so setup.jl's run of build.jl finds the
+# runtime current and the DLL up to date, and downloads nothing.
+$rt      = Join-Path $stage "runtime"
+$rtBuild = Join-Path $rt "deps\build"
+$rtTag   = (Get-Content (Join-Path $deps "RUNTIME_VERSION") -Raw).Trim()
+$cache   = Join-Path $deps "build\installer_cache"
+$fullZip = Join-Path $cache "iGMT-win64-full-$rtTag.zip"
+$dllZip  = Join-Path $deps "build\gmtvtk-win64.zip"
+$tarExe  = Join-Path $env:SystemRoot "System32\tar.exe"
+$repoApi = "https://api.github.com/repos/GenericMappingTools/InteractiveGMT/releases/tags"
+# GitHub's own record of one release asset: (size, updated_at), read off the raw JSON the way build.jl
+# reads it (_dll_asset_signature), so the signature written below is byte-for-byte what it compares.
+function Get-AssetInfo([string]$tag, [string]$asset) {
+    $raw = (Invoke-WebRequest -UseBasicParsing -Uri "$repoApi/$tag" -Headers @{ "User-Agent" = "iGMT-installer" }).Content
+    $m = [regex]::Match($raw, '"name"\s*:\s*"' + [regex]::Escape($asset) + '".*?"size"\s*:\s*(\d+).*?"updated_at"\s*:\s*"([^"]+)"',
+                        [Text.RegularExpressions.RegexOptions]::Singleline)
+    if (-not $m.Success) { throw "release $tag has no asset $asset" }
+    return @{ Size = [long]$m.Groups[1].Value; Updated = $m.Groups[2].Value }
+}
+New-Item -ItemType Directory -Force $cache | Out-Null
+$fullInfo = Get-AssetInfo $rtTag "iGMT-win64-full.zip"
+if (-not (Test-Path $fullZip) -or (Get-Item $fullZip).Length -ne $fullInfo.Size) {
+    Write-Host "downloading the $rtTag runtime bundle ($([math]::Round($fullInfo.Size / 1MB)) MB)..."
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/GenericMappingTools/InteractiveGMT/releases/download/$rtTag/iGMT-win64-full.zip" -OutFile $fullZip
+    if ((Get-Item $fullZip).Length -ne $fullInfo.Size) { throw "downloaded $fullZip is not the published size" }
+}
+# The dll zip must hold THIS build's gmtvtk.dll, never an older package of it.
+if (-not (Test-Path $dllZip)) { throw "no $dllZip -- package it first (cpack -G ZIP -D CPACK_COMPONENTS_ALL=dll)" }
+if (Test-Path $rt) { Remove-Item $rt -Recurse -Force }
+New-Item -ItemType Directory -Force $rt | Out-Null
+& $tarExe -xf $fullZip -C $rt deps/build
+if ($LASTEXITCODE -ne 0) { throw "could not extract $fullZip" }
+& $tarExe -xf $dllZip -C $rt deps/build
+if ($LASTEXITCODE -ne 0) { throw "could not extract $dllZip" }
+$built = (Get-FileHash (Join-Path $deps "build\gmtvtk.dll")).Hash
+if ((Get-FileHash (Join-Path $rtBuild "gmtvtk.dll")).Hash -ne $built) {
+    throw "$dllZip does not hold the current deps\build\gmtvtk.dll -- re-package it (cpack) first"
+}
+Remove-Item (Join-Path $rtBuild "gmtvtk_test.dll") -ErrorAction SilentlyContinue   # the test twin: not for users
+# Every module the DLL imports must be in what is shipped -- the same gate as a dll-latest upload.
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $deps "check_dll_deps.ps1") -FullZip $fullZip -DllZip $dllZip
+if ($LASTEXITCODE -ne 0) { throw "check_dll_deps: the shipped runtime cannot load gmtvtk.dll" }
+# build.jl's markers: the runtime tag installed, and the dll-latest asset this DLL came from.
+$dllInfo = Get-AssetInfo "dll-latest" "gmtvtk-win64.zip"
+if ($dllInfo.Size -ne (Get-Item $dllZip).Length) {
+    Write-Warning "dll-latest holds a different gmtvtk-win64.zip than the one shipped -- upload it, or installs replace the shipped DLL with the published one at the next update"
+}
+$utf8 = New-Object Text.UTF8Encoding($false)
+[IO.File]::WriteAllText((Join-Path $rtBuild ".full_runtime_installed"), $rtTag, $utf8)
+[IO.File]::WriteAllText((Join-Path $rtBuild ".dll_release_sig"), $dllInfo.Updated, $utf8)
+Write-Host ("viewer: gmtvtk.dll + $rtTag runtime staged ({0} MB)" -f [math]::Round(((Get-ChildItem $rt -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB))
+
 # --- pack ---
 $igmt = Join-Path $deps "build\igmt.exe"
 if (-not (Test-Path $igmt))  { throw "launcher not built: $igmt" }
