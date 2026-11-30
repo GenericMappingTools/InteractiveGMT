@@ -254,6 +254,22 @@ function _rs_toa_reader(file::String)
 	return k::Int -> RS.dn2reflectance(file; band = nums[k])
 end
 
+# Is the stack a LEVEL-2 product? Then the reflectance `_rs_toa_reader` gives is SURFACE reflectance (the
+# atmosphere is gone from those bands), and the dialog, the layer name and the script must say so --
+# never "top of atmosphere". Same test as Landsat calibration (`_rs_cal_level2`): a .vrt by its first
+# band file, a cube by the MTL it carries.
+function _rs_stack_level2(file::String)::Bool
+	(isempty(file) || !isfile(file)) && return false
+	if lowercase(splitext(file)[2]) == ".vrt"
+		src = try filter(isfile, _vrt_source_files(file)) catch; String[] end
+		return !isempty(src) && _rs_cal_level2(src[1], "")
+	end
+	return _rs_cal_level2(file, "")
+end
+# What the calibration box computes, for that stack: (checkbox label, short tag, words).
+_rs_refl_words(l2::Bool) = l2 ? ("Surface reflectance (from the MTL)", "SR", "surface reflectance") :
+                                ("Top of atmosphere reflectance (from the MTL)", "TOA", "TOA reflectance")
+
 function _rs_indices(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
 	what = _rs_get(d, "what")
 	file = _rs_file!(io, d, scene)
@@ -268,8 +284,11 @@ function _rs_indices(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		mode = _rs_get(d, "p_output")
 		_rs_enable(io, "p_threshold", startswith(mode, "Threshold") || startswith(mode, "Mask"))
 		_rs_enable(io, "p_classes", startswith(mode, "Classes"))
-		# TOA reflectance only where the MTL is at hand; checked by default for each NEW file that has it.
+		# Reflectance only where the MTL is at hand; checked by default for each NEW file that has it.
+		# A Level-2 stack's box says SURFACE reflectance: that is what its bands calibrate to.
 		hasmtl = _rs_toa_reader(file) !== nothing
+		rlab, _, rwords = _rs_refl_words(hasmtl && _rs_stack_level2(file))
+		_rs_label(io, "p_toa", rlab)
 		_rs_enable(io, "p_toa", hasmtl)
 		newfile = get(_RS_IDX_LAST, scene, ("", 0))[1] != file
 		(newfile || !hasmtl) && _rs_set(io, "p_toa", hasmtl ? 1 : 0)
@@ -289,7 +308,7 @@ function _rs_indices(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		end
 		_rs_status(io, isempty(names) ? "Choose a multi-band file (a cube made by Band cube, or any band stack)." :
 		                                "$(length(names)) bands. $(ix) takes: $(join(want, ", "))." *
-		                                (hasmtl ? " MTL found: TOA reflectance available." : ""))
+		                                (hasmtl ? " MTL found: $(rwords) available." : ""))
 		return true
 	end
 	what == "compute" || error("unknown request: $what")
@@ -311,9 +330,10 @@ function _rs_indices(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		end
 	end
 	toa = _rs_get(d, "p_toa") == "1" ? _rs_toa_reader(file) : nothing
-	(_rs_get(d, "p_toa") == "1" && toa === nothing) && error("No MTL found for $(basename(file)): untick Top of atmosphere reflectance.")
+	rlab, rtag, rwords = _rs_refl_words(_rs_stack_level2(file))
+	(_rs_get(d, "p_toa") == "1" && toa === nothing) && error("No MTL found for $(basename(file)): untick $(rlab).")
 	if toa !== nothing
-		R = [toa(l) for l in layers]                      # each chosen band as TOA reflectance (Float32, NaN = no data)
+		R = [toa(l) for l in layers]                      # each chosen band as reflectance (Float32, NaN = no data)
 		O = RS.sp_indices(R[1], R[2], length(R) == 3 ? R[3] : nothing; index = ix, kw...)
 		nodata = k -> any(r -> isnan(r.z[k]), R)
 	else
@@ -343,9 +363,9 @@ function _rs_indices(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 	what_out = isempty(kw) ? "" : haskey(Dict(kw), :classes) ? " classes" :
 	           haskey(Dict(kw), :mask) ? " mask $(Dict(kw)[:mask] > 0 ? "≥" : "<") $(Dict(kw)[:threshold])" :
 	                                     " ≥ $(Dict(kw)[:threshold])"
-	name = "$(ix)$(toa === nothing ? "" : " TOA")$(what_out) — $(splitext(basename(file))[1])"
+	name = "$(ix)$(toa === nothing ? "" : " " * rtag)$(what_out) — $(splitext(basename(file))[1])"
 	_rs_deliver(scene, O, name, "RemoteS.$(lowercase(ix))(\"$(basename(file))\", layers=$(layers)" *
-	            (toa === nothing ? "" : ", TOA reflectance from the MTL") * ")"; flat = true)
+	            (toa === nothing ? "" : ", $(rwords) from the MTL") * ")"; flat = true)
 	_rs_status(io, "$(name) added.")
 	return true
 end
@@ -391,8 +411,26 @@ const _RS_CAL_L2 = ["Surface reflectance", "Radiance at the surface", "Surface t
 function _rs_cal_level2(file::String, mtl::String)::Bool
 	isempty(file) && return false
 	lines = try RS.read_mtl_lines(file, mtl) catch; nothing end
+	# A Band cube carries the whole MTL in its own GDAL metadata (`MTL=GROUP = …`, RemoteS'
+	# parse_lsat8_file reads it the same way); its file name says nothing about the level.
+	lines === nothing && isempty(mtl) && (lines = _rs_cube_mtl_lines(file))
 	lines === nothing || return any(l -> strip(l) == "GROUP = LEVEL2_SURFACE_REFLECTANCE_PARAMETERS", lines)
 	return occursin(r"_L2S[PR]_|_(SR|ST)_B\d"i, basename(file))
+end
+
+# The MTL a cube keeps in its metadata, as lines; `nothing` when the file has none.
+function _rs_cube_mtl_lines(file::String)::Union{Nothing,Vector{String}}
+	isfile(file) || return nothing
+	meta = try
+		ds = GMT.Gdal.unsafe_read(file)
+		m = GMT.Gdal.GDALGetMetadata(ds.ptr, C_NULL)
+		GMT.Gdal.GDALClose(ds.ptr)
+		m
+	catch
+		return nothing
+	end
+	i = findfirst(s -> startswith(s, "MTL=GROUP ="), meta)
+	return i === nothing ? nothing : String.(split(meta[i][5:end], '\n'))
 end
 
 function _rs_calibration(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool

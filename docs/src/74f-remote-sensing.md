@@ -58,16 +58,24 @@ The red-edge indices need Sentinel-2: Landsat has no red-edge bands.
 pre-selected by that role when the sensor is recognised (see *Band names*); change it when your stack
 is ordered differently. Changing the *Output* never re-picks them — only a new file or a new index does.
 
-**Top of atmosphere reflectance (from the MTL)** — compute the index on reflectance instead of on the
-raw digital numbers: each band is calibrated with the scene's **MTL** (its gain, offset and the sun's
-elevation), the same calibration *Landsat calibration…* applies. It can be ticked only when the MTL is
-at hand, and is ticked by default when it is:
+**Reflectance (from the MTL)** — compute the index on reflectance instead of on the raw digital
+numbers: each band is calibrated with the scene's **MTL**, the same calibration *Landsat calibration…*
+applies. What the box computes, and what it says, follows the scene's level:
+
+| Scene | The box reads | Each band becomes |
+|:------|:--------------|:------------------|
+| Level-1 (`…_L1TP_…_B4.TIF`) | Top of atmosphere reflectance (from the MTL) | DN x gain + offset, divided by sin(sun elevation) |
+| Level-2 (`…_L2SP_…_SR_B4.TIF`) | Surface reflectance (from the MTL) | its surface reflectance, DN x 0.0000275 − 0.2 |
+
+A Level-2 band has had the atmosphere removed already: it cannot give a top-of-atmosphere value, and
+the dialog never calls its result one. It can be ticked only when the MTL is at hand, and is ticked by
+default when it is:
 
 - a .vrt of Landsat band files, with the scene's `…_MTL.txt` beside them;
-- a cube made by *Band cube* from Landsat bands — it keeps the MTL in its own metadata.
+- a cube made by *Band cube* from Landsat bands — it keeps the MTL in its own metadata, and with it
+  the scene's level.
 
-A Level-2 surface-reflectance band (`…_SR_B4.TIF`) comes out as its surface reflectance. Indices are
-meant to be computed on reflectance: on raw numbers each band's own gain skews the ratio.
+Indices are meant to be computed on reflectance: on raw numbers each band's own gain skews the ratio.
 
 **Output** — what the index is turned into:
 
@@ -87,7 +95,8 @@ outputs (greyed out otherwise). E.g. 0.2 for NDVI vegetation, 0 for an NDWI wate
 dense vegetation for NDVI).
 
 **Compute** — the result joins the window as a new layer of its own, with its own axes and colour bar,
-named after the index, the calibration and the output: `NDVI TOA — stack`, `NDWI TOA mask ≥ 0 — stack`.
+named after the index, the calibration and the output: `NDVI TOA — stack` (Level-1),
+`NDVI SR — lisbon_sr`, `NDWI SR mask ≥ 0.0 — lisbon_sr` (Level-2).
 A pixel where any band the index takes has no data (the fill around a satellite swath, DN 0) has no
 index either: it stays empty, it is never "NDVI 0".
 
@@ -115,7 +124,7 @@ or **Pick band files…** (the **...** file picker).
 - **Drag** a file up or down to change its place in the cube.
 - The cube keeps the MTL of the **first** band file. With Landsat bands whose MTL (`…_MTL.txt`) is
   not beside that first file, the status line warns: the cube will build, but *Landsat calibration*
-  and TOA reflectance will not be available on it.
+  and reflectance will not be available on it.
 - Hover a file for its full path.
 
 **Region** — W / E / S / N in the band files' own coordinates (UTM metres for Landsat and Sentinel-2).
@@ -200,7 +209,8 @@ using InteractiveGMT.RemoteS
 # a cube of bands 2-5, cut to a block of the scene (UTM metres), MTL kept in its metadata
 cutcube(names = ["…_B2.TIF", "…_B3.TIF", "…_B4.TIF", "…_B5.TIF"],
         region = [470000, 510000, 4270000, 4310000], save = "lisbon_cube.tif")
-# NDVI on TOA reflectance: the cube's band 4 (red) and band 5 (nir), calibrated with its MTL
+# NDVI on reflectance: the cube's band 4 (red) and band 5 (nir), calibrated with its MTL
+# (top-of-atmosphere reflectance for a Level-1 scene, surface reflectance for a Level-2 one)
 R = dn2reflectance("lisbon_cube.tif", band = 4)
 N = dn2reflectance("lisbon_cube.tif", band = 5)
 G = ndvi(R, N)
