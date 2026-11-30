@@ -775,6 +775,7 @@ static bool polygonHandleMove(Scene *s, int x, int y);
 static bool polygonHandleRelease(Scene *s);
 static int  polyHitHandle(Scene *s, int x, int y, double tol);   // vertex handle under cursor (85)
 static bool polyEditCopyToClipboard(Scene *s);                   // Ctrl+C in vertex-edit mode (85)
+static bool polyEditDeleteSelected(Scene *s);                    // Delete in edit mode (85)
 static int  polyHitText(Scene *s, int x, int y, double tol);     // text label under cursor (85)
 static int  mecaHitAt(Scene *s, int x, int y);                   // focal-mechanism ball under cursor (85)
 static bool symHitHandle(Scene *s, int x, int y, double tol);    // armed symbol under cursor (85)
@@ -1028,6 +1029,11 @@ protected:
 			return;
 		}
 		if (s && e->matches(QKeySequence::Copy) && polyEditCopyToClipboard(s))
+			return;
+		// Delete while an element is in edit mode (double-click): that element is deleted, through its
+		// own menu's delete (polyEditDeleteSelected). Nothing in edit mode -> the key goes on as before.
+		if (s && e->key() == Qt::Key_Delete && (e->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier &&
+		    polyEditDeleteSelected(s))
 			return;
 		QVTKOpenGLNativeWidget::keyPressEvent(e);
 	}

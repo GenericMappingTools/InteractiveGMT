@@ -9253,6 +9253,19 @@ GMTVTK_API int gmtvtk_crash_report_dialog(const char *summary, const char *zip, 
 // The production gmtvtk.dll never sees these symbols at all — not hidden, not exported.
 #ifdef GMTVTK_TEST_API
 
+// test hook: a KEY PRESS on the window's view, the user's way — a real QKeyEvent sent to the GL widget,
+// so it runs through GLView::keyPressEvent exactly as the keyboard does (Qt::Key value, no modifiers).
+// Returns 1 when the event was delivered.
+GMTVTK_API int gmtvtk_view_key_test(void *scene, int qtKey) {
+	Scene *s = static_cast<Scene*>(scene);
+	if (!sceneAlive(s) || !s->widget) return 0;
+	QKeyEvent press(QEvent::KeyPress, qtKey, Qt::NoModifier);
+	QApplication::sendEvent(s->widget, &press);
+	QKeyEvent release(QEvent::KeyRelease, qtKey, Qt::NoModifier);
+	QApplication::sendEvent(s->widget, &release);
+	return 1;
+}
+
 // test hook: set a colour bar's labels THE USER'S WAY — a left click on the "Color Bar" row (the
 // first one at all when `group` is empty, else the one inside the group row called `group`), then
 // "Labels…" from the menu that opens, then the two boxes of the dialog filled with `xl` / `yl` and

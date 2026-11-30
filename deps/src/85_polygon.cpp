@@ -1897,6 +1897,49 @@ static void polygonDelete(Scene *s, vtkActor *lineActor) {
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 }
 
+// THE DELETE KEY IN EDIT MODE: the element a double-click put in edit mode goes, through the SAME
+// delete its own right-click menu runs — never a second removal. A drawn shape -> polygonDelete (a
+// nested rectangle cascades exactly as from its menu; a slip-model patch has no delete there, so none
+// here either); the profile track -> profileClear; an overlay line being edited -> overlayDelete, or,
+// on a many-polygon outline, only the polygon being edited (overlayDeletePolygonAt, its menu's "Delete
+// this polygon"); an armed symbol -> symbolRemoveLayer. False = nothing in edit mode (key not used).
+static bool polyEditDeleteSelected(Scene *s) {
+	if (!s) return false;
+	auto render = [s] { if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render(); };
+	if (s->profEdit) {
+		profileClear(s);                                    // also drops its end handles
+		rebuildSceneObjects(s);
+		render();
+		return true;
+	}
+	if (s->polyEdit >= 0 && s->polyEdit < (int)s->polys.size()) {
+		const Polygon &pg = s->polys[s->polyEdit];
+		if (pg.isSlip || !pg.line) return false;
+		polygonDelete(s, pg.line.Get());                    // polygonEraseOne drops the edit handles
+		return true;
+	}
+	if (s->ovEdit >= 0 && s->ovEdit < (int)s->overlays.size()) {
+		vtkActor *a = s->overlays[s->ovEdit].actor.Get();
+		const int seg = s->ovEditSeg;
+		if (!a) return false;
+		const LineRef lr{ LK_Overlay, a };
+		polyExitEdit(s);
+		if (seg >= 0 && lineOverlayClosedRings(s, lr)) overlayDeletePolygonAt(s, lr, seg);
+		else                                            overlayDelete(s, a);
+		render();
+		return true;
+	}
+	if (s->symArmed >= 0 && s->symArmed < (int)s->symbols.size()) {
+		vtkActor *a = s->symbols[s->symArmed].actor.Get();
+		s->symArmed = -1;
+		symRebuildHandle(s);                                // the yellow handle goes first
+		symbolRemoveLayer(s, a);
+		render();
+		return true;
+	}
+	return false;
+}
+
 // Delete all slip-model patches with a given groupName (Import Model Slip group). Called from the
 // Scene Objects slip group node's "Delete" property.
 static void deleteSlipGroup(Scene *s, const QString &groupName) {

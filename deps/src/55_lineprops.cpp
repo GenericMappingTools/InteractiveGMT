@@ -1065,6 +1065,22 @@ static std::vector<int> overlayRingRegion(Scene *s, const LineRef &lr, int seg) 
 	return out;
 }
 
+// DELETE ONE POLYGON of a many-polygon (closed-ring) overlay: the polygon segment `seg` belongs to — its
+// outer ring and its own holes (overlayRingRegion) — and nothing else; when that is every segment it
+// holds, the overlay itself goes. THE one implementation: the line menu's "Delete this polygon" and the
+// Delete key in edit mode (polyEditDeleteSelected, 85_polygon.cpp) both come here.
+static void overlayDeletePolygonAt(Scene *s, const LineRef &lr, int seg) {
+	vtkActor *a = lr.actor;
+	std::vector<int> region = overlayRingRegion(s, lr, seg);
+	Overlay *ov = nullptr;
+	for (auto &o : s->overlays) if (o.actor.Get() == a) { ov = &o; break; }
+	if (!ov || region.empty()) return;
+	if ((int)region.size() >= ov->nseg) { overlayDelete(s, a); return; }   // it was the last one
+	std::sort(region.rbegin(), region.rend());          // highest first: indices below stay valid
+	for (int k : region) overlayRemoveSegment(s, *ov, k);
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+}
+
 // Hand the object's 2-D vertices to a Julia measure function over the in-process console bridge.
 // `fn` is "_line_measure" (table -> Data Viewer) or "_poly_area" (number -> message box). The temp
 // table, the scene handle and the window's proj4 go across; Julia decides geographic vs cartesian.
@@ -2529,16 +2545,7 @@ static void popupLineObjectMenu(Scene *s, const LineRef &lr, const QString &name
 		if (ringSet && pickSeg >= 0) {
 			// A polygon of a many-polygon outline, clicked in the view: Delete takes THAT polygon (its
 			// outer ring and its own holes) and nothing else. The whole outline goes from its row.
-			m.addAction("Delete this polygon", [s, a, lr, pickSeg]() {
-				std::vector<int> region = overlayRingRegion(s, lr, pickSeg);
-				Overlay *ov = nullptr;
-				for (auto &o : s->overlays) if (o.actor.Get() == a) { ov = &o; break; }
-				if (!ov || region.empty()) return;
-				if ((int)region.size() >= ov->nseg) { overlayDelete(s, a); return; }   // it was the last one
-				std::sort(region.rbegin(), region.rend());          // highest first: indices below stay valid
-				for (int k : region) overlayRemoveSegment(s, *ov, k);
-				if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
-			});
+			m.addAction("Delete this polygon", [s, lr, pickSeg]() { overlayDeletePolygonAt(s, lr, pickSeg); });
 		}
 		else
 			m.addAction(QString("Delete %1").arg(name),       // hide = the Scene Objects checkbox; this DELETES
