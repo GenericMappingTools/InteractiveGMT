@@ -821,6 +821,50 @@ end
 	end
 end
 
+@testitem "X,Y curve marker: a drawn line's Extract profile shows the marker on that line" tags=[:gui, :xyplot] setup=[GmtvtkTest] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	GmtvtkTest._register_console_eval_test(true)            # the menu item runs Julia through the test dll
+	# Cartesian beyond doubt (a 0..9 square would be guessed lon/lat and measured in km): z = (x-K)+(y-K).
+	K = 1000.0
+	G = GMT.mat2grid(Float32[ix + iy for iy in 0:9, ix in 0:9]; x=[K, K + 9], y=[K, K + 9])
+	f = viz(G)
+	IG._XY_CURRENT[] = C_NULL                               # a fresh X,Y window, not a page on an old one
+	q = C_NULL
+	xmark(x, y, g) = (o = fill(NaN, 3); r = ccall(GmtvtkTest._test_fn(:gmtvtk_xyplot_mark_test), Cint,
+	                  (Ptr{Cvoid}, Cdouble, Cdouble, Cint, Ptr{Cdouble}), q, x, y, g, o); (r, o))
+	dot() = (o = fill(NaN, 3); r = ccall(GmtvtkTest._test_fn(:gmtvtk_xyplot_linedot_test), Cint,
+	         (Ptr{Cvoid}, Ptr{Cdouble}), q, o); (r, o))
+	try
+		IG._pump_once()
+		# A polyline (1,1) -> (8,1) -> (8,8), drawn at the grid's own z, then its menu's "Extract profile…"
+		# clicked as the user clicks it.
+		v = Float64[K + 1, K + 1, 2,  K + 8, K + 1, 9,  K + 8, K + 8, 16]
+		ccall(GmtvtkTest._test_fn(:gmtvtk_poly_edit_add_test), Cint, (Ptr{Cvoid}, Ptr{Float64}, Cint, Cint), f.h, v, 3, 0)
+		@test ccall(GmtvtkTest._test_fn(:gmtvtk_line_menu_click_test), Cint, (Ptr{Cvoid}, Cstring, Cstring),
+		            f.h, "test poly", "Extract profile…") == 1
+		IG._pump_once()
+		global q = IG._XY_CURRENT[]                         # global: the helpers above read this binding
+		@test q != C_NULL
+		r, o = dot()
+		@test r == 0                                        # linked, no marker yet -> no dot
+		r, o = xmark(3.0, 5.0, 1)                           # double-click the curve at distance 3
+		@test r == 0
+		r, d = dot()
+		@test r == 1                                        # the dot is on screen…
+		@test isapprox(d[1], K + 1 + o[1]; atol=0.05) && isapprox(d[2], K + 1; atol=1e-6)   # …ON the line, at that distance
+		@test isapprox(d[3], (d[1] - K) + (d[2] - K); atol=0.05)   # …at the line's own z
+		r, o = xmark(10.0, 12.0, 2)                         # dragged onto the second leg -> the dot follows
+		r, d = dot()
+		@test r == 1 && isapprox(d[1], K + 8; atol=1e-6) && isapprox(d[2], K + 1 + (o[1] - 7); atol=0.05)
+		r, o = xmark(o[1], o[2], 1)                         # double-click it away -> the dot goes
+		@test r == -1
+		@test dot()[1] == 0
+	finally
+		q == C_NULL || ccall(IG._fn(:gmtvtk_xyplot_close), Cvoid, (Ptr{Cvoid},), q)
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+	end
+end
+
 @testitem "iview routes a 2-col table to the X,Y tool; 3-col stays a cloud" tags=[:gui, :xyplot] begin
 	IG = InteractiveGMT; GMT = IG.GMT
 	# "X,Y tool: one window, new page" (xyplot.jl _XY_CURRENT) is deliberate: a live X,Y window means
@@ -1522,5 +1566,40 @@ end
 		@test isapprox(xo[11:end], xr[11:end]; atol=1e-6) && yo ≈ Float32.(y)   # from the first pick on
 	finally
 		ccall(IG._fn(:gmtvtk_xyplot_close), Cvoid, (Ptr{Cvoid},), p.h)
+	end
+end
+
+# Grids and images are ONE stack pile: the raster higher in the stack order is the one seen, whatever
+# its kind. Before, images stood outside the pile at one common z, so a LOWER grid's polygon offset
+# covered an image above it (sess2.igmtz: the NDVI grid hid the "ifelse" image). Each raster added
+# lands on top of the pile. Measured as the red image's pixels on screen: the grids are gray (and a
+# re-shown grid brings its colour bar, so whole frames are not compared).
+@testitem "stack order: grids and images share one pile, the higher one is seen" tags=[:gui] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	G = GMT.mat2grid(Float32[ix + iy for iy in 0:9, ix in 0:9]; x=[0.0, 9.0], y=[0.0, 9.0])
+	f = viz(G; cmap=:gray)
+	d = mktempdir()
+	pump() = for _ in 1:10; IG._pump_once(); end
+	function nred()                                                      # pure-red pixels in the frame
+		p = joinpath(d, "f.png");  IG.save_png(f, p);  pump()
+		I = GMT.gmtread(p);  v = vec(I.image);  nb = size(I.image, 3);  np = length(v) ÷ nb
+		px(i, b) = Int(I.layout[3] == 'P' ? v[(i - 1) * nb + b] : v[(b - 1) * np + i])
+		return count(i -> px(i, 1) > 200 && px(i, 2) < 60 && px(i, 3) < 60, 1:np)
+	end
+	try
+		A = zeros(UInt8, 10, 10, 3);  A[:, :, 1] .= 0xff               # solid red, over the grid's extent
+		IG._place_image_in_window(f.h, GMT.mat2img(A; x=[0.0, 9.0], y=[0.0, 9.0]), "red"; geographic=false)
+		pump()
+		add!(f, G; name="top", cmap=:gray)                              # a grid added AFTER the image
+		pump()
+		setvisible!(f, "top", false);  setvisible!(f, "Surface", false);  setvisible!(f, "red", true);  pump()
+		n = nred()
+		@test n > 1000                                                  # the image alone: on screen
+		setvisible!(f, "Surface", true);  pump()                        # the base grid, LOWER in the pile
+		@test nred() >= 0.99 * n                                        # never covers the image
+		setvisible!(f, "Surface", false);  setvisible!(f, "top", true);  pump()   # "top", HIGHER in the pile
+		@test nred() <= 0.01 * n                                        # covers the image
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
 	end
 end

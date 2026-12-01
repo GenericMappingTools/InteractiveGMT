@@ -67,6 +67,31 @@ function _forget_object!(scene::Ptr{Cvoid}, kind::Symbol, name::AbstractString)
 	return
 end
 
+# A raster RENAMED in Scene Objects (double-click on its name, 50_scene.cpp rasterRenamePrompt, which
+# has already moved every C-side key). The name is the handle's key on this side too, so every
+# registry that is keyed by it follows — or a tool, Save, Save Session or the band list would look the
+# layer up under a name that no longer exists.
+function _rename_object!(scene::Ptr{Cvoid}, old::AbstractString, new::AbstractString)
+	o = String(old);  n = String(new)
+	v = get(_SCENE_OBJS, scene, nothing)
+	v === nothing || for i in eachindex(v)
+		v[i][2] == o && (v[i] = (v[i][1], n, v[i][3]))
+	end
+	for r in get(_SESSION_LOG, scene, ElementRecipe[])
+		r.name == o && (r.name = n)
+	end
+	haskey(_SRC_BANDS, (scene, o)) && (_SRC_BANDS[(scene, n)] = pop!(_SRC_BANDS, (scene, o)))
+	for (k, e) in _OPEN_FILES
+		(e[1] == scene && o in e[2]) && (delete!(e[2], o); push!(e[2], n))
+	end
+	b = get(_BANDS_SHOWN, scene, nothing)
+	(b !== nothing && b[2] == o) && (_BANDS_SHOWN[scene] = (b[1], n))
+	c = get(_CUBES, scene, nothing)
+	(c !== nothing && haskey(c, o)) && (c[n] = pop!(c, o))
+	get(_CUBE_ACTIVE, scene, "") == o && (_CUBE_ACTIVE[scene] = n)
+	return nothing
+end
+
 # Resolve the object to save: exact (kind,name) match first; else the first object of `kind` (the
 # primary); else the _FIGREG primary figure. Returns the GMTgrid/GMTimage or nothing.
 # Same lookup as `_find_object`, but also returns the MATCHED name — needed by any derived-variable
@@ -604,7 +629,8 @@ function _forget_window!(scene::Ptr{Cvoid})
 	scene == C_NULL && return
 	# _MECA_TABLE: pure Julia matrices built by _focal_plot, never handed to a ccall — safe to purge
 	# by the rule stated above (Scene*-keyed, no buffer C++ still points at).
-	for d in (_SCENE_OBJS, _IMG_ORIG, _SESSION_LOG, _MECA_TABLE, _AQUA_XWIN, _BM1_LEVELS, _HYDRO_RIVERS)
+	for d in (_SCENE_OBJS, _IMG_ORIG, _SESSION_LOG, _MECA_TABLE, _AQUA_XWIN, _BM1_LEVELS, _HYDRO_RIVERS,
+	          _BAND_DERIVED)                 # names only: nothing C++ points into
 		delete!(d, scene)
 	end
 	delete!(_BM1_SCENES, scene)          # a Set, not a Dict -- same purge, its own call

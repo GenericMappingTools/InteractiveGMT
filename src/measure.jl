@@ -328,7 +328,7 @@ end
 # Preferences use — so distances match "Line length…". `dir` has no meaning for a profile.
 function _extract_profile(scene::Ptr{Cvoid}, path::String, proj4::String,
                           datype::AbstractString="Ellipsoidal", units::AbstractString="kilometers",
-                          gridname::AbstractString="", elemname::AbstractString="")
+                          gridname::AbstractString="", elemname::AbstractString="", line::Ptr{Cvoid}=C_NULL)
 	# `gridname` is the Scene Objects label of the grid ON DISPLAY (the C++ side's activeGridName): with
 	# two grids loaded, grdtrack must sample the VISIBLE one, not the base grid buried under it. Empty
 	# label = the base surface is the visible one, which is also _find_object's first-of-kind fallback.
@@ -380,7 +380,7 @@ function _extract_profile(scene::Ptr{Cvoid}, path::String, proj4::String,
 	dist          = cumsum(inc .* scale)
 
 	keep = .!isnan.(z)                                           # drop samples that fell off the grid
-	dist = dist[keep];  z = z[keep]
+	dist = dist[keep];  z = z[keep];  xd = xd[keep];  yd = yd[keep]
 	length(z) < 2 && (print("Profile is entirely off the grid."); return nothing)
 
 	xlab = geog ? "Distance ($ulab)" : "Distance"
@@ -388,6 +388,10 @@ function _extract_profile(scene::Ptr{Cvoid}, path::String, proj4::String,
 	# panel's own "Open in X,Y plot tool" uses, ProfilePanel::setProfile).
 	ttl = isempty(gridname) ? "Profile" : "Profile " * String(gridname)
 	(tracks !== nothing && length(tracks) > 1) && (ttl *= " (stacked, $(length(tracks)) tracks)")
-	_xyplot(dist, z; name=ttl, title=ttl, xlabel=xlab, ylabel="Elevation")
+	# The curve carries the track it was sampled along (as a Ctrl-drag profile's does), and is linked to
+	# the drawn line, so a marker put on the curve shows on that line.
+	p = _xyplot(dist, z; name=ttl, title=ttl, xlabel=xlab, ylabel="Elevation", track=(xd, yd), trackgeog=geog)
+	line != C_NULL && ccall(_fn(:gmtvtk_xyplot_link_line), Cint, (Ptr{Cvoid}, Cint, Ptr{Cvoid}, Ptr{Cvoid}),
+	                        p.h, Cint(-1), scene, line)
 	return nothing
 end

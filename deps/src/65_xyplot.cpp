@@ -37,6 +37,24 @@ static void scriptEditorUnpark(const ScriptHost &h);                        // 7
 static std::function<void(const QPoint &)> scriptEditorParkedMenu(const ScriptHost &h); // 70_window.cpp
 
 // One plotted curve: its data table (column 0 = X, column 1 = Y) + the chart
+// A curve's link to the drawn line it was extracted along (a polyline's / overlay's / the Ctrl-drag
+// track's "Extract profile…"): the samples ON that line (TRUE coords, the line's own z) and the distance
+// of each, which is the curve's X. The dot itself is THE track marker's (trackMarkSync, 60_profile.cpp).
+// The line is held weakly (it can be deleted under the curve); the dot leaves the window with the link.
+struct XYLineLink {
+	Scene                       *scene = nullptr;
+	vtkWeakPointer<vtkActor>     line;
+	vtkSmartPointer<vtkPoints>   pts;
+	std::vector<double>          S;
+	vtkSmartPointer<vtkActor>    dot;
+	vtkSmartPointer<vtkPolyData> dotPD;
+	~XYLineLink() {
+		if (!dot || !sceneAlive(scene) || !scene->ren) return;
+		scene->ren->RemoveActor(dot);
+		if (scene->widget && scene->widget->renderWindow()) scene->widget->renderWindow()->Render();
+	}
+};
+
 // plot item (owned by the chart) + presentation state.
 struct XYSeries {
 	vtkSmartPointer<vtkTable> table;
@@ -95,6 +113,9 @@ struct XYSeries {
 	// what the magnetic model reads the profile azimuth and the bathymetry along the track from.
 	std::vector<double>       trackX, trackY;
 	int                       trackGeog = -1;
+	// The drawn line in a 3-D window this curve was extracted along ("Extract profile…"): the curve's
+	// marker shows on that line as a dot (xyLineMarkSync). Null = no such line.
+	std::shared_ptr<struct XYLineLink> lineLink;
 	// Per-point values the gallery's errorbar (kind 9) and bubblechart (kind 10) draw; empty = none.
 	// Error bars are DELTAS from the point, lower and upper, on Y and on X (GMT.jl's error_bars); a
 	// bubble's size is in the series' own units, mapped to the bubble pixel range at draw time.
@@ -2941,9 +2962,24 @@ static void xyMarkFromPanel(XYPlot *s, double x) {
 	}
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 }
+// The page's marker onto the drawn lines its curves were extracted along: the curve carrying the marker
+// shows it as a dot on its line, every other linked curve of the page shows none. Through THE track
+// marker (trackMarkSync), the same dot the Ctrl-drag track's marker is.
+static void xyLineMarkSync(XYPage &pg) {
+	for (int k = 0; k < (int)pg.series.size(); ++k) {
+		XYLineLink *L = pg.series[k].lineLink.get();
+		if (!L || !sceneAlive(L->scene)) continue;
+		vtkActor *line = L->line;                         // null once the line is deleted
+		double x = std::numeric_limits<double>::quiet_NaN(), y;
+		if (line && k == pg.markSel && !xyMarkPoint(pg, x, y)) x = std::numeric_limits<double>::quiet_NaN();
+		trackMarkSync(L->scene, L->pts, L->S, line, L->dot, L->dotPD, line ? x : std::numeric_limits<double>::quiet_NaN());
+	}
+}
+
 // …and back: a marker moved / placed / removed HERE on a linked page tells the panel, which tells the
-// 3-D track and every other window linked to it.
+// 3-D track and every other window linked to it. A curve extracted along a drawn line shows it on that line.
 static void xyMarkToPanel(XYPlot *s) {
+	if (!s->markSyncing) xyLineMarkSync(xyCur(s));
 	if (!s->markPanel || s->markSyncing || s->markLinkSel < 0 || s->curPageIdx != s->markLinkPage) return;
 	XYPage &pg = xyCur(s);
 	double x = std::numeric_limits<double>::quiet_NaN(), y;
@@ -8222,4 +8258,78 @@ static XYPlot *openSeriesInXYTool(const std::vector<double> &x, const std::vecto
 		}
 	}
 	return p;
+}
+
+// Link series `sel` of the current page to the drawn line `actor` of window `sc` it was extracted along
+// ("Extract profile…"), so its marker shows on that line. The series' TRACK (one x,y per row, set with
+// it) gives the samples; each takes the z of the line AS DRAWN under it (the nearest point of the line's
+// own polydata, so a draped line and a flat one both carry the dot on themselves). False when the actor
+// is not a line of that window or the series has no track.
+static bool xyLinkSeriesToLine(XYPlot *p, int sel, Scene *sc, vtkActor *actor) {
+	if (!xyAlive(p) || !sceneAlive(sc) || !actor) return false;
+	bool isLine = (sc->profLine.Get() == actor);
+	for (auto &pg : sc->polys)    isLine = isLine || pg.line.Get() == actor;
+	for (auto &ov : sc->overlays) isLine = isLine || ov.actor.Get() == actor;
+	if (!isLine) return false;
+	XYPage &page = xyCur(p);
+	if (sel < 0 || sel >= (int)page.series.size()) return false;
+	XYSeries &se = page.series[sel];
+	const vtkIdType n = se.table ? se.table->GetNumberOfRows() : 0;
+	if (n < 2 || se.trackGeog < 0 || (vtkIdType)se.trackX.size() != n || (vtkIdType)se.trackY.size() != n)
+		return false;
+	// The line as drawn: its first polyline (Extract profile samples a line's first segment), or its
+	// points in order when it has no line cells.
+	std::vector<std::array<double,3>> lv;
+	auto *mm = vtkPolyDataMapper::SafeDownCast(actor->GetMapper());
+	if (vtkPolyData *pd = mm ? mm->GetInput() : nullptr) {
+		vtkPoints *pp = pd->GetPoints();
+		if (pp && pd->GetLines() && pd->GetLines()->GetNumberOfCells() > 0) {
+			vtkNew<vtkIdList> ids;
+			pd->GetLines()->InitTraversal();
+			if (pd->GetLines()->GetNextCell(ids))
+				for (vtkIdType i = 0; i < ids->GetNumberOfIds(); ++i) {
+					double q[3]; pp->GetPoint(ids->GetId(i), q); lv.push_back({ q[0], q[1], q[2] });
+				}
+		}
+		else if (pp) {
+			for (vtkIdType i = 0; i < pp->GetNumberOfPoints(); ++i) {
+				double q[3]; pp->GetPoint(i, q); lv.push_back({ q[0], q[1], q[2] });
+			}
+		}
+	}
+	auto L = std::make_shared<XYLineLink>();
+	L->scene = sc;
+	L->line  = actor;
+	L->pts   = vtkSmartPointer<vtkPoints>::New();
+	L->pts->SetDataTypeToDouble();
+	L->S.resize(n);
+	// The samples walk the line in order, so each one's nearest leg is searched from the previous one's on
+	// (a window, not the whole line: a draped line has thousands of legs).
+	const int W = 512;
+	size_t j0 = 0;
+	for (vtkIdType r = 0; r < n; ++r) {
+		const double tx = se.trackX[r], ty = se.trackY[r];
+		double z = se.table->GetValue(r, 1).ToDouble();    // no drawn geometry: the curve's own value
+		if (lv.size() >= 2) {
+			double best = std::numeric_limits<double>::infinity();
+			size_t jb = j0;
+			double tb = 0.0;
+			const size_t jend = std::min(lv.size() - 1, j0 + W);
+			for (size_t j = j0; j < jend; ++j) {
+				const double ax = lv[j][0], ay = lv[j][1], vx = lv[j+1][0] - ax, vy = lv[j+1][1] - ay;
+				const double L2 = vx * vx + vy * vy;
+				const double t = L2 > 0.0 ? std::clamp(((tx - ax) * vx + (ty - ay) * vy) / L2, 0.0, 1.0) : 0.0;
+				const double dx = ax + t * vx - tx, dy = ay + t * vy - ty, d2 = dx * dx + dy * dy;
+				if (d2 < best) { best = d2; jb = j; tb = t; }
+			}
+			z  = lv[jb][2] + tb * (lv[jb+1][2] - lv[jb][2]);
+			j0 = jb;
+		}
+		else if (lv.size() == 1) z = lv[0][2];
+		L->pts->InsertNextPoint(tx, ty, z);
+		L->S[r] = se.table->GetValue(r, 0).ToDouble();
+	}
+	se.lineLink = L;
+	xyLineMarkSync(page);                                  // a marker already on the curve shows at once
+	return true;
 }

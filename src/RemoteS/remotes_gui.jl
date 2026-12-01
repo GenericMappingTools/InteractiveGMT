@@ -181,6 +181,8 @@ _rs_empty(scene::Ptr{Cvoid})::Bool = ccall(_fn(:gmtvtk_has_surface), Cint, (Ptr{
 function _rs_deliver(scene::Ptr{Cvoid}, G::GMTgrid, name::String, recipe::String; flat::Bool = false)::Bool
 	_gm3d_deliver(scene, G, name, "", false, recipe) != 0 || return false
 	flat && _unshade_grid!(scene, name)
+	# A band product: what the Grid calculator computes from it is born unshaded too (gridcalc.jl).
+	flat && _mark_band_derived!(scene, name)
 	return true
 end
 

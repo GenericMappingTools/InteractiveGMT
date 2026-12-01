@@ -428,23 +428,28 @@ protected:
 
 static void polyExitEdit(Scene *s);   // leave vertex-edit mode, drop the handles (85_polygon.cpp)
 
-// Show the 3-D track marker at distance `x` along the track (the Profile panel's marker x; NaN =
-// none). The track's own samples (profPD points <-> profS distances, pushed together) place it, so
-// it sits ON the drawn line. Built lazily, styled like the edit handles (on top of every pile rank).
-static void profMarkSync(Scene *s, double x) {
+// THE marker on a sampled 3-D track: the white dot that shows a profile curve's marker ON the line the
+// profile was taken along. `lp` holds the track's samples (TRUE coords) and `S` the distance of each
+// along it, pushed together; `x` is the marker's distance (NaN = none). `line` is the drawn line the
+// dot rides: it takes that line's scale and follows its visibility. `mark`/`markPD` are the caller's
+// slots for the dot, built here lazily, styled like the edit handles (on top of every pile rank). ONE
+// function for every track that carries a marker — the Ctrl-drag profile (profMarkSync) and a drawn
+// line's "Extract profile…" curve in the X,Y tool (xyLineMarkSync, 65_xyplot.cpp).
+struct TrackMarkObs { vtkWeakPointer<vtkActor> mark; };
+static void trackMarkSync(Scene *s, vtkPoints *lp, const std::vector<double> &S, vtkActor *line,
+                          vtkSmartPointer<vtkActor> &mark, vtkSmartPointer<vtkPolyData> &markPD, double x) {
 	if (!s || !s->ren) return;
-	vtkPoints *lp = s->profPD ? s->profPD->GetPoints() : nullptr;
-	const bool show = !std::isnan(x) && lp && s->profS.size() >= 2 &&
-	                  lp->GetNumberOfPoints() == (vtkIdType)s->profS.size() &&
-	                  s->profLine && s->profLine->GetVisibility();   // a hidden track hides its marker
-	if (!show) {
-		if (s->profMark && s->profMark->GetVisibility()) {
-			s->profMark->SetVisibility(0);
+	const bool geom = lp && line && S.size() >= 2 && lp->GetNumberOfPoints() == (vtkIdType)S.size();
+	if (std::isnan(x) || !geom) {
+		// No marker: the dot loses its point too, so nothing (the line's own visibility toggle) can bring
+		// a stale one back.
+		if (markPD && markPD->GetNumberOfPoints() > 0) markPD->Initialize();
+		if (mark && mark->GetVisibility()) {
+			mark->SetVisibility(0);
 			if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 		}
 		return;
 	}
-	const std::vector<double> &S = s->profS;
 	x = std::clamp(x, S.front(), S.back());
 	size_t i = size_t(std::upper_bound(S.begin(), S.end(), x) - S.begin());
 	i = std::clamp<size_t>(i, 1, S.size() - 1);                 // S[i-1] <= x <= S[i]
@@ -453,42 +458,56 @@ static void profMarkSync(Scene *s, double x) {
 	double a[3], b[3];
 	lp->GetPoint(vtkIdType(i - 1), a);  lp->GetPoint(vtkIdType(i), b);
 	const double p[3] = { a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2]) };
-	if (!s->profMark) {
-		s->profMarkPD = vtkSmartPointer<vtkPolyData>::New();
-		vtkNew<vtkPolyDataMapper> map; map->SetInputData(s->profMarkPD); map->ScalarVisibilityOff();
+	if (!mark) {
+		markPD = vtkSmartPointer<vtkPolyData>::New();
+		vtkNew<vtkPolyDataMapper> map; map->SetInputData(markPD); map->ScalarVisibilityOff();
 		vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
 		map->SetRelativeCoincidentTopologyPointOffsetParameter(-200000.0);   // above the track it rides
-		s->profMark = vtkSmartPointer<vtkActor>::New();
-		s->profMark->SetMapper(map);
-		s->profMark->GetProperty()->SetColor(1.0, 1.0, 1.0);
-		s->profMark->GetProperty()->SetPointSize(13.0);
-		s->profMark->GetProperty()->SetRenderPointsAsSpheres(true);   // a round dot: the panel's circle
-		s->profMark->GetProperty()->LightingOff();
-		s->profMark->PickableOff();
-		if (s->profLine) { double sc[3]; s->profLine->GetScale(sc); s->profMark->SetScale(sc); }
-		s->ren->AddActor(s->profMark);
-		if (s->globe) globeAttachActor(s, s->profMark, true, true);
-		// Whatever hides or shows the TRACK (its Scene Objects row, its group's box) takes the marker
-		// with it. Visibility only — no render from inside another actor's Modified.
-		if (s->profLine) {
-			vtkNew<vtkCallbackCommand> cb;
-			cb->SetClientData(s);
-			cb->SetCallback([](vtkObject *, unsigned long, void *cd, void *) {
-				Scene *sc = static_cast<Scene *>(cd);
-				if (!sc->profMark || !sc->profLine) return;
-				const bool want = sc->profLine->GetVisibility() && sc->prof && !std::isnan(sc->prof->markerX());
-				if ((sc->profMark->GetVisibility() != 0) != want) sc->profMark->SetVisibility(want ? 1 : 0);
-			});
-			s->profLine->AddObserver(vtkCommand::ModifiedEvent, cb);
-		}
+		mark = vtkSmartPointer<vtkActor>::New();
+		mark->SetMapper(map);
+		mark->GetProperty()->SetColor(1.0, 1.0, 1.0);
+		mark->GetProperty()->SetPointSize(13.0);
+		mark->GetProperty()->SetRenderPointsAsSpheres(true);   // a round dot: the panel's circle
+		mark->GetProperty()->LightingOff();
+		mark->PickableOff();
+		double sc[3]; line->GetScale(sc); mark->SetScale(sc);
+		s->ren->AddActor(mark);
+		if (s->globe) globeAttachActor(s, mark, true, true);
+		// Whatever hides, shows or rescales the LINE (its Scene Objects row, its group's box, a VE change)
+		// takes the dot with it, and a deleted line hides it. Visibility and scale only — no render from
+		// inside another actor's Modified. The dot is held weakly: a line can outlive its dot.
+		vtkNew<vtkCallbackCommand> cb;
+		cb->SetClientData(new TrackMarkObs{ vtkWeakPointer<vtkActor>(mark.Get()) });
+		cb->SetClientDataDeleteCallback([](void *cd) { delete static_cast<TrackMarkObs *>(cd); });
+		cb->SetCallback([](vtkObject *caller, unsigned long eid, void *cd, void *) {
+			vtkActor *m = static_cast<TrackMarkObs *>(cd)->mark;
+			if (!m) return;
+			if (eid == vtkCommand::DeleteEvent) { if (m->GetVisibility()) m->SetVisibility(0); return; }
+			vtkActor *ln = vtkActor::SafeDownCast(caller);
+			if (!ln) return;
+			double la[3], ma[3]; ln->GetScale(la); m->GetScale(ma);
+			if (la[0] != ma[0] || la[1] != ma[1] || la[2] != ma[2]) m->SetScale(la);
+			vtkPolyData *pd = m->GetMapper() ? vtkPolyData::SafeDownCast(m->GetMapper()->GetInputDataObject(0, 0)) : nullptr;
+			const bool want = ln->GetVisibility() && pd && pd->GetNumberOfPoints() > 0;
+			if ((m->GetVisibility() != 0) != want) m->SetVisibility(want ? 1 : 0);
+		});
+		line->AddObserver(vtkCommand::ModifiedEvent, cb);
+		line->AddObserver(vtkCommand::DeleteEvent, cb);
 	}
 	vtkNew<vtkPoints> pts;  pts->SetDataTypeToDouble();
 	vtkNew<vtkCellArray> verts;
 	const vtkIdType id = pts->InsertNextPoint(p);
 	verts->InsertNextCell(1, &id);
-	s->profMarkPD->SetPoints(pts);  s->profMarkPD->SetVerts(verts);  s->profMarkPD->Modified();
-	s->profMark->SetVisibility(1);
+	markPD->SetPoints(pts);  markPD->SetVerts(verts);  markPD->Modified();
+	mark->SetVisibility(line->GetVisibility() ? 1 : 0);   // a hidden line hides its dot
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+}
+
+// The Ctrl-drag track's marker (the Profile panel's marker x; NaN = none): the track's own samples
+// (profPD points <-> profS distances) through THE track marker.
+static void profMarkSync(Scene *s, double x) {
+	if (!s) return;
+	trackMarkSync(s, s->profPD ? s->profPD->GetPoints() : nullptr, s->profS, s->profLine, s->profMark, s->profMarkPD, x);
 }
 
 // Is display px (dx,dy) on the 3-D marker?

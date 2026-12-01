@@ -5512,7 +5512,7 @@ GMTVTK_API int gmtvtk_image_set_draped_h(void *handle, const char *name, int on)
 	bool isPrimary = false;
 	ExtraObj *ex = imageExtraByName(s, name ? name : "", isPrimary);
 	if (!ex) return 0;
-	if (ex->draped != (on != 0)) { ex->draped = (on != 0); imageRebuildActor(s, *ex); applyVE(s); }
+	if (ex->draped != (on != 0)) { ex->draped = (on != 0); imageRebuildActor(s, *ex); applyVE(s); applyStacking(s); }
 	rebuildSceneObjects(s);
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 	return ex->draped == (on != 0) ? 1 : 0;
@@ -10616,6 +10616,23 @@ GMTVTK_API double gmtvtk_profile_marker_test(void *handle, double setX) {
 	if (!s || !s->prof) return std::numeric_limits<double>::quiet_NaN();
 	if (!std::isnan(setX)) s->prof->setMarker(setX);
 	return s->prof->markerX();
+}
+
+// test hook: the dot an "Extract profile…" curve of the current page shows on its drawn line. out3 =
+// the dot's TRUE x, y, z (NaN when it has no point). Returns 1 when the dot is on screen, 0 when it is
+// hidden or not built, -1 when no curve of the page is linked to a line. Not xyAlive (per-DLL registry).
+GMTVTK_API int gmtvtk_xyplot_linedot_test(void *handle, double *out3) {
+	XYPlot *p = static_cast<XYPlot*>(handle);
+	if (!p || p->pages.empty() || !out3) return -1;
+	out3[0] = out3[1] = out3[2] = std::numeric_limits<double>::quiet_NaN();
+	for (auto &se : xyCur(p).series) {
+		XYLineLink *L = se.lineLink.get();
+		if (!L) continue;
+		if (!L->dot || !L->dotPD) return 0;
+		if (L->dotPD->GetNumberOfPoints() > 0) L->dotPD->GetPoint(0, out3);
+		return L->dot->GetVisibility() ? 1 : 0;
+	}
+	return -1;
 }
 
 GMTVTK_API int gmtvtk_xyplot_screenshot_test(void *handle, const char *path) {
@@ -16906,7 +16923,7 @@ GMTVTK_API int gmtvtk_add_surface_h(void *handle, const float *z, int nx, int ny
 
 	ex.name = (name && name[0]) ? name : ("Object " + std::to_string((int)s->extras.size() + 1));
 	const bool addedGrid = !ex.isImage;
-	if (addedGrid) ex.gstack = s->vecSeq++;  // unified pile: newest grid lands on top of EVERYTHING
+	ex.gstack = s->vecSeq++;                 // unified pile: the newest raster (grid OR image) lands on top
 	// UNIQUE, STABLE group tag (the Color Bar resolves by this). Given to EVERY layer, an image
 	// included: it is also the name its own per-layer parameters answer to — its `ve` in a saved
 	// session (ve_%d), its shade set (lk_%d) and, since the per-layer-VE fix, its AXES (AxesSet::owner
@@ -16932,7 +16949,8 @@ GMTVTK_API int gmtvtk_add_surface_h(void *handle, const float *z, int nx, int ny
 		// both on screen. rebuildAxisLabels gates every set on its own owner's visibility anyway.
 		axesBuild(s, ne.ax, true);
 	}
-	if (addedGrid) { applyShading(s); applyGridStacking(s); }   // shade + order the new grid in the pile
+	if (addedGrid) applyShading(s);
+	applyGridStacking(s);                    // order the new raster (grid or image) in the one pile
 	rebuildSceneObjects(s);
 	if (!s->surf && s->extras.size() == 1)   // first content dropped into an empty window: frame it
 		s->ren->ResetCamera();
@@ -18703,6 +18721,17 @@ GMTVTK_API int gmtvtk_xyplot_set_track(void *handle, int sel, const double *x, c
 	se.trackY.assign(y, y + n);
 	se.trackGeog = geog ? 1 : 0;
 	return 1;
+}
+
+// Link series `sel` of the current page (it must carry its track, gmtvtk_xyplot_set_track) to the drawn
+// line `actor` of the 3-D window `scene` it was extracted along: the curve's marker then shows on that
+// line ("Extract profile…", measure.jl). `sel` < 0 = the page's last series (the one just added).
+// Returns 1, 0 when the actor is not a line of that window or the series has no track, -1 on a bad handle.
+GMTVTK_API int gmtvtk_xyplot_link_line(void *handle, int sel, void *scene, void *actor) {
+	XYPlot *p = static_cast<XYPlot*>(handle);
+	if (!xyAlive(p) || !sceneAlive(static_cast<Scene*>(scene))) return -1;
+	if (sel < 0) sel = (int)xyCur(p).series.size() - 1;
+	return xyLinkSeriesToLine(p, sel, static_cast<Scene*>(scene), static_cast<vtkActor*>(actor)) ? 1 : 0;
 }
 
 // The Spector-Grant fit's answer (xyanalysis.jl `_xy_sgfit`, GMT trend1d): ln(power) = m*k + b.

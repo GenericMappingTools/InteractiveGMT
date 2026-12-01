@@ -190,6 +190,7 @@
 #include <vtkGL2PSExporter.h>
 #include <vtkNamedColors.h>
 #include <vtkSmartPointer.h>
+#include <vtkWeakPointer.h>
 #include <vtkNew.h>
 
 // --- VTK's own file formats (87_vtkio.cpp) -----------------------------------

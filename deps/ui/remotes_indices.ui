@@ -203,7 +203,7 @@
      </rect>
     </property>
     <property name="toolTip">
-     <string>Compute the index on top-of-atmosphere reflectance instead of on the raw DNs: each band is calibrated with the scene's MTL (gain, offset and sun elevation), as Satellite &gt; Remote sensing &gt; Calibration does. Available only when the MTL is at hand: a .vrt of Landsat band files with their â€¦_MTL.txt beside them, or a Band cube (which carries the MTL in its metadata). A Level-2 SR band gives its surface reflectance.</string>
+     <string>Compute the index on reflectance instead of on the raw DNs: each band is calibrated with the scene's MTL, as Satellite &gt; Remote sensing &gt; Calibration does. A Level-1 product gives top-of-atmosphere reflectance (gain, offset and sun elevation); a Level-2 product gives surface reflectance (the scale and offset of its SR bands, the atmosphere already removed). Available only when the MTL is at hand: a .vrt of Landsat band files with their …_MTL.txt beside them, or a Band cube (which carries the MTL in its metadata).</string>
     </property>
     <property name="text">
      <string>Top of atmosphere reflectance (from the MTL)</string>

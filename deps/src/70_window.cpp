@@ -30605,7 +30605,26 @@ static int  polyHitText(Scene *s, int x, int y, double tol);   // text label und
 struct RecentItem { QString path; int cat; };
 static std::vector<RecentItem> g_recent;
 static bool g_recentLoaded = false;
-static const int kRecentMax = 21;
+static const int kRecentMax = 40;
+
+// The Recent Files submenu opens with its TOP right under the window's icons row (the lowest visible
+// top-area toolbar), not level with its own "Recent Files" entry -- a long list then has the whole
+// height below the toolbar to unfold in instead of starting half way down the File menu.
+struct RecentMenuPlacer : QObject {
+	QPointer<QMainWindow> win;
+	RecentMenuPlacer(QObject *parent, QMainWindow *w) : QObject(parent), win(w) {}
+	bool eventFilter(QObject *o, QEvent *e) override {
+		if (e->type() == QEvent::Show && win) {
+			QMenu *m = qobject_cast<QMenu*>(o);
+			int top = -1;
+			for (QToolBar *tb : win->findChildren<QToolBar*>())
+				if (tb->isVisible() && win->toolBarArea(tb) == Qt::TopToolBarArea)
+					top = std::max(top, tb->mapToGlobal(QPoint(0, tb->height())).y());
+			if (m && top >= 0) m->move(m->x(), top);
+		}
+		return QObject::eventFilter(o, e);
+	}
+};
 
 static void saveRecent();                    // defined just below; loadRecent writes back what it prunes
 
@@ -34142,6 +34161,7 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	QMenu *mRecent = mFile->addMenu("Recent &Files");
 	mRecent->setToolTipsVisible(true);                       // show the full path on hover
 	QObject::connect(mRecent, &QMenu::aboutToShow, [mRecent, s]() { populateRecentMenu(mRecent, s); });
+	mRecent->installEventFilter(new RecentMenuPlacer(mRecent, win));   // opens right under the icons row
 	mFile->addSeparator();
 	// Save / Load Session (.igmtz): Save writes THIS window's state (recipes + generated data) to a
 		// single zip; Load rebuilds a window from one. Julia does the work (session.jl); a missing

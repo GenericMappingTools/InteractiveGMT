@@ -79,6 +79,7 @@ const titles = Dict(
     "74e-hls-tutorial.md" => "Tutorial: HLS time series",
     "74f-remote-sensing.md" => "Spectral indices and Band cube",
     "74g-remote-sensing-tutorial.md" => "Tutorial: Landsat bands to NDVI",
+    "74h-tutorial-rgb-ndvi-mascara.md" => "Tutorial (PT): RGB, NDVI e máscara",
     "75-mbgrid.md" => "mbgrid",
     "76-cube.md" => "CUBE",
     "77-mbplugin.md" => "MB-System plugin (Linux, macOS)",

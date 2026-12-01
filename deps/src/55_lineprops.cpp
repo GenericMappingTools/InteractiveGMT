@@ -1172,14 +1172,17 @@ static void lineExtractProfile(Scene *s, const LineRef &lr) {
 	// has widened carries N+1 parallel tracks host-side, and the profile of a thickened line is the
 	// STACK of them (Mirone's StackTrack). Julia looks the name up and finds nothing for an ordinary
 	// line, so both cases go down this one function — no second "stacked profile" entry point.
-	const QString cmd = QString("InteractiveGMT._extract_profile(Ptr{Cvoid}(UInt(%1)),raw\"%2\",raw\"%3\",raw\"%4\",raw\"%5\",raw\"%6\",raw\"%7\")")
+	// …and the line's actor, so the X,Y curve's marker can show on THIS line (gmtvtk_xyplot_link_line,
+	// which checks it is still a line of this window before touching it).
+	const QString cmd = QString("InteractiveGMT._extract_profile(Ptr{Cvoid}(UInt(%1)),raw\"%2\",raw\"%3\",raw\"%4\",raw\"%5\",raw\"%6\",raw\"%7\",Ptr{Cvoid}(UInt(%8)))")
 							.arg((qulonglong)reinterpret_cast<uintptr_t>(s))
 							.arg(tmp)
 							.arg(QString::fromStdString(s->crsProj4))
 							.arg(prefDistAzimType())
 							.arg(prefMeasureUnits())
 							.arg(QString::fromStdString(activeGridName(s)))
-							.arg(QString::fromStdString(lineElementName(s, lr)));
+							.arg(QString::fromStdString(lineElementName(s, lr)))
+							.arg((qulonglong)reinterpret_cast<uintptr_t>(lr.actor));
 	QTimer::singleShot(0, s->win, [s, cmd]() {
 		std::vector<char> buf(1 << 12);
 		int n = g_juliaEval(s, cmd.toStdString().c_str(), buf.data(), (int)buf.size());

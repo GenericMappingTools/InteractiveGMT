@@ -62,3 +62,33 @@ end
 	@test ncodeunits(H.command) == 319 && endswith(H.command, "...")
 	delete!(IG._SCENE_OBJS, Ptr{Cvoid}(UInt(1)))
 end
+
+# Double-click on a raster's name in Scene Objects renames it; the host keeps every record of that
+# object under its name, so all of them must follow or the renamed raster loses its data / bands.
+@testitem "rename: a window object's records all follow its new name" tags=[:unit, :fast] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	h = Ptr{Cvoid}(UInt(7))
+	G = GMT.mat2grid(Float32[1 2; 3 4]; x = [0.0, 1], y = [0.0, 1])
+	IG._remember_object!(h, :grid, "old", G)
+	IG._SRC_BANDS[(h, "old")] = ("f.tif", ["b1"])
+	IG._BANDS_SHOWN[h] = (:grid, "old")
+	try
+		IG._rename_object!(h, "old", "new")
+		@test any(e -> e[2] == "new" && e[3] === G, IG._SCENE_OBJS[h])
+		@test !any(e -> e[2] == "old", IG._SCENE_OBJS[h])
+		@test haskey(IG._SRC_BANDS, (h, "new")) && !haskey(IG._SRC_BANDS, (h, "old"))
+		@test IG._BANDS_SHOWN[h][2] == "new"
+	finally
+		delete!(IG._SCENE_OBJS, h);  delete!(IG._SRC_BANDS, (h, "new"));  delete!(IG._BANDS_SHOWN, h)
+	end
+end
+
+# iGMT's own CPTs (data/cpt/*.cpt, e.g. "ndvi") are offered by name beside GMT's masters.
+@testitem "cpt: an iGMT palette is found by name" tags=[:unit, :fast] begin
+	IG = InteractiveGMT
+	a = IG._cmap_arg("ndvi")
+	@test a isa String && endswith(replace(a, "\\" => "/"), "data/cpt/ndvi.cpt")
+	@test IG._cmap_arg(:jet) === :jet                                   # a GMT master passes through
+	x, c, n = IG._cpt_nodes_range(0.0, 1.0, "ndvi")
+	@test n > 0 && all(isfinite, c)
+end

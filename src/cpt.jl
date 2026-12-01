@@ -76,6 +76,14 @@ function _class_nodes(G::GMTgrid, colorof::Function)
 	return (cz, crgb, 2n)
 end
 
+# A colormap NAME that iGMT ships itself (data/cpt/<name>.cpt, e.g. "ndvi") is not one GMT knows, so
+# it goes to makecpt as that file's path; every other name (or object) goes through untouched.
+function _cmap_arg(cmap)
+	(cmap isa Symbol || cmap isa AbstractString) || return cmap
+	f = joinpath(dirname(@__DIR__), "data", "cpt", String(cmap) * ".cpt")
+	return isfile(f) ? _gmt_safe_path(f; quoted = false) : cmap
+end
+
 # CPT control nodes (z + rgb) over an explicit [zmn,zmx] range. Returns (Float64[], Float64[], 0)
 # on failure -> viewer falls back to its built-in ramp.
 function _cpt_nodes_range(zmn, zmx, cmap)
@@ -89,7 +97,7 @@ function _cpt_nodes_range(zmn, zmx, cmap)
 		# Resample to 256 discrete nodes so the viewer gets a full-resolution ramp (the master
 		# CPT carries only ~dozens of control points; F3D uses 256).
 		inc = (zmx - zmn) / 255
-		C  = makecpt(cmap=cmap, range=(zmn, zmx, inc), continuous=true)
+		C  = makecpt(cmap=_cmap_arg(cmap), range=(zmn, zmx, inc), continuous=true)
 		cm = Float64.(C.colormap)            # colours; GMT APPENDS the CPT foreground row at the end
 		rg = Float64.(C.range)               # nseg x 2 : [zlow zhigh] per slice (authoritative count)
 		nseg = size(rg, 1)

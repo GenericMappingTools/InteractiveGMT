@@ -241,7 +241,7 @@ function _aqua_side_picture(G::GMTgrid, other::AbstractArray{Bool}, method::Int,
 	if albedo !== nothing
 		return _aqua_rgb_plane(GMT.grdimage(albedo, I = R, A = ""))          # A="" -> in memory
 	end
-	C = GMT.makecpt(cmap = cmap, range = (zrange[1], zrange[2]))
+	C = GMT.makecpt(cmap = _cmap_arg(cmap), range = (zrange[1], zrange[2]))
 	_aqua_set_nan_color!(C)
 	return _aqua_rgb_plane(GMT.grdimage(_hs_lend(H), C = C, I = R, A = ""))  # A="" -> in memory
 end

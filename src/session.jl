@@ -1502,7 +1502,10 @@ function _on_load_session(scene::Ptr{Cvoid}, path::String)
 			r.origin === :file && (localmiss = true)
 		end
 		try
-			return _session_replay!(fig, r, obj, display, scene)
+			f = _session_replay!(fig, r, obj, display, scene)
+			# A grid computed from satellite bands keeps that mark (gridcalc.jl `_mark_band_derived!`).
+			(f !== nothing && get(r.params, "band", "") == "1") && _mark_band_derived!(getfield(f, :h), r.name)
+			return f
 		catch e
 			push!(lost, "$(label(r)) ($(sprint(showerror, e)))")
 			return fig

@@ -342,6 +342,9 @@ const _ST_DEFAULTS = Dict("x0" => "-13", "x1" => "23", "y0" => "30", "y1" => "60
 # the window, 0 = failed (reason in the Errors console).
 function _on_synthterrain(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 	try
+		# the warm-up registers this callback BEFORE its own grdsample runs, so the menu's "auto" can fire
+		# while that grdsample is still in GMT on another thread: two GMT calls at once crash gmt_w64.dll
+		warm_wait("synthterrain")
 		d = _nswing_parse(unsafe_string(cparams))
 		num(k) = (v = tryparse(Float64, strip(_get(d, k, get(_ST_DEFAULTS, k, ""))));
 		          v === nothing ? error("`$k` is not a number") : v)

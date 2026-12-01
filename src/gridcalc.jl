@@ -814,7 +814,27 @@ function _gc_from_uint16(scene::Ptr{Cvoid}, basenm::AbstractString, files::Dict{
 		end
 		t == GMT.Gdal.GDT_UInt16 && return true
 	end
+	# ...or a grid that is ITSELF a band product: a RemoteS result (surface reflectance, an index) or an
+	# earlier calculator result made from bands. The rule is about where the numbers come from, so it
+	# carries through every derivation: NDVI from two reflectance grids is as much a band product as
+	# NDVI from the bands (user's order, 2026-11-30, after exactly that NDVI came out shaded).
+	for nm in get(_BAND_DERIVED, scene, Set{String}())
+		occursin(nm, expr) && return true
+	end
 	return false
+end
+
+# Per window: the names of the GRIDS computed from satellite bands (UInt16 DNs), which are born
+# unshaded (`_unshade_grid!`) and pass that on to anything the calculator makes from them.
+const _BAND_DERIVED = Dict{Ptr{Cvoid},Set{String}}()
+# The mark also goes into the layer's session recipe (`band=1`), so a saved session puts it back on
+# load (session.jl `_on_load_session`) — a reloaded NDVI's operands are still band products.
+function _mark_band_derived!(scene::Ptr{Cvoid}, name::AbstractString)
+	push!(get!(() -> Set{String}(), _BAND_DERIVED, scene), String(name))
+	for r in get(_SESSION_LOG, scene, ElementRecipe[])
+		r.name == name && (r.params["band"] = "1")
+	end
+	return nothing
 end
 
 # An RGB result lands through the derived-image door every image tool uses (`_commit_derived_image!`);
@@ -1006,7 +1026,10 @@ function _on_gridcalc(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 		ok = _gm3d_deliver(scene, G, title, "", false, "gridcalc")
 		# Computed from a Landsat / Sentinel band (UInt16 DNs): a measured quantity, not a relief —
 		# born unshaded, the same rule as every RemoteS product (`_unshade_grid!`).
-		(ok != 0 && _gc_from_uint16(scene, _get(d, "base"), files, expr)) && _unshade_grid!(scene, title)
+		if ok != 0 && _gc_from_uint16(scene, _get(d, "base"), files, expr)
+			_unshade_grid!(scene, title)
+			_mark_band_derived!(scene, title)          # ...and whatever is computed from IT, too
+		end
 		return ok
 	catch e
 		# Refused BEFORE computing: the user's expression, not a failure of the tool. Its message is the

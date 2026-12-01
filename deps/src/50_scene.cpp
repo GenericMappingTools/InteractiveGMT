@@ -534,6 +534,7 @@ static void chooseColormap(Scene *s, const QPoint &gp, std::function<void(const 
 	static const char *kMaps[] = {
 		"viridis", "turbo", "jet", "hot", "haxby", "geo", "relief", "rainbow",
 		"polar", "seis", "gray", "plasma", "magma", "cividis", "roma", "vik",
+		"ndvi",                                    // iGMT's own: data/cpt/ndvi.cpt (cpt.jl _cmap_arg)
 	};
 	QMenu m(s->win);
 	for (const char *nm : kMaps) {
@@ -1320,6 +1321,8 @@ static bool photoCraftChosen(QAction *c, const PhotoCraftActs &a, Scene *s, cons
 // `idx` = the image's index in s->extras, or -1 for the window's base image. The base image is the
 // window's own raster: it is not in the image pile, so Stack order and Drape are shown but greyed.
 static void sceneRemoveSurface(Scene *s);   // below: the base image's Remove / Move
+static void applyStacking(Scene *s);                          // the one raster/vector pile (below)
+static void restackStack(Scene *s, int *stackPtr, int op);
 static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 	const bool base = idx < 0;
 	if (!base && idx >= (int)s->extras.size()) return;
@@ -1410,6 +1413,7 @@ static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 	if (c == aDrape) {
 		ex.draped = !ex.draped;
 		imageRebuildActor(s, ex);
+		applyStacking(s);                         // the rebuilt plane joins (or leaves) the raster pile
 	}
 	else {
 		// Stacking = the VERTICAL ORDER of the whole pile, in which the RELIEF SURFACE is itself a
@@ -1448,6 +1452,10 @@ static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 			                       : zhi + (k - si) * step;             // above the relief
 		}
 		for (auto &e : s->extras) if (e.isImage) imageRebuildActor(s, e);
+		// ...and THE pile, the one every raster is seen by: same op a grid's Stack order runs.
+		const int op = (c == aTop) ? 0 : (c == aBot) ? 1 : (c == aUp) ? 2 : 3;
+		restackStack(s, &s->extras[idx].gstack, op);
+		applyStacking(s);                         // rebuilt planes carry fresh mappers: re-apply offsets
 	}
 	rebuildSceneObjects(s);
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
@@ -1479,8 +1487,13 @@ static std::vector<StackItem> gatherStackItems(Scene *s) {
 	std::vector<StackItem> v;
 	std::vector<vtkActor*> base = surfActors(s);
 	if (!base.empty()) v.push_back({ base, &s->surfStack, false });   // base relief
-	for (auto &ex : s->extras) {                                      // dropped grids (images stack via zpos)
-		if (ex.isImage || !ex.actor) continue;
+	// Dropped grids AND image planes: ONE raster pile, so the stack order decides which raster is seen,
+	// whatever its kind. Images used to be left out and ordered only by their plane height, and every
+	// auto-placed image sits at the SAME height: two overlapping images had no order at all, and a grid
+	// below them in the stack (its offset from this pile) was drawn over them. A DRAPED image lies on
+	// the relief's own nodes with its own fixed bias, so it stays out.
+	for (auto &ex : s->extras) {
+		if (!ex.actor || (ex.isImage && ex.draped)) continue;
 		std::vector<vtkActor*> a = { ex.actor.Get() };
 		if (ex.drape) a.push_back(ex.drape.Get());
 		// On the base's own vertical scale (ExtraObj::zShareBase) it is REAL geometry beside the base
@@ -3071,6 +3084,57 @@ static void sceneQueueRebuildObjects(Scene *s) {
 	});
 }
 
+// RENAME A RASTER (a variable: grid or image, base or extra) — a DOUBLE-CLICK on its name in Scene
+// Objects, the gesture every other label is renamed by (lineGroupRenamePrompt). The name is the
+// handle's KEY everywhere, so the rename moves EVERY key that carries it: the label itself, the C-side
+// per-name sets/maps, and the host's registries (`_rename_object!`, savefile.jl). A name already worn
+// by another raster of this window is refused: names resolve layers, two alike would be ambiguous.
+static void rasterRenamePrompt(Scene *s, const std::string &oldName, bool base) {
+	if (!s || !sceneAlive(s)) return;
+	bool ok = false;
+	const QString nn = QInputDialog::getText(s->win, "Rename", "Name:", QLineEdit::Normal,
+	                                         QString::fromStdString(oldName), &ok).trimmed();
+	if (!ok || nn.isEmpty() || !sceneAlive(s)) return;
+	const std::string nw = nn.toStdString();
+	if (nw == oldName) return;
+	bool taken = (!base && s->surfName == nw);
+	for (const auto &ex : s->extras) if (ex.name == nw) taken = true;
+	if (taken) {
+		QMessageBox::warning(s->win, "Rename", "Another layer of this window is already called \"" + nn + "\".");
+		return;
+	}
+	if (base) s->surfName = nw;
+	for (auto &ex : s->extras) {
+		if (!base && ex.name == oldName) ex.name = nw;
+		if (ex.owner == oldName) ex.owner = nw;
+	}
+	for (std::set<std::string> *st : { &s->imgHasOrig, &s->specCubeNames, &s->imgRGB, &s->maskNames })
+		if (st->erase(oldName)) st->insert(nw);
+	for (auto *mp : { &s->srcFiles, &s->srcBands }) {
+		auto it = mp->find(oldName);
+		if (it != mp->end()) { auto v = it->second; mp->erase(it); (*mp)[nw] = v; }
+	}
+	{
+		auto it = s->groupMaster.find(oldName);
+		if (it != s->groupMaster.end()) { const std::string m = it->second; s->groupMaster.erase(it); s->groupMaster[nw] = m; }
+	}
+	if (s->objExpanded.erase(oldName)) s->objExpanded.insert(nw);
+	if (g_juliaEval) {
+		auto esc = [](const std::string &t) {
+			QString q = QString::fromStdString(t);
+			q.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$");
+			return q.toStdString();
+		};
+		const std::string cmd = "InteractiveGMT._rename_object!(Ptr{Cvoid}(UInt(" +
+			std::to_string((unsigned long long)reinterpret_cast<uintptr_t>(s)) + ")), \"" +
+			esc(oldName) + "\", \"" + esc(nw) + "\")";
+		std::vector<char> buf(1 << 12);
+		const int n = g_juliaEval(s, cmd.c_str(), buf.data(), (int)buf.size());
+		if (n < 0) sceneLogError(s, QString::fromUtf8(buf.data(), -n));
+	}
+	sceneQueueRebuildObjects(s);              // never rebuild under the label that was double-clicked
+}
+
 static void rebuildSceneObjects(Scene *s) {
 	if (!s)
 		return;
@@ -3775,8 +3839,9 @@ static void rebuildSceneObjects(Scene *s) {
 			beginGroupHandle(nm, IC_Surface, baseGrpOn,
 			        nullptr,                                              // container does NOT fold the Shading dock (the Surface leaf does)
 			        [s](const QPoint &g) { if (s->fvTrueScale) baseMeshObjectMenu(s, g); else surfaceObjectMenu(s, g); },
-			        "Checkbox toggles the whole group · right-click for save / stacking",
-			        /*startFolded=*/true);                                // just the grid row until opened
+			        "Checkbox toggles the whole group · right-click for save / stacking · double-click to rename",
+			        /*startFolded=*/true,                                 // just the grid row until opened
+			        [s]() { rasterRenamePrompt(s, s->surfName, true); });
 			// A grid held as a flat picture (layerImgMode) IS its surface: the texture on its quad is the
 			// grid's own shaded colours. A shaded grid has no "Image drape" row — the Surface row is it,
 			// shows the picture's state and shows/hides the picture with the quad.
@@ -3826,7 +3891,8 @@ static void rebuildSceneObjects(Scene *s) {
 		        // FOLDED, like every other image and grid group. Three bands opened the same way came up
 		        // as one EXPANDED group (the first, the window's base image) and two folded ones — one
 		        // operation behaving differently for one element (SACRED_LAW.md).
-		        /*startFolded=*/true);
+		        /*startFolded=*/true,
+		        [s]() { rasterRenamePrompt(s, s->surfName, true); });   // double-click: rename
 		// The picture is the drape AND the base surface it lies on: one element, one switch. Hiding the
 		// drape alone left the base mesh on screen in its placeholder CPT colour (a red plate).
 		makeRow("Image", imgIcon, imgVis,                           // Image leaf handle kept as a child
@@ -3864,7 +3930,8 @@ static void rebuildSceneObjects(Scene *s) {
 			        // byte masks (LongBeach / ShortBeach) arrived expanded while its bathymetry arrived
 			        // folded — one operation behaving differently for one element type (SACRED_LAW.md).
 			        // `objExpanded` still remembers whatever the user opens afterwards.
-			        /*startFolded=*/true);
+			        /*startFolded=*/true,
+			        [s, en = ex.name]() { rasterRenamePrompt(s, en, false); });   // double-click: rename
 			makeRow("Image", imgIcon, a && a->GetVisibility() != 0,    // Image leaf handle kept as a child
 			        [a](bool on) { if (a) a->SetVisibility(on ? 1 : 0); },
 			        [s, a](const QPoint &g) { imageObjectMenu(s, a, g); },
@@ -3878,8 +3945,9 @@ static void rebuildSceneObjects(Scene *s) {
 			beginGroupHandle(nm, IC_Surface, extraGrpOn(ex),
 			        nullptr,                                               // container does NOT fold the Shading dock (the Surface leaf does)
 			        [s, a, mesh = ex.isMesh](const QPoint &g) { if (mesh) extraMeshObjectMenu(s, a, g); else gridObjectMenu(s, a, g); },  // right-click: save / delete
-			        "Checkbox toggles the whole group · right-click to save / delete",
-			        /*startFolded=*/true);                                 // just the grid row until opened
+			        "Checkbox toggles the whole group · right-click to save / delete · double-click to rename",
+			        /*startFolded=*/true,                                  // just the grid row until opened
+			        [s, en = ex.name]() { rasterRenamePrompt(s, en, false); });
 			makeRow("Surface", IC_Surface, gvis,                          // Surface leaf handle kept as a child
 			        [s, a](bool on) { if (a) a->SetVisibility(on ? 1 : 0); refreshGridColorbar(s); },
 			        [s](const QPoint&) { toggleShadingFold(s); },
