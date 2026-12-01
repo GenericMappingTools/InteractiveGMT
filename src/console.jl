@@ -158,7 +158,14 @@ function _console_capture_file_end(st)
 	_ucrt_capture_end(st.target, st.usaved)
 	if st.saved !== nothing
 		try Base.Libc.dup(st.saved, RawFD(st.target)) catch end
-		try ccall(:close, Cint, (Cint,), Cint(_fdnum(st.saved))) catch end
+		# The saved fd came from Julia's `dup`, msvcrt's on Windows. A bare `ccall(:close)` never
+		# resolves there, and on some machines Julia's own "could not load symbol" message then reads
+		# address 0 and kills the process (crash reports 2026-12-01, Windows 10 19045).
+		try
+			Sys.iswindows() ? ccall((:_close, "msvcrt"), Cint, (Cint,), Cint(_fdnum(st.saved))) :
+			                  ccall(:close, Cint, (Cint,), Cint(_fdnum(st.saved)))
+		catch
+		end
 	else
 		# There was no fd 1 to put back (the GUI case this exists for). Point it at the null device
 		# rather than at a temp file that is about to be deleted, so the next command starts from a
