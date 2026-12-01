@@ -103,6 +103,20 @@ end
 			ccall(dlsym(h, :gmtvtk_crash_install), Cint, (Cstring,), $(repr(sess))) == 1 || exit(7)
 			ccall(dlsym(h, :gmtvtk_crash_trail), Cvoid, (Cstring,), "click QPushButton 'Compute' [Grid Calculator]")
 			ARGS[1] == "crash" && ccall((:strlen, "msvcrt"), Csize_t, (Ptr{UInt8},), C_NULL)
+			# Julia's own deliberate faults must not count: GC safepoints hit by busy threads, the
+			# integer-divide trap that becomes a DivideError
+			if ARGS[1] == "ok"
+				Threads.@threads for i in 1:64
+					s = 0
+					for k in 1:2000
+						s += length(rand(1000))
+					end
+				end
+				GC.gc()
+				try div(1, parse(Int, "0")) catch end
+			end
+			# a fault in JIT code on a worker thread (the Grid calculator's kernel runs there)
+			ARGS[1] == "jit" && fetch(Threads.@spawn unsafe_load(Ptr{Int}(16)))
 			""")
 		path = join(unique([CR._VTK_BIN, CR._QT_BIN, dirname(dll), ENV["PATH"]]), ';')
 		mkpath(sess)
@@ -117,10 +131,17 @@ end
 		t = CR._crash_trail_lines(joinpath(sess, "trail.txt"))
 		@test occursin("click QPushButton 'Compute' [Grid Calculator]", t[1])
 		@test occursin("*** ACCESS_VIOLATION in msvcrt.dll", t[end])
-		# no fault: nothing but the trail is written
+		# a fault in Julia code is recorded too
 		rm(sess; recursive = true)
 		mkpath(sess)
-		q = run(pipeline(ignorestatus(addenv(`$(Base.julia_cmd()) --startup-file=no $script ok`, "PATH" => path));
+		r = run(pipeline(ignorestatus(addenv(`$(Base.julia_cmd()) --startup-file=no -t 4 $script jit`, "PATH" => path));
+		                 stdout = devnull, stderr = devnull))
+		@test r.exitcode != 0 && r.exitcode != 7
+		@test isfile(joinpath(sess, "stack.txt")) && occursin("ACCESS_VIOLATION", readline(joinpath(sess, "stack.txt")))
+		# no fault (Julia's own GC safepoint and divide traps included): nothing but the trail is written
+		rm(sess; recursive = true)
+		mkpath(sess)
+		q = run(pipeline(ignorestatus(addenv(`$(Base.julia_cmd()) --startup-file=no -t 4 $script ok`, "PATH" => path));
 		                 stdout = devnull, stderr = devnull))
 		@test q.exitcode == 0
 		@test readdir(sess) == ["trail.txt"]

@@ -220,6 +220,28 @@ static DWORD WINAPI crashWrite(LPVOID arg) {
 	return 0;
 }
 
+// Julia's own deliberate faults, asked of Julia itself (resolved at install, when libjulia is loaded).
+static char  **g_safepoint_pages = nullptr;            // libjulia-internal: jl_safepoint_pages
+using safe_restore_fn = void *(*)();
+static safe_restore_fn g_safe_restore = nullptr;         // libjulia: jl_get_safe_restore
+
+static void julia_hooks_resolve() {
+	if (HMODULE ji = GetModuleHandleW(L"libjulia-internal.dll"))
+		g_safepoint_pages = reinterpret_cast<char **>(GetProcAddress(ji, "jl_safepoint_pages"));
+	if (HMODULE jl = GetModuleHandleW(L"libjulia.dll"))
+		g_safe_restore = reinterpret_cast<safe_restore_fn>(GetProcAddress(jl, "jl_get_safe_restore"));
+}
+
+// A read of the GC safepoint pages: how Julia stops its threads for a collection. Julia maps 4 pages;
+// 8 are allowed for, nothing else lives there.
+static bool julia_safepoint_fault(const EXCEPTION_RECORD *er) {
+	if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || !g_safepoint_pages ||
+	    !*g_safepoint_pages)
+		return false;
+	const ULONG_PTR a = er->ExceptionInformation[1], b = reinterpret_cast<ULONG_PTR>(*g_safepoint_pages);
+	return a >= b && a < b + 8 * 4096;
+}
+
 static LONG CALLBACK crashCatch(EXCEPTION_POINTERS *ep) {
 	if (!ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
 	switch (ep->ExceptionRecord->ExceptionCode) {
@@ -230,14 +252,24 @@ static LONG CALLBACK crashCatch(EXCEPTION_POINTERS *ep) {
 		default:
 			return EXCEPTION_CONTINUE_SEARCH;
 	}
+	const DWORD code = ep->ExceptionRecord->ExceptionCode;
+	if (julia_safepoint_fault(ep->ExceptionRecord)) return EXCEPTION_CONTINUE_SEARCH;
 	char mod[MAX_PATH];
 	const char *fm = moduleOf(reinterpret_cast<DWORD64>(ep->ExceptionRecord->ExceptionAddress), mod, MAX_PATH, nullptr);
-	// JIT code (no module) and Julia's runtime raise these on purpose: never a crash of ours to report
-	if (!fm || _strnicmp(fm, "libjulia", 8) == 0 || _strnicmp(fm, "sys.", 4) == 0) return EXCEPTION_CONTINUE_SEARCH;
-	static volatile LONG once = 0;
-	if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;
+	// Julia code (JIT: no module; the runtime; the sysimage) IS recorded -- the Grid calculator's kernel
+	// is JIT code. Only the faults Julia raises ON PURPOSE are left alone: GC safepoints (above), guarded
+	// memory reads (safe_restore set), and the traps it turns into DivideError / StackOverflowError.
+	const bool injulia = !fm || _strnicmp(fm, "libjulia", 8) == 0 || _strnicmp(fm, "sys.", 4) == 0;
+	if (injulia) {
+		if (code == EXCEPTION_INT_DIVIDE_BY_ZERO || code == EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
+		if (g_safe_restore && g_safe_restore()) return EXCEPTION_CONTINUE_SEARCH;
+	}
+	// A fault Julia then recovers from (ReadOnlyMemoryError) must not use up the report: the latest fault
+	// overwrites, a few times at most.
+	static volatile LONG writes = 0;
+	if (InterlockedIncrement(&writes) > 4) return EXCEPTION_CONTINUE_SEARCH;
 	char line[200];
-	std::snprintf(line, sizeof(line), "*** %s in %s", codeName(ep->ExceptionRecord->ExceptionCode), fm);
+	std::snprintf(line, sizeof(line), "*** %s in %s", codeName(code), fm ? fm : "Julia JIT code");
 	igmt_trail_add(line);
 	CrashJob job;
 	job.ep  = ep;
@@ -260,6 +292,7 @@ extern "C" __declspec(dllexport) int gmtvtk_crash_install(const char *dir) {
 	if (h || !dir || !dir[0]) return h ? 1 : 0;
 	if (!MultiByteToWideChar(CP_UTF8, 0, dir, -1, g_dir, MAX_PATH)) return 0;
 	trailOpen();
+	julia_hooks_resolve();
 	ULONG guarantee = 64 * 1024;              // stack kept back so the catcher can run after an overflow
 	SetThreadStackGuarantee(&guarantee);
 	h = AddVectoredExceptionHandler(1, crashCatch);
