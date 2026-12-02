@@ -14093,12 +14093,7 @@ public:
 		// function's own manual, which says nothing about this dialog. Same plain openUrl the Help
 		// menu's "InteractiveGMT Manual" uses, so it keeps working when the Julia bridge is not up.
 		if (auto *b = d->findChild<QPushButton *>("push_tutorial"))
-			QObject::connect(b, &QPushButton::clicked, d, [d]() {
-				const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT/dev/72-ecmwf/");
-				if (!QDesktopServices::openUrl(u))
-					QMessageBox::warning(d, "Copernicus / ECMWF",
-						QString("Could not open a browser for\n\n%1").arg(u.toString()));
-			});
+			QObject::connect(b, &QPushButton::clicked, d, [d]() { openManualPage(d, "72-ecmwf"); });
 
 		// The green ? disk, lower-left as in every other module dialog. `ecmwf` is a GMT.jl function,
 		// so its page lives under utilities/, not modules/.
@@ -14858,12 +14853,7 @@ public:
 		// registration, the OAuth client, the built-in collections and the two tabs. Same plain
 		// openUrl the Help menu uses, so it keeps working when the Julia bridge is not up.
 		if (auto *b = d->findChild<QPushButton *>("push_tutorial"))
-			QObject::connect(b, &QPushButton::clicked, d, [d]() {
-				const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT/dev/73-sentinelhub/");
-				if (!QDesktopServices::openUrl(u))
-					QMessageBox::warning(d, "Sentinel Hub",
-						QString("Could not open a browser for\n\n%1").arg(u.toString()));
-			});
+			QObject::connect(b, &QPushButton::clicked, d, [d]() { openManualPage(d, "73-sentinelhub"); });
 
 		// Credentials already on disk say so IN the two boxes, greyed: an empty box that is about to
 		// work looks exactly like an empty box that is about to fail, and the difference is the whole
@@ -16443,41 +16433,8 @@ public:
 					request(verb, true, pb->property("busy").toString());
 				});
 			}
-			// tutorial: a QToolButton whose dynamic property `page` names a page of the iGMT manual
-			// (docs/src, e.g. "74c-swot-tutorial"). It becomes the green ? disk every tool dialog carries
-			// and opens that page in the browser — the same plain openUrl the Help menu's manual uses.
-			if (n == "tutorial") {
-				auto *tb = qobject_cast<QToolButton *>(w);
-				const QString page = w->property("page").toString();
-				if (!tb || page.isEmpty()) continue;
-				tb->setIcon(makeHelpDiskIcon(18));
-				tb->setIconSize(QSize(18, 18));
-				tb->setAutoRaise(true);
-				tb->setText(QString());
-				tb->setCursor(Qt::PointingHandCursor);
-				tb->setFocusPolicy(Qt::NoFocus);
-				if (tb->toolTip().isEmpty()) tb->setToolTip("Open the help page");
-				QObject::connect(tb, &QToolButton::clicked, d, [d, page]() {
-					const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT/dev/" + page + "/");
-					if (!QDesktopServices::openUrl(u))
-						QMessageBox::warning(d, d->windowTitle(), QString("Could not open a browser for\n\n%1").arg(u.toString()));
-				});
-			}
-			// link_<anything>: a button whose dynamic property `page` names another page of the manual (a
-			// dialog with both a reference page and a tutorial: the green ? opens one, this the other). It
-			// keeps its own text ("Tutorial"); same plain openUrl as the ? disk.
-			if (n.startsWith("link_")) {
-				auto *ab = qobject_cast<QAbstractButton *>(w);
-				const QString page = w->property("page").toString();
-				if (!ab || page.isEmpty()) continue;
-				ab->setCursor(Qt::PointingHandCursor);
-				ab->setFocusPolicy(Qt::NoFocus);
-				QObject::connect(ab, &QAbstractButton::clicked, d, [d, page]() {
-					const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT/dev/" + page + "/");
-					if (!QDesktopServices::openUrl(u))
-						QMessageBox::warning(d, d->windowTitle(), QString("Could not open a browser for\n\n%1").arg(u.toString()));
-				});
-			}
+			// (tutorial / link_<anything>: the documentation buttons — wired after this loop by the ONE
+			// wireDocButtons, 30_app.cpp.)
 			// pickline_<verb>: point at a line in the view. Arms the viewer's shared click pick
 			// (Scene::vectorPickMode 1, vectorPickFire) for ONE line; that line's Scene Objects name is
 			// sent as what=<verb>, picked=<name> — the same request its guide line's own menu item sends
@@ -16507,6 +16464,7 @@ public:
 				QObject::connect(pb, &QPushButton::clicked, [this, pb, verb] { armPointPick(pb, verb); });
 			}
 		}
+		wireDocButtons(d);                       // the green ? (`tutorial`) and the `link_` buttons
 
 		// needsmap: a widget that takes something FROM the window (its limits, a rectangle drawn on it) is
 		// disabled while the window shows nothing — an empty launcher's frame is a placeholder, not a
@@ -20404,12 +20362,7 @@ public:
 		// about this dialog. Same plain openUrl the Help menu's "InteractiveGMT Manual" uses, so it
 		// keeps working when the Julia bridge is not up.
 		if (auto *b = d->findChild<QPushButton *>("push_tutorial"))
-			QObject::connect(b, &QPushButton::clicked, d, [d]() {
-				const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT/dev/71-earthregions/");
-				if (!QDesktopServices::openUrl(u))
-					QMessageBox::warning(d, "Earth regions",
-						QString("Could not open a browser for\n\n%1").arg(u.toString()));
-			});
+			QObject::connect(b, &QPushButton::clicked, d, [d]() { openManualPage(d, "71-earthregions"); });
 		// No Close button: the title bar's X closes, and the minimise beside it parks. Get is the
 		// only button on that row, where Close used to sit.
 		addManualButton(d, "coast");               // the green ? disk: earthregions lives on coast's page
@@ -33559,14 +33512,9 @@ static void buildScriptEditor(const ScriptHost &host, const QString &text) {
 	// "?" beside them: what the two Craft buttons do. The app's help-disk look (makeHelpDiskIcon), but
 	// a local text, not the GMT manual page the module dialogs' disks open.
 	{
-		const int px = 18;
 		auto *help = new QToolButton(dlg);
 		help->setObjectName("craftHelp");
-		help->setIcon(makeHelpDiskIcon(px));
-		help->setIconSize(QSize(px, px));
-		help->setAutoRaise(true);
-		help->setCursor(Qt::PointingHandCursor);
-		help->setFocusPolicy(Qt::NoFocus);
+		styleHelpDisk(help);
 		help->setToolTip("What the VectorCraft / PhotoCraft buttons do");
 		QObject::connect(help, &QToolButton::clicked, dlg, [dlg]() { craftShowHelp(dlg); });
 		row->addWidget(help);
@@ -34928,7 +34876,8 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 		mGphy->setTitle("Seismology ▾");
 		backItem("Seismology");
 		// ORDER IS THE GROUPING, and the separators say where one group ends: catalogues of EVENTS
-		// first (own file, the built-in 1990-2009 set, the USGS feed), then FOCAL MECHANISMS (plot a
+		// first (own file, the built-in 1990-2009 set, the USGS feed), then STATIONS and their waveforms
+		// (an FDSN data centre), then FOCAL MECHANISMS (plot a
 		// catalogue, fetch one), then the two TEACHING dialogs, then the MODELLING tools.
 		mGphy->addAction("Seismicity…", [openSeismicity]() { openSeismicity(false); });
 		mGphy->addAction("Global seismicity (1990-2009)", [openSeismicity]() { openSeismicity(true); });
@@ -34940,6 +34889,33 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 				return;
 			}
 			sendSeismicity("format=1");
+		});
+		mGphy->addSeparator();
+		// "Seismic stations & waveforms…": GMT.jl's FDSN client (72_seisstations.cpp, src/seisstations.jl).
+		// Its Julia side is wired the first time it is opened, through the warm-up hook (nothing of it at
+		// start-up), so the first open waits for it, as mbprocess's entry does.
+		mGphy->addAction("Seismic stations & waveforms…", [win, s]() {
+			Scene *scn = sceneAlive(s) ? s : nullptr;
+			if (g_juliaSeisStations) {
+				seisStationsOpen(win, scn);
+				return;
+			}
+			warmupTool("seisstations");
+			QApplication::setOverrideCursor(Qt::WaitCursor);
+			auto tries = std::make_shared<int>(0);
+			auto step = std::make_shared<std::function<void()>>();
+			*step = [win, scn, tries, step]() {
+				if (!g_juliaSeisStations && ++*tries < 200) {   // ~10 s, then say so instead of hanging
+					QTimer::singleShot(50, win, *step);
+					return;
+				}
+				QApplication::restoreOverrideCursor();
+				if (g_juliaSeisStations)
+					seisStationsOpen(win, scn);
+				else
+					QMessageBox::warning(win, "Seismic stations", "The seismic stations tool's Julia side did not answer (src/seisstations.jl).");
+			};
+			QTimer::singleShot(0, win, *step);
 		});
 		mGphy->addSeparator();
 		mGphy->addAction("Focal mechanisms", [win, s, visibleRegion]() {
@@ -36018,12 +35994,7 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	// This is deliberately NOT the g_juliaOpenManual route the dialogs' "?" disks use -- that one
 	// opens a GMT *module* page under GMT.jl's own doc tree, a different site with a per-module URL.
 	// A plain openUrl also keeps working when the Julia bridge is not up.
-	mHelp->addAction("InteractiveGMT &Manual (online)", [win]() {
-		const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT");
-		if (!QDesktopServices::openUrl(u))
-			QMessageBox::warning(win, "Manual",
-				QString("Could not open a browser for\n\n%1").arg(u.toString()));
-	});
+	mHelp->addAction("InteractiveGMT &Manual (online)", [win]() { openManualPage(win); });
 	mHelp->addSeparator();
 	mHelp->addAction("&About", actAbout);
 	// Check for Updates: `] dev`-installed checkout only (InteractiveGMT.update!(), selfupdate.jl) --

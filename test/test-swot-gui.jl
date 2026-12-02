@@ -119,3 +119,33 @@ end
 		RemoteSGui.close_win(h)
 	end
 end
+
+# A dialog of the generic .ui tool loop: its ? and Tutorial go through the ONE wireDocButtons /
+# openManualPage (30_app.cpp). Pressed for real; gmtvtk_manual_url_test records the URL, no browser.
+@testitem "SWOT: ? opens the help page, Tutorial the tutorial" tags=[:gui, :swot] setup=[RemoteSGui, GmtvtkTest] begin
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	f = viz(IG.GMT.peaks())
+	real = IG._RS_TOOLS["swot"]
+	IG._RS_TOOLS["swot"] = (s, d, io) -> true
+	W(obj) = ccall(_test_fn(:gmtvtk_toplevel_widget_test), Cint, (Cstring, Cstring, Cint, Cstring),
+	               "SWOT (sea surface", obj, Cint(1), "")
+	function url()
+		buf = zeros(UInt8, 512)
+		ccall(IG._fn(:gmtvtk_manual_url_test), Cint, (Cint, Ptr{UInt8}, Cint), -1, buf, 512)
+		return unsafe_string(pointer(buf))
+	end
+	ccall(IG._fn(:gmtvtk_manual_url_test), Cint, (Cint, Ptr{UInt8}, Cint), 1, C_NULL, 0)
+	try
+		@test ccall(_test_fn(:gmtvtk_menu_trigger_test), Cint, (Ptr{Cvoid}, Cstring), f.h, "SWOT") == 1
+		for _ in 1:5; IG._pump_once(); end
+		@test W("tutorial") == 1
+		@test url() == "https://www.generic-mapping-tools.org/InteractiveGMT/dev/74b-swot/"
+		@test W("link_tutorial") == 1
+		@test url() == "https://www.generic-mapping-tools.org/InteractiveGMT/dev/74c-swot-tutorial/"
+	finally
+		ccall(IG._fn(:gmtvtk_manual_url_test), Cint, (Cint, Ptr{UInt8}, Cint), 0, C_NULL, 0)
+		IG._RS_TOOLS["swot"] = real
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+	end
+end

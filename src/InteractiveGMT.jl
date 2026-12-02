@@ -100,6 +100,7 @@ include("ecv.jl")        # Satellite > Copernicus > Essential Climate Variables 
 include("sentinelhub.jl")# Satellite > Copernicus > Sentinel Hub imagery (port of the QGIS SentinelHub plugin)
 include("igrf.jl")       # Geophysics > Magnetics > IGRF (port of Mirone igrf_options.m; GMT.magref)
 include("seismicity.jl") # Geophysics > Seismology > Seismicity (port of Mirone earthquakes.m)
+include("seisstations.jl") # Geophysics > Seismology > Seismic stations & waveforms (GMT.jl FDSN client)
 include("focal.jl")      # Geophysics > Seismology > Focal mechanisms (port of Mirone focal_meca.m)
 include("faultdemo.jl")  # Seismology > Fault plane demo: STL reconstruction at dip and fault-parallel slip
 include("deform.jl")     # Geophysics > Vertical elastic deformation: fault-trace endpoint (deform_mansinha.m)

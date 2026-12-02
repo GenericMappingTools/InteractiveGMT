@@ -287,7 +287,7 @@ if ((Get-FileHash (Join-Path $rtBuild "gmtvtk.dll")).Hash -ne $built) {
 }
 Remove-Item (Join-Path $rtBuild "gmtvtk_test.dll") -ErrorAction SilentlyContinue   # the test twin: not for users
 # Every module the DLL imports must be in what is shipped -- the same gate as a dll-latest upload.
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $deps "check_dll_deps.ps1") -FullZip $fullZip -DllZip $dllZip
+& (Join-Path $PSHOME "powershell.exe") -NoProfile -ExecutionPolicy Bypass -File (Join-Path $deps "check_dll_deps.ps1") -FullZip $fullZip -DllZip $dllZip
 if ($LASTEXITCODE -ne 0) { throw "check_dll_deps: the shipped runtime cannot load gmtvtk.dll" }
 # build.jl's markers: the runtime tag installed, and the dll-latest asset this DLL came from.
 $dllInfo = Get-AssetInfo "dll-latest" "gmtvtk-win64.zip"

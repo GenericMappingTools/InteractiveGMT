@@ -1484,11 +1484,7 @@ static bool eclipseOpen(QWidget *parent, Scene *scene) {
 	// browser -- the same plain openUrl the Help menu's manual uses.
 	{
 		auto *help = new QToolButton(dlg);
-		help->setIcon(makeHelpDiskIcon(18));
-		help->setIconSize(QSize(18, 18));
-		help->setAutoRaise(true);
-		help->setCursor(Qt::PointingHandCursor);
-		help->setFocusPolicy(Qt::NoFocus);
+		styleHelpDisk(help);
 		help->setToolTip("Open the Earth-Moon system tutorial, or the InteractiveGMT manual, in the browser.");
 		QObject::connect(help, &QToolButton::clicked, dlg, [dlg, help]() {
 			QMenu menu;
@@ -1496,10 +1492,7 @@ static bool eclipseOpen(QWidget *parent, Scene *scene) {
 			menu.addAction("InteractiveGMT Manual");
 			QAction *pick = menu.exec(help->mapToGlobal(QPoint(0, help->height())));
 			if (!pick) return;
-			const QUrl u(pick == aTut ? "https://www.generic-mapping-tools.org/InteractiveGMT/dev/82-earth-moon/"
-			                          : "https://www.generic-mapping-tools.org/InteractiveGMT");
-			if (!QDesktopServices::openUrl(u))
-				QMessageBox::warning(dlg, dlg->windowTitle(), QString("Could not open a browser for\n\n%1").arg(u.toString()));
+			openManualPage(dlg, pick == aTut ? QString("82-earth-moon") : QString());
 		});
 		row1->addWidget(help);
 	}

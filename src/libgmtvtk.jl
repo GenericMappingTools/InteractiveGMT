@@ -340,6 +340,9 @@ const _LIB_OPTIONAL = (
 	:gmtvtk_set_craft_state,     # Plot with GMT.jl: VectorCraft / PhotoCraft install / edit / update (craftapps.jl)
 	:gmtvtk_set_mbprocess_callback, :gmtvtk_mbprocess_open, :gmtvtk_mbprocess_test,   # MB-System > mbprocess (mbprocess.jl)
 	:gmtvtk_mbprocess_set_par, :gmtvtk_mbprocess_open_h, :gmtvtk_mbprocess_parked_test,
+	:gmtvtk_set_seisstations_callback, :gmtvtk_seisstations_open_h,   # Seismology > Seismic stations (seisstations.jl)
+	:gmtvtk_seisstations_parked_test, :gmtvtk_seisstations_test,
+	:gmtvtk_manual_url_test,          # tests: where a manual button (? / Tutorial) leads, no browser
 	:gmtvtk_save_png_h,        # movie tool: render ONE window to PNG (gmtvtk_save_png is the app-wide one)
 	:gmtvtk_render_size_h,     # movie tool: force the render size, so every frame comes out identical
 	:gmtvtk_anno_add_h,        # movie tool: create a frame label (-L) / progress indicator (-P)

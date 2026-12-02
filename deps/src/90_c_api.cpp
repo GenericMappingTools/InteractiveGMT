@@ -4384,6 +4384,75 @@ GMTVTK_API int gmtvtk_mbprocess_test(int action, char *out, int cap) {
 	return (int)m->list.size();
 }
 
+// Geophysics > Seismology > Seismic stations & waveforms (72_seisstations.cpp): the host's FDSN client,
+// fn(scene, params, out, cap) with the "key=value" requests documented in src/seisstations.jl.
+// nullptr to detach.
+GMTVTK_API void gmtvtk_set_seisstations_callback(JuliaSeisStationsFn fn) {
+	g_juliaSeisStations = fn;
+}
+
+// Open (or raise) that dialog from viewer window `handle` (as its menu entry does): it parks in that
+// window and its region starts as that window's view. 1 = open.
+GMTVTK_API int gmtvtk_seisstations_open_h(void *handle) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (!sceneAlive(s)) return 0;
+	return seisStationsOpen(s->win, s) ? 1 : 0;
+}
+
+// Is the dialog parked in window `handle` (hidden, with its row in Scene Objects)? 1 = yes, 0 = no,
+// -1 = no dialog (tests).
+GMTVTK_API int gmtvtk_seisstations_parked_test(void *handle) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (!g_seisStations || !g_seisStations->dlg) return -1;
+	const bool hidden = !g_seisStations->dlg->isVisible();
+	bool row = false;
+	if (sceneAlive(s))
+		for (auto &pt : s->parkedTools)
+			if (pt.win == g_seisStations->dlg) row = true;
+	return (hidden && row) ? 1 : 0;
+}
+
+// Drive the open dialog (tests): 1 = press Find stations, 2 = select every listed channel and press
+// Fetch waveforms, 5 = destroy, 6 = close (= park). Returns the number of channels listed, or -1 with no
+// dialog open.
+GMTVTK_API int gmtvtk_seisstations_test(int action) {
+	SeisStationsDialog *m = g_seisStations;
+	if (!m) return -1;
+	switch (action) {
+	case 1: m->search->click(); break;
+	case 2:
+		m->table->selectAll();
+		m->fetch->click();
+		break;
+	case 5:                                  // destroy it (the parked row's Delete)
+		m->reallyClose = true;
+		m->dlg->close();
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		return 0;
+	case 6:                                  // the window's X: parks when it has a window to park in
+		m->dlg->close();
+		QApplication::processEvents();
+		return 0;
+	default: break;
+	}
+	return m->table->rowCount();
+}
+
+// Tests of the manual buttons: on = 1 makes openManualPage (30_app.cpp) RECORD the URL it would open
+// instead of starting a browser, on = 0 opens again, on = -1 leaves the mode as it is. The last URL
+// recorded is copied into `out`; returns its length.
+GMTVTK_API int gmtvtk_manual_url_test(int on, char *out, int cap) {
+	if (on >= 0) g_manualUrlRecord = on != 0;
+	if (on == 1) g_manualUrlLast.clear();
+	const QByteArray t = g_manualUrlLast.toUtf8();
+	if (out && cap > 0) {
+		const int n = std::min((int)t.size(), cap - 1);
+		memcpy(out, t.constData(), (size_t)n);
+		out[n] = '\0';
+	}
+	return (int)t.size();
+}
+
 // Set the path to the world logo image painted in the basemap picker (data/etopo4_logo.jpg).
 GMTVTK_API void gmtvtk_set_basemap_logo(const char *path) {
 	g_basemapLogo = QString::fromUtf8(path ? path : "");

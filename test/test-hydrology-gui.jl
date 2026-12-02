@@ -263,3 +263,34 @@ end
 	@test issorted(sizes, rev = true)
 	@test all(o -> count(==(sys[o]), sys) == length(IG._hydro_upstream(S, o)), outlets)
 end
+
+# The ? and Tutorial buttons go through the ONE wireDocButtons / openManualPage (30_app.cpp). Pressed for
+# real; gmtvtk_manual_url_test records where they lead instead of starting a browser.
+@testitem "Drainage analysis: ? opens the help page, Tutorial the tutorial" tags=[:gui] setup=[GmtvtkTest] begin
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	pump(n) = for _ in 1:n  IG._pump_once()  end
+	G = IG.GMT.mat2grid(Float32[i + j for j in 1:30, i in 1:30], x = collect(1.0:30.0), y = collect(1.0:30.0))
+	fig = IG.iview(G)
+	h = getfield(fig, :h)
+	W(obj) = ccall(_test_fn(:gmtvtk_toplevel_widget_test), Cint, (Cstring, Cstring, Cint, Cstring),
+	               "Drainage analysis", obj, Cint(1), "")
+	function url()
+		buf = zeros(UInt8, 512)
+		ccall(IG._fn(:gmtvtk_manual_url_test), Cint, (Cint, Ptr{UInt8}, Cint), -1, buf, 512)
+		return unsafe_string(pointer(buf))
+	end
+	ccall(IG._fn(:gmtvtk_manual_url_test), Cint, (Cint, Ptr{UInt8}, Cint), 1, C_NULL, 0)
+	try
+		pump(20)
+		@test ccall(_test_fn(:gmtvtk_menu_trigger_test), Cint, (Ptr{Cvoid}, Cstring), h, "Drainage analysis") >= 1
+		pump(10)
+		@test W("tutorial") == 1
+		@test url() == "https://www.generic-mapping-tools.org/InteractiveGMT/dev/83-drainage/"
+		@test W("link_tutorial") == 1
+		@test url() == "https://www.generic-mapping-tools.org/InteractiveGMT/dev/83b-drainage-tutorial/"
+	finally
+		ccall(IG._fn(:gmtvtk_manual_url_test), Cint, (Cint, Ptr{UInt8}, Cint), 0, C_NULL, 0)
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), h); pump(5)
+	end
+end

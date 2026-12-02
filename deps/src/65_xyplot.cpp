@@ -7983,10 +7983,7 @@ static XYPlot *buildXYPlot(const char *title) {
 		auto *m = new QMenu(s->win);
 		m->setAttribute(Qt::WA_DeleteOnClose);
 		m->addAction(makeHelpDiskIcon(16), "Help", s->win, [s, name]() {
-			const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT/dev/41-xyplot-" +
-			             QString(name).replace(' ', '-') + "/");
-			if (!QDesktopServices::openUrl(u))
-				QMessageBox::warning(s->win, "Help", QString("Could not open a browser for\n\n%1").arg(u.toString()));
+			openManualPage(s->win, "41-xyplot-" + QString(name).replace(' ', '-'));
 		});
 		// Only THAT example is shown: the previous example's pages go first, and a type that draws its result
 		// on a page of its own (histogram, boxplot, pie, ...) leaves just that result, not the data page.

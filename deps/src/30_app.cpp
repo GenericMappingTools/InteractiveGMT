@@ -3010,6 +3010,59 @@ static QIcon makeHelpDiskIcon(int px) {
 	return QIcon(pm);
 }
 
+// THE door to the iGMT manual in the browser. `page` = a docs/src page name without .md ("84-seisstations");
+// empty = the manual's front page. A plain openUrl, so it works when the Julia bridge is not up. Every
+// "?", "Tutorial" and Help-menu entry that opens an iGMT manual page goes through here — never its own URL.
+// (The GMT module pages the dialogs' addManualButton disks open are another site, reached through Julia.)
+static bool g_manualUrlRecord = false;   // tests (gmtvtk_manual_url_test): record the URL, open no browser
+static QString g_manualUrlLast;
+static void openManualPage(QWidget *parent, const QString &page = QString()) {
+	const QString base = "https://www.generic-mapping-tools.org/InteractiveGMT";
+	const QUrl u(page.isEmpty() ? base : base + "/dev/" + page + "/");
+	if (g_manualUrlRecord) {
+		g_manualUrlLast = u.toString();
+		return;
+	}
+	if (!QDesktopServices::openUrl(u))
+		QMessageBox::warning(parent, parent ? parent->windowTitle() : QString("Manual"),
+		                     QString("Could not open a browser for\n\n%1").arg(u.toString()));
+}
+
+// THE look of the green ? disk: no frame (the disk IS the button), a hand cursor, never the focus (it must
+// not steal Enter/Tab from the real controls). Every help button of the app is styled here.
+static void styleHelpDisk(QToolButton *b, int px = 18) {
+	if (!b) return;
+	b->setIcon(makeHelpDiskIcon(px));
+	b->setIconSize(QSize(px, px));
+	b->setAutoRaise(true);
+	b->setText(QString());
+	b->setCursor(Qt::PointingHandCursor);
+	b->setFocusPolicy(Qt::NoFocus);
+}
+
+// The documentation buttons of a .ui dialog, by object name: "tutorial" (a QToolButton, becomes the green
+// ? disk and opens the HELP page named by its `page` property) and every "link_<anything>" button (keeps
+// its own text, "Tutorial", and opens the page named by its `page`: the other page of a tool that has a
+// help page and a tutorial). A button with no `page` is left alone.
+static void wireDocButtons(QDialog *d) {
+	if (!d) return;
+	if (auto *tb = d->findChild<QToolButton *>("tutorial")) {
+		const QString page = tb->property("page").toString();
+		if (!page.isEmpty()) {
+			styleHelpDisk(tb);
+			if (tb->toolTip().isEmpty()) tb->setToolTip("Open the help page: every control of this dialog explained.");
+			QObject::connect(tb, &QToolButton::clicked, d, [d, page]() { openManualPage(d, page); });
+		}
+	}
+	for (QAbstractButton *lb : d->findChildren<QAbstractButton *>()) {
+		const QString page = lb->property("page").toString();
+		if (!lb->objectName().startsWith("link_") || page.isEmpty()) continue;
+		lb->setCursor(Qt::PointingHandCursor);
+		lb->setFocusPolicy(Qt::NoFocus);
+		QObject::connect(lb, &QAbstractButton::clicked, d, [d, page]() { openManualPage(d, page); });
+	}
+}
+
 // Insert the button at the FRONT of `row` — the dialogs' bottom row starts with a stretch, so index 0
 // puts it hard against the lower-left corner, opposite Compute/Close. This overload is for dialogs
 // built in C++ (their button row has no object name to look up).
@@ -3019,14 +3072,9 @@ static QIcon makeHelpDiskIcon(int px) {
 // one implementation of the button, never a second copy for the varying case.
 static void addManualButton(QDialog *dlg, QBoxLayout *row, std::function<QString()> moduleOf) {
 	if (!dlg || !row) return;
-	const int px = 18;
 	auto *btn = new QToolButton(dlg);
-	btn->setIcon(makeHelpDiskIcon(px));
-	btn->setIconSize(QSize(px, px));
-	btn->setAutoRaise(true);                             // no frame: the disk IS the button
-	btn->setCursor(Qt::PointingHandCursor);
+	styleHelpDisk(btn);
 	btn->setToolTip("Open full manual page");
-	btn->setFocusPolicy(Qt::NoFocus);                    // never steals Enter/Tab from the real controls
 	QObject::connect(btn, &QToolButton::clicked, dlg, [dlg, moduleOf]() {
 		if (!g_juliaOpenManual) {
 			QMessageBox::warning(dlg, "Manual", "Manual: callback not registered (rebuild/restart needed?).");

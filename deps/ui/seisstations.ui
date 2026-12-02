@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>SeisStationsDialog</class>
+ <widget class="QDialog" name="SeisStationsDialog">
+  <property name="geometry">
+   <rect><x>0</x><y>0</y><width>640</width><height>576</height></rect>
+  </property>
+  <property name="windowTitle">
+   <string>Seismic stations &amp; waveforms</string>
+  </property>
+  <widget class="QLabel" name="lblService">
+   <property name="geometry"><rect><x>11</x><y>11</y><width>80</width><height>26</height></rect></property>
+   <property name="text"><string>Data centre</string></property>
+  </widget>
+  <widget class="QComboBox" name="comboService">
+   <property name="geometry"><rect><x>95</x><y>11</y><width>230</width><height>26</height></rect></property>
+   <property name="editable"><bool>true</bool></property>
+   <property name="toolTip"><string>The FDSN data centre to ask. Pick one from the list, or type the base address of any other FDSN node (e.g. https://my.node.org).</string></property>
+   <item><property name="text"><string>earthscope</string></property></item>
+   <item><property name="text"><string>geofon</string></property></item>
+   <item><property name="text"><string>orfeus</string></property></item>
+   <item><property name="text"><string>resif</string></property></item>
+   <item><property name="text"><string>ingv</string></property></item>
+   <item><property name="text"><string>ethz</string></property></item>
+   <item><property name="text"><string>bgr</string></property></item>
+   <item><property name="text"><string>ncedc</string></property></item>
+   <item><property name="text"><string>scedc</string></property></item>
+   <item><property name="text"><string>raspishake</string></property></item>
+  </widget>
+  <widget class="QLabel" name="lblNet">
+   <property name="geometry"><rect><x>11</x><y>43</y><width>55</width><height>26</height></rect></property>
+   <property name="text"><string>Network</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editNet">
+   <property name="geometry"><rect><x>68</x><y>43</y><width>70</width><height>26</height></rect></property>
+   <property name="toolTip"><string>SEED network code(s), e.g. IU or IU,II. Wildcards * and ? are allowed, a leading minus excludes (-XX). Empty = any network.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblSta">
+   <property name="geometry"><rect><x>150</x><y>43</y><width>50</width><height>26</height></rect></property>
+   <property name="text"><string>Station</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editSta">
+   <property name="geometry"><rect><x>202</x><y>43</y><width>80</width><height>26</height></rect></property>
+   <property name="toolTip"><string>Station code(s), e.g. ANMO or AN*. Empty = any station.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblLoc">
+   <property name="geometry"><rect><x>294</x><y>43</y><width>55</width><height>26</height></rect></property>
+   <property name="text"><string>Location</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editLoc">
+   <property name="geometry"><rect><x>351</x><y>43</y><width>50</width><height>26</height></rect></property>
+   <property name="toolTip"><string>Location code(s), e.g. 00 or 00,10. Use -- for a blank location code. Empty = any location.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblCha">
+   <property name="geometry"><rect><x>413</x><y>43</y><width>55</width><height>26</height></rect></property>
+   <property name="text"><string>Channel</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editCha">
+   <property name="geometry"><rect><x>470</x><y>43</y><width>90</width><height>26</height></rect></property>
+   <property name="text"><string>BH?</string></property>
+   <property name="toolTip"><string>Channel code(s), e.g. BH? (broadband, 3 components), HHZ, or BH?,HH?. Empty = every channel, which can be a very long list.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblStart">
+   <property name="geometry"><rect><x>11</x><y>75</y><width>75</width><height>26</height></rect></property>
+   <property name="text"><string>Start (UTC)</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editStart">
+   <property name="geometry"><rect><x>88</x><y>75</y><width>170</width><height>26</height></rect></property>
+   <property name="toolTip"><string>Start of the time window, UTC: yyyy-mm-dd hh:mm:ss (or just yyyy-mm-dd). Find stations lists the channels operating in this window; Fetch waveforms downloads its samples.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblEnd">
+   <property name="geometry"><rect><x>272</x><y>75</y><width>65</width><height>26</height></rect></property>
+   <property name="text"><string>End (UTC)</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editEnd">
+   <property name="geometry"><rect><x>339</x><y>75</y><width>170</width><height>26</height></rect></property>
+   <property name="toolTip"><string>End of the time window, UTC. Keep the window short for waveforms: an hour of a 40 Hz channel is 144 000 samples.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblRegion">
+   <property name="geometry"><rect><x>11</x><y>107</y><width>50</width><height>26</height></rect></property>
+   <property name="text"><string>Region</string></property>
+  </widget>
+  <widget class="QLabel" name="lblW">
+   <property name="geometry"><rect><x>64</x><y>107</y><width>14</width><height>26</height></rect></property>
+   <property name="text"><string>W</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editW">
+   <property name="geometry"><rect><x>80</x><y>107</y><width>70</width><height>26</height></rect></property>
+   <property name="toolTip"><string>West limit, degrees. Leave the four limits empty to search the whole world.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblE">
+   <property name="geometry"><rect><x>160</x><y>107</y><width>14</width><height>26</height></rect></property>
+   <property name="text"><string>E</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editE">
+   <property name="geometry"><rect><x>176</x><y>107</y><width>70</width><height>26</height></rect></property>
+   <property name="toolTip"><string>East limit, degrees.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblS">
+   <property name="geometry"><rect><x>256</x><y>107</y><width>14</width><height>26</height></rect></property>
+   <property name="text"><string>S</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editS">
+   <property name="geometry"><rect><x>272</x><y>107</y><width>70</width><height>26</height></rect></property>
+   <property name="toolTip"><string>South limit, degrees.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblN">
+   <property name="geometry"><rect><x>352</x><y>107</y><width>14</width><height>26</height></rect></property>
+   <property name="text"><string>N</string></property>
+  </widget>
+  <widget class="QLineEdit" name="editN">
+   <property name="geometry"><rect><x>368</x><y>107</y><width>70</width><height>26</height></rect></property>
+   <property name="toolTip"><string>North limit, degrees.</string></property>
+  </widget>
+  <widget class="QPushButton" name="btnRegionView">
+   <property name="geometry"><rect><x>450</x><y>107</y><width>110</width><height>26</height></rect></property>
+   <property name="text"><string>From the view</string></property>
+   <property name="toolTip"><string>Fill the region with the part of the map the window is showing now.</string></property>
+  </widget>
+  <widget class="QPushButton" name="btnSearch">
+   <property name="geometry"><rect><x>11</x><y>141</y><width>120</width><height>28</height></rect></property>
+   <property name="text"><string>Find stations</string></property>
+   <property name="toolTip"><string>Ask the data centre for the channels matching the codes, operating in the time window, inside the region. The stations are plotted on the map (one row in Scene Objects) and their channels listed below.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblCount">
+   <property name="geometry"><rect><x>143</x><y>141</y><width>486</width><height>28</height></rect></property>
+   <property name="text"><string/></property>
+  </widget>
+  <widget class="QTableWidget" name="tableChannels">
+   <property name="geometry"><rect><x>11</x><y>175</y><width>618</width><height>258</height></rect></property>
+   <property name="toolTip"><string>The channels found. Select one or more rows (Ctrl/Shift+click) and press Fetch waveforms.</string></property>
+  </widget>
+  <widget class="QLabel" name="lblFormat">
+   <property name="geometry"><rect><x>11</x><y>443</y><width>50</width><height>26</height></rect></property>
+   <property name="text"><string>Format</string></property>
+  </widget>
+  <widget class="QComboBox" name="comboFormat">
+   <property name="geometry"><rect><x>63</x><y>443</y><width>100</width><height>26</height></rect></property>
+   <property name="toolTip"><string>How the data centre sends the samples: miniSEED, or a .zip of SAC files. The traces drawn are the same either way; it matters for the files kept.</string></property>
+   <item><property name="text"><string>miniSEED</string></property></item>
+   <item><property name="text"><string>SAC</string></property></item>
+  </widget>
+  <widget class="QCheckBox" name="chkSave">
+   <property name="geometry"><rect><x>177</x><y>443</y><width>150</width><height>26</height></rect></property>
+   <property name="text"><string>Keep the files</string></property>
+   <property name="toolTip"><string>Also save the downloaded data (a .mseed file per channel, or the SAC files) in a folder you are asked for.</string></property>
+  </widget>
+  <widget class="QPushButton" name="btnFetch">
+   <property name="geometry"><rect><x>470</x><y>442</y><width>159</width><height>28</height></rect></property>
+   <property name="text"><string>Fetch waveforms</string></property>
+   <property name="toolTip"><string>Download the selected channels' samples in the time window and draw them in the X,Y plot tool, time on X (raw counts: no instrument correction).</string></property>
+  </widget>
+  <widget class="QPlainTextEdit" name="textLog">
+   <property name="geometry"><rect><x>11</x><y>478</y><width>618</width><height>54</height></rect></property>
+   <property name="readOnly"><bool>true</bool></property>
+  </widget>
+  <widget class="QToolButton" name="tutorial">
+   <property name="geometry"><rect><x>11</x><y>541</y><width>24</width><height>24</height></rect></property>
+   <property name="page" stdset="0"><string>84-seisstations</string></property>
+   <property name="toolTip"><string>Open the help page: every control of this dialog explained.</string></property>
+  </widget>
+  <widget class="QPushButton" name="link_tutorial">
+   <property name="geometry"><rect><x>43</x><y>539</y><width>80</width><height>28</height></rect></property>
+   <property name="page" stdset="0"><string>84b-seisstations-tutorial</string></property>
+   <property name="text"><string>Tutorial</string></property>
+   <property name="toolTip"><string>Open the tutorial: the stations of the US Southwest, and the waves of the M8.8 Kamchatka earthquake recorded at Albuquerque.</string></property>
+  </widget>
+  <widget class="QPushButton" name="btnClose">
+   <property name="geometry"><rect><x>549</x><y>539</y><width>80</width><height>28</height></rect></property>
+   <property name="text"><string>Close</string></property>
+  </widget>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

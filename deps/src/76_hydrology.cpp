@@ -156,36 +156,10 @@ public:
 			cbUnit->addItem("km\xC2\xB2", "km2");
 		}
 		if (bar) bar->setRange(0, 100);
-		// The help: the green ? disk, opening this tool's HELP page of the iGMT manual (its `page`
-		// property in the .ui, docs/src/83-drainage.md) in the browser — as the "tutorial" button of
-		// the generic tool dialogs does (70_window.cpp).
-		if (auto *tb = d->findChild<QToolButton *>("tutorial")) {
-			const QString page = tb->property("page").toString();
-			tb->setIcon(makeHelpDiskIcon(18));
-			tb->setIconSize(QSize(18, 18));
-			tb->setAutoRaise(true);
-			tb->setText(QString());
-			tb->setCursor(Qt::PointingHandCursor);
-			tb->setFocusPolicy(Qt::NoFocus);
-			tb->setToolTip("Open the help page: every control of this dialog explained.");
-			QObject::connect(tb, &QToolButton::clicked, d, [d, page]() {
-				const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT/dev/" + page + "/");
-				if (!QDesktopServices::openUrl(u))
-					QMessageBox::warning(d, d->windowTitle(), QString("Could not open a browser for\n\n%1").arg(u.toString()));
-			});
-		}
-		// The tutorial: the "Tutorial" button beside the ?, opening the worked example
-		// (docs/src/83b-drainage-tutorial.md) — the link_ button of the generic tool dialogs.
-		if (auto *lb = d->findChild<QPushButton *>("link_tutorial")) {
-			const QString page = lb->property("page").toString();
-			lb->setCursor(Qt::PointingHandCursor);
-			lb->setFocusPolicy(Qt::NoFocus);
-			QObject::connect(lb, &QPushButton::clicked, d, [d, page]() {
-				const QUrl u("https://www.generic-mapping-tools.org/InteractiveGMT/dev/" + page + "/");
-				if (!QDesktopServices::openUrl(u))
-					QMessageBox::warning(d, d->windowTitle(), QString("Could not open a browser for\n\n%1").arg(u.toString()));
-			});
-		}
+		// The green ? disk (HELP page, docs/src/83-drainage.md) and the "Tutorial" button (the worked
+		// example, 83b-drainage-tutorial.md), each opening the page its `page` property names: the ONE
+		// wireDocButtons (30_app.cpp), as every .ui dialog does.
+		wireDocButtons(d);
 		// No Enter-accepts-the-dialog: Run is an explicit click (NswingDialog lesson).
 		for (QPushButton *b : d->findChildren<QPushButton *>()) {
 			b->setAutoDefault(false);

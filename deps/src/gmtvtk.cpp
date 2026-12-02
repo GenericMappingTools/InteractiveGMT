@@ -23,6 +23,8 @@
 //                  included BEFORE 70_window.cpp, whose Geophysics menu constructs it by name
 //   72_mbprocess   MB-System > Process swath data: mbset + mbprocess over the host (src/mbprocess.jl);
 //                  included BEFORE 70_window.cpp for the same reason
+//   72_seisstations Seismology > Seismic stations & waveforms: GMT.jl FDSN client over the host (src/seisstations.jl);
+//                  included BEFORE 70_window.cpp for the same reason
 //   73_crsselect   Coordinate Reference System selector (modal picker, PROJ catalogue via src/crsselect.jl)
 //   74_daylength   T & L > Day length & axial tilt: Earth round the Sun in VTK + day-length chart (after 69_magfield, whose globe it uses)
 //   74_daylength_gmt  T & L > Day length & axial tilt: GMT.jl base picture + per-day overlay list (src/daylength.jl)
@@ -57,6 +59,7 @@ static void axesPropsOpen(Scene *s, AxesSet *A);   // 56_axesprops.cpp (the Axes
 #include "67_gmtedit.cpp"
 #include "75_aquamoto.cpp"
 #include "72_mbprocess.cpp"
+#include "72_seisstations.cpp"
 #include "73_crsselect.cpp"
 static QDialog *faultDemoOpen(QWidget *parent, Scene *scene);
 static QDialog *magFieldOpen(QWidget *parent, Scene *scene);
