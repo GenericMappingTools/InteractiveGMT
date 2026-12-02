@@ -13365,6 +13365,7 @@ GMTVTK_API int gmtvtk_overlay_nseg_test(void *scene, const char *name) {
 // menu's own event loop, under its grab. Then lets the queued work land (~2 s of events). Returns 1
 // when the item was clicked, 0 when the menu had no such item, -1 when there is no such overlay.
 static void testBorrowScene(Scene *s);   // below: borrow, given back when the window goes
+static QString g_lineMenuTrace;   // what gmtvtk_line_menu_click_test saw (gmtvtk_line_menu_trace_test)
 GMTVTK_API int gmtvtk_line_menu_click_test(void *scene, const char *overlay, const char *item) {
 	Scene *s = (Scene*)scene;
 	if (!s || !overlay || !item) return -1;
@@ -13379,30 +13380,53 @@ GMTVTK_API int gmtvtk_line_menu_click_test(void *scene, const char *overlay, con
 	if (!act) return -1;
 	const QString want = QString::fromUtf8(item);
 	auto clicked = std::make_shared<int>(0);
-	// Watch for THE menu being shown, then click its item where it is drawn.
+	// Watch for THE menu being shown, then click its item where it is drawn. (g_lineMenuTrace: above.)
+	g_lineMenuTrace.clear();
 	struct MenuClicker : QObject {
 		QString want; std::shared_ptr<int> clicked;
 		bool eventFilter(QObject *o, QEvent *e) override {
 			auto *m = qobject_cast<QMenu *>(o);
+			if (m && e->type() == QEvent::Show) {
+				g_lineMenuTrace += QString("show QMenu '%1' (%2 actions)%3\n").arg(m->title()).arg(m->actions().size())
+				                   .arg(*clicked == 0 ? "" : " -- ignored, already handled");
+			}
 			if (m && e->type() == QEvent::Show && *clicked == 0) {
 				QPointer<QMenu> pm(m);
 				QString w = want; auto c = clicked;
 				// Poll until the menu is really up with its item laid out (a busy machine can take far
-				// longer than any fixed delay), then click; give up after ~3 s and close it.
+				// longer than any fixed delay), then click; give up after ~3 s and close it. A give-up
+				// RECORDS which condition was still false (gmtvtk_line_menu_trace_test), so a failure
+				// says why instead of only "0".
 				auto tries = std::make_shared<int>(0);
 				auto step = std::make_shared<std::function<void()>>();
-				*step = [pm, w, c, tries, step]() {
-					if (!pm || *c) return;
+				auto t0 = std::make_shared<QElapsedTimer>();
+				t0->start();
+				*step = [pm, w, c, tries, step, t0]() {
+					if (!pm) { if (*c == 0) g_lineMenuTrace += "menu destroyed before the click\n"; return; }
+					if (*c) return;
 					QAction *hit = nullptr;
 					for (QAction *a : pm->actions())
 						if (a->text() == w) { hit = a; break; }
-					const bool ready = pm->isVisible() && hit && pm->actionGeometry(hit).isValid() &&
-					                   QApplication::activePopupWidget() == pm.data();
+					const bool vis = pm->isVisible(), geo = hit && pm->actionGeometry(hit).isValid();
+					QWidget *ap = QApplication::activePopupWidget();
+					const bool ready = vis && hit && geo && ap == pm.data();
 					if (!ready) {
 						if (++*tries < 100) QTimer::singleShot(30, pm, *step);
-						else { *c = -2; pm->close(); }
+						else {
+							QStringList items;
+							for (QAction *a : pm->actions()) items << ("'" + a->text() + "'");
+							g_lineMenuTrace += QString("GAVE UP after %1 ms, %2 polls: visible=%3 item=%4 geometry=%5 "
+							                           "activePopup=%6 (%7)\n  items: %8\n")
+								.arg(t0->elapsed()).arg(*tries).arg(vis).arg(hit != nullptr).arg(geo)
+								.arg(ap == pm.data() ? "this menu" : ap ? "ANOTHER popup" : "none")
+								.arg(ap ? QString(ap->metaObject()->className()) + " '" + ap->windowTitle() + "'" : QString("-"))
+								.arg(items.join(", "));
+							*c = -2;
+							pm->close();
+						}
 						return;
 					}
+					g_lineMenuTrace += QString("clicked after %1 ms, %2 polls\n").arg(t0->elapsed()).arg(*tries);
 					const QPoint p = pm->actionGeometry(hit).center();
 					const QPointF gp = pm->mapToGlobal(p);
 					QMouseEvent press(QEvent::MouseButtonPress, p, gp, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
@@ -13422,9 +13446,22 @@ GMTVTK_API int gmtvtk_line_menu_click_test(void *scene, const char *overlay, con
 	popupLineObjectMenu(s, LineRef{ kind, act }, QString::fromUtf8(overlay), QPoint(200, 200));
 	qApp->removeEventFilter(f);
 	delete f;
+	if (*clicked == 0) g_lineMenuTrace += "the menu call returned with no click and no give-up\n";
 	QElapsedTimer t; t.start();
 	while (t.elapsed() < 4000) { QApplication::processEvents(QEventLoop::AllEvents, 50); }
 	return *clicked == 1 ? 1 : 0;
+}
+
+// test hook: what the last gmtvtk_line_menu_click_test saw (every QMenu shown, and why it gave up when it
+// did). Copied into `out`; returns its length.
+GMTVTK_API int gmtvtk_line_menu_trace_test(char *out, int cap) {
+	const QByteArray t = g_lineMenuTrace.toUtf8();
+	if (out && cap > 0) {
+		const int n = std::min((int)t.size(), cap - 1);
+		memcpy(out, t.constData(), (size_t)n);
+		out[n] = '\0';
+	}
+	return (int)t.size();
 }
 
 // test hook: IS THE TOP-LEVEL WINDOW OF THIS OBJECT NAME VISIBLE AND THE ACTIVE (front) ONE?

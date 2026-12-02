@@ -262,8 +262,18 @@ end
 		ccall(_test_fn(:gmtvtk_dblclick_test), Cint, (Ptr{Cvoid}, Cdouble, Cdouble, Cdouble, Ptr{Cint}), f.h, 9.0, 8.0, 17.0, e2)
 		@test e2[1] == 0                                         # polyEdit = this shape
 		# its properties: line ones, and no data table
-		@test ccall(_test_fn(:gmtvtk_line_menu_click_test), Cint, (Ptr{Cvoid}, Cstring, Cstring), f.h, "arrow 1", "Copy to Clipboard") == 1
-		@test ccall(_test_fn(:gmtvtk_line_menu_click_test), Cint, (Ptr{Cvoid}, Cstring, Cstring), f.h, "arrow 1", "Show data table…") == 0
+		# a wrong answer prints what the hook saw (every menu shown, and which condition was false when it gave up)
+		function menuclick(item, want)
+			r = ccall(_test_fn(:gmtvtk_line_menu_click_test), Cint, (Ptr{Cvoid}, Cstring, Cstring), f.h, "arrow 1", item)
+			if r != want
+				b = zeros(UInt8, 1 << 14)
+				ccall(_test_fn(:gmtvtk_line_menu_trace_test), Cint, (Ptr{UInt8}, Cint), b, length(b))
+				println("LINE MENU TRACE for \"$(item)\" (got $(r), wanted $(want)):\n", unsafe_string(pointer(b)))
+			end
+			return r
+		end
+		@test menuclick("Copy to Clipboard", 1) == 1
+		@test menuclick("Show data table…", 0) == 0
 		x = Ref{Cint}(0); y = Ref{Cint}(0)
 		@test ccall(_test_fn(:gmtvtk_objrow_screen_test), Cint, (Ptr{Cvoid}, Cstring, Ref{Cint}, Ref{Cint}),
 		            f.h, "arrow 1", x, y) == 1                   # listed in Scene Objects
