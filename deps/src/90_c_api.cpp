@@ -11152,6 +11152,59 @@ GMTVTK_API int gmtvtk_objrow_click_test(void *scene, const char *path) {
 	return cb ? (cb->isChecked() ? 1 : 0) : -1;
 }
 
+// test hook: PRESS the label of the Scene Objects row whose text is `label` (any depth), exactly as the
+// user's click does, and pick the item `item` of the menu it opens -- the whole user gesture, menu exec
+// and all, so whatever the item's handler does to the panel (a Remove rebuilds it under the very row
+// whose menu is running) happens as it does for the user. Returns 1 when the item was picked, 0 when
+// the row was found but its menu had no such item, -1 when no such row.
+GMTVTK_API int gmtvtk_objrow_menu_pick_test(void *scene, const char *label, const char *item) {
+	Scene *s = (Scene*)scene;
+	if (!s || !s->objPanel || !label || !item) return -1;
+	QTreeWidget *tree = s->objPanel->findChild<QTreeWidget*>();
+	if (!tree) return -1;
+	const QString want = QString::fromUtf8(label), what = QString::fromUtf8(item);
+	ClickableLabel *row = nullptr;
+	for (QTreeWidgetItemIterator it(tree); *it && !row; ++it) {
+		QWidget *w = tree->itemWidget(*it, 0);
+		if (!w) continue;
+		for (QLabel *l : w->findChildren<QLabel*>())
+			if (l->text() == want)
+				if (auto *c = dynamic_cast<ClickableLabel *>(l)) { row = c; break; }
+	}
+	if (!row) return -1;
+	// A row that also answers a double-click opens its menu only after the double-click interval
+	// (ClickableLabel), so the menu is WAITED for -- polled until it is up, inside its own exec -- and
+	// never left open: a menu nobody closes blocks the caller for good.
+	auto st = std::make_shared<int>(0);                         // 0 waiting, 1 picked, 2 no such item
+	QTimer *poll = new QTimer();
+	poll->setInterval(20);
+	QObject::connect(poll, &QTimer::timeout, [st, what]() {
+		if (*st) return;
+		auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+		if (!m) return;
+		QAction *pick = nullptr;
+		for (QAction *a : m->actions()) if (a->text() == what) pick = a;
+		if (!pick) { *st = 2; m->close(); return; }
+		*st = 1;
+		m->setActiveAction(pick);                                   // highlighted, then Enter: the menu's own
+		QKeyEvent k(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier); // activation, so exec returns `pick`
+		QApplication::sendEvent(m, &k);
+	});
+	poll->start();
+	const QPoint c = row->rect().center();
+	QMouseEvent press(QEvent::MouseButtonPress, QPointF(c), row->mapToGlobal(QPointF(c)),
+	                  Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+	QApplication::sendEvent(row, &press);
+	QElapsedTimer t;
+	t.start();
+	while (!*st && t.elapsed() < 3000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+	poll->stop();
+	delete poll;
+	if (QWidget *p = QApplication::activePopupWidget()) p->close();   // whatever happened, no menu stays up
+	for (int i = 0; i < 5; ++i) QApplication::processEvents();          // the deferred handler runs
+	return *st == 1 ? 1 : 0;
+}
+
 // test hook: z-range + vertex count of the fault trace line geometry (draped if z spans the relief,
 // a flat chord if ~constant). out[0]=zmin out[1]=zmax out[2]=npts. Returns 1 if a fault line exists.
 GMTVTK_API int gmtvtk_trace_zbounds_test(void *scene, double *out) {

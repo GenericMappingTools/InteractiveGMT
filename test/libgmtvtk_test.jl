@@ -81,6 +81,7 @@ const _TEST_SYMBOLS = (
 	:gmtvtk_view_fixed_size_test,     # pin the 3-D view widget size (comparable captures)
 	:gmtvtk_objtree_checks_test,      # Scene Objects tree with each row's checkbox state
 	:gmtvtk_objrow_click_test,        # click a row's checkbox by label path, as the user does
+	:gmtvtk_objrow_menu_pick_test,    # press a row by its label and pick an item of the menu it opens
 	:gmtvtk_aqua_edit_tip_test,       # type into a dialog line edit, finish the edit, read its hover text
 	:gmtvtk_aqua_check_test,          # tick a dialog checkbox by name, its handler runs
 	:gmtvtk_aqua_eta_curve_test,      # the eta(x) figure's live curve: point count + sum of y

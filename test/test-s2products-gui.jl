@@ -90,3 +90,34 @@ end
 		RemoteSGui.close_win(h)
 	end
 end
+
+@testitem "Sentinel-2: the footprint group's own Remove, picked from its Scene Objects menu" tags=[:gui, :s2] setup=[RemoteSGui, GmtvtkTest] begin
+	# 2026-12-02 crash: Remove on a scene tool's footprint group. The master row's menu lambda went on
+	# reading its captures after sceneDeleteGroup had rebuilt Scene Objects, deleting the row that owned
+	# it (ACCESS_VIOLATION in rebuildSceneObjects' master-row lambda, 50_scene.cpp). The real gesture:
+	# press the group's row, pick "Remove" in the menu it opens.
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	h = RemoteSGui.open_empty("s2 group remove")
+	ring(x) = [x 36.0; x+1.2 36.0; x+1.2 37.0; x 37.0; x 36.0]
+	mk(t, tile, orb, x) = IG.S2Scene(IG.S1Product("id$(t)$(tile)", "S2C_MSIL2A_$(t)_N0513_R$(orb)_T$(tile)_$(t).SAFE",
+	                                              IG.DateTime(t, "yyyymmddTHHMMSS"), 4e8, "", 0, [ring(x)]),
+	                                 10.0, "", tile, parse(Int, orb))
+	try
+		found = [mk("20261114T112321", "29SPA", "037", -8.0), mk("20261112T111321", "29SNA", "137", -9.0)]
+		IG._S2_FOUND[h] = found
+		@test IG._s2_plot_footprints!(h, found, -8.5, -7.5, 37.0, 37.5) == 2
+		for _ in 1:3; IG._pump_once(); end
+		n0 = IG._scene_state(h)["n_overlays"]
+		@test n0 == 4                                            # coastline + region rectangle + 2 footprints
+		g = IG._S2_GROUP[h]
+		@test ccall(_test_fn(:gmtvtk_objrow_menu_pick_test), Cint, (Ptr{Cvoid}, Cstring, Cstring), h, g, "Remove") == 1
+		for _ in 1:5; IG._pump_once(); end
+		@test IG._scene_state(h)["n_overlays"] == 2              # the group went, every footprint with it; still alive
+		@test ccall(_test_fn(:gmtvtk_objrow_menu_pick_test), Cint, (Ptr{Cvoid}, Cstring, Cstring), h, g, "Remove") == -1
+	finally
+		delete!(IG._S2_FOUND, h);  delete!(IG._S2_FRAMES, h);  delete!(IG._S2_GROUP, h);  delete!(IG._RS_REGION_BOX, h)
+		delete!(IG._S2_PENS, h);  delete!(IG._S2_LIT, h)
+		RemoteSGui.close_win(h)
+	end
+end

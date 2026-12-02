@@ -125,6 +125,9 @@ const _LS_GROUP    = Dict{Ptr{Cvoid},String}()                      # window -> 
 const _LS_PENS     = Dict{Ptr{Cvoid},Dict{String,Vector{Float64}}}() # window -> footprint label -> own pen
 const _LS_LIT      = Dict{Ptr{Cvoid},String}()                      # window -> the highlighted footprint
 const _LS_LASTPROD = Dict{Ptr{Cvoid},Tuple{Int,Int}}()              # window -> (source, product) last shown
+const _LS_SEARCH   = Dict{Ptr{Cvoid},Tuple{Int,Int}}()              # window -> (source, product) its search was made with
+# (a Planetary Computer search may list USGS scenes too: the combos follow the SEARCH, never one scene's source)
+_ls_searched(scene::Ptr{Cvoid}, s::LsScene)::Tuple{Int,Int} = get(_LS_SEARCH, scene, (_ls_srcidx(s), s.prod))
 
 _ls_dir()::String = get(ENV, "IGMT_LANDSAT_DIR", joinpath(homedir(), "Downloads", "Landsat"))
 _ls_kind(s::LsScene)::Tuple{Symbol,Int} = (_LS_PRODUCTS[s.src][s.prod][3], _LS_PRODUCTS[s.src][s.prod][4])
@@ -310,6 +313,9 @@ function _ls_pc_search(prod::Int, W::Float64, E::Float64, S::Float64, N::Float64
 		for (k, a) in as
 			k == "rendered_preview" && isa(a, Dict) && (pv = _shub_str(a, "href"))
 		end
+		# The items no longer list "rendered_preview" (seen 2026-12-02, every date), but the data API that
+		# asset pointed to still renders it: the same picture, asked for by the item's id.
+		isempty(pv) && !isempty(_shub_str(o, "id")) && (pv = _ls_pc_preview(_shub_str(o, "id")))
 		pa, ro = _ls_pathrow(nm)
 		# The image grid: proj:shape = (rows, columns), proj:transform = (dx, 0, x0, 0, -dy, y1).
 		ep = get(pr, "proj:epsg", nothing);  sh = get(pr, "proj:shape", nothing);  tr = get(pr, "proj:transform", nothing)
@@ -326,6 +332,114 @@ function _ls_pc_search(prod::Int, W::Float64, E::Float64, S::Float64, N::Float64
 	links = get(js, "links", Any[])
 	more = isa(links, Vector) && any(l -> isa(l, Dict) && _shub_str(l, "rel") == "next", links)
 	return found, more
+end
+
+# The Planetary Computer's rendered true-colour preview of item `id` (what its "rendered_preview" asset
+# used to give): the public data API, no account.
+_ls_pc_preview(id::String)::String =
+	_LS_PC * "data/v1/item/preview.png?collection=landsat-c2-l2&item=" * _shub_esc(id) *
+	"&assets=red&assets=green&assets=blue&color_formula=gamma+RGB+2.7%2C+saturation+1.5%2C+sigmoidal+RGB+15+0.55&format=png"
+
+# --- USGS's public catalogue (landsatlook STAC, no login) ---------------------------------------------------
+# The Planetary Computer copies USGS's Landsat with a delay (2026-12-02, Algarve, November: USGS 7 scenes, the
+# Planetary Computer 3, the one clear scene among the missing). A Planetary Computer search therefore also asks
+# USGS's own public catalogue what exists, so a scene USGS has is never silently absent.
+
+const _LS_USGS_STAC = "https://landsatlook.usgs.gov/stac-server/"
+const _LS_PC2USGS   = (1, 3, 5)                       # Planetary Computer product -> the same USGS M2M product
+const _LS_PC_SENSOR = (r"^L[CO]0[89]_", r"^LE07_", r"^LT0[45]_")    # its satellites, by product name
+
+# A scene's identity across sources: satellite, level, path/row, acquisition day (LC09_L2SP_204034_20261123).
+# Never the processing date or the tier, which a re-processing changes.
+_ls_key(name::AbstractString)::String = first(String(name), 25)
+
+# What USGS's public catalogue lists for a Planetary Computer product: (name, time, cloud %, footprint),
+# every page of it (100 per page, the `next` token sent back in the body).
+function _ls_usgs_public(prod::Int, W::Float64, E::Float64, S::Float64, N::Float64, d0::GMT.Dates.Date,
+                         d1::GMT.Dates.Date, cloud::Int)::Vector{Tuple{String,DateTime,Float64,Vector{Matrix{Float64}}}}
+	base = "\"collections\":[\"landsat-c2l2-sr\"],\"bbox\":[$(W),$(S),$(E),$(N)]," *
+	       "\"datetime\":\"$(d0)T00:00:00Z/$(d1)T23:59:59Z\",\"limit\":100"
+	out = Tuple{String,DateTime,Float64,Vector{Matrix{Float64}}}[]
+	nxt = ""
+	for _ in 1:50                                     # 5000 scenes: far past one region's search
+		js = _ls_post_json(_LS_USGS_STAC * "search", "{" * base * (isempty(nxt) ? "" : ",\"next\":$(_ls_jstr(nxt))") * "}";
+		                   timeout = 60)
+		isa(js, Dict) || error("USGS's catalogue did not answer with a list of scenes.")
+		feats = get(js, "features", Any[])
+		for o in (isa(feats, Vector) ? feats : Any[])
+			isa(o, Dict) || continue
+			nm = replace(_shub_str(o, "id"), r"_(SR|ST)$" => "")
+			occursin(_LS_PC_SENSOR[prod], nm) || continue
+			pr = get(o, "properties", nothing)
+			isa(pr, Dict) || continue
+			cc = get(pr, "eo:cloud_cover", nothing)
+			cv = isa(cc, Real) ? Float64(cc) : NaN
+			(isnan(cv) || cv > cloud) && continue
+			ts = _shub_str(pr, "datetime")
+			length(ts) >= 19 || continue
+			push!(out, (nm, DateTime(ts[1:19]), cv, _s1_rings(get(o, "geometry", nothing))))
+		end
+		nxt = ""
+		for l in get(js, "links", Any[])
+			isa(l, Dict) && _shub_str(l, "rel") == "next" || continue
+			b = get(l, "body", nothing)
+			isa(b, Dict) && (nxt = _shub_str(b, "next"))
+		end
+		isempty(nxt) && break
+	end
+	return out
+end
+
+# Is a USGS account given (the Account tab's boxes, else the .netrc)?
+function _ls_has_account(d::Dict{String,String})::Bool
+	u, t = _rs_get(d, "p_us_user"), _rs_get(d, "p_us_token")
+	(isempty(u) || isempty(t)) && ((u, t) = try _rs_netrc_get(_rs_netrc_path(), _LS_MACHINE) catch; ("", "") end)
+	return !isempty(u) && !isempty(t)
+end
+
+# The scenes USGS has and the Planetary Computer not yet (`found` = its answer). With a USGS account they are
+# found through M2M and returned as USGS scenes, downloaded from USGS; what is still not delivered (no
+# account, or M2M refused: `why` says so) comes back as `hatched`, footprints only.
+function _ls_pc_missing(found::Vector{LsScene}, prod::Int, W::Float64, E::Float64, S::Float64, N::Float64,
+                        d0::GMT.Dates.Date, d1::GMT.Dates.Date, cloud::Int, d::Dict{String,String})
+	have = Set(_ls_key(s.name) for s in found)
+	miss = [m for m in _ls_usgs_public(prod, W, E, S, N, d0, d1, cloud) if !(_ls_key(m[1]) in have)]
+	extra = LsScene[];  why = ""
+	if !isempty(miss) && _ls_has_account(d)
+		try
+			us, _ = _ls_usgs_search(_LS_PC2USGS[prod], W, E, S, N, d0, d1, cloud, d)
+			want = Set(_ls_key(m[1]) for m in miss)
+			extra = [s for s in us if _ls_key(s.name) in want]
+		catch e
+			why = sprint(showerror, e)
+		end
+	end
+	got = Set(_ls_key(s.name) for s in extra)
+	return extra, [m for m in miss if !(_ls_key(m[1]) in got)], why
+end
+
+# Diagonal hatch lines (slope +1) filling the polygon `R` (lon lat, closed), `n` of them across it: each
+# line cut where it is inside (even-odd), so any simple footprint gets them.
+function _ls_hatch(R::Matrix{Float64}, n::Int = 24)::Vector{Matrix{Float64}}
+	c = R[:, 1] .- R[:, 2]
+	lo, hi = extrema(c)
+	segs = Matrix{Float64}[]
+	hi > lo || return segs
+	for k in 1:n-1
+		ck = lo + (hi - lo) * k / n
+		pts = Tuple{Float64,Float64}[]
+		for i in 1:size(R, 1)-1
+			a, b = c[i] - ck, c[i+1] - ck
+			(a < 0) == (b < 0) && continue
+			t = a / (a - b)
+			push!(pts, (R[i, 1] + t * (R[i+1, 1] - R[i, 1]), R[i, 2] + t * (R[i+1, 2] - R[i, 2])))
+		end
+		sort!(pts, by = p -> p[1] + p[2])
+		for j in 1:2:length(pts)-1
+			push!(segs, [pts[j][1] pts[j][2]; pts[j+1][1] pts[j+1][2]])
+		end
+	end
+	return segs
 end
 
 # A blob address signed for reading: the public sas/v1/sign call, no account.
@@ -598,30 +712,49 @@ end
 # ONE line element per SCENE, its own footprint as the source gives it (never one scene's outline standing
 # for others of the same path/row), under one group named for the search; each is a guide line of this
 # dialog ("Choose this scene (Landsat)" chooses that scene).
-function _ls_plot_footprints!(scene::Ptr{Cvoid}, found::Vector{LsScene}, W::Float64, E::Float64, S::Float64, N::Float64)::Int
+function _ls_plot_footprints!(scene::Ptr{Cvoid}, found::Vector{LsScene}, W::Float64, E::Float64, S::Float64, N::Float64;
+                              hatched::Vector{Tuple{String,DateTime,Float64,Vector{Matrix{Float64}}}} =
+                                  Tuple{String,DateTime,Float64,Vector{Matrix{Float64}}}[])::Int
 	_ls_remove_stack!(scene)                      # the browse stack belonged to the previous search
 	old = pop!(_LS_GROUP, scene, "")
 	isempty(old) || ccall(_fn(:gmtvtk_remove_overlay_group_h), Cint, (Ptr{Cvoid}, Cstring), scene, old)
 	delete!(_LS_FRAMES, scene);  delete!(_LS_PENS, scene);  delete!(_LS_LIT, scene)
 	ccall(_fn(:gmtvtk_set_click_tool_h), Cint, (Ptr{Cvoid}, Cstring, Cstring), scene, "landsat", "")
-	isempty(found) && return 0
 	frames = [(k, s) for (k, s) in enumerate(found) if !isempty(s.rings)]
-	isempty(frames) && return 0
+	hat = [h for h in hatched if !isempty(h[4])]
+	isempty(frames) && isempty(hat) && return 0
 	_swot_map_if_empty(scene, W, E, S, N, "Landsat scenes")
-	t0 = minimum(s.t0 for s in found);  t1 = maximum(s.t0 for s in found)
-	nm = "Landsat scenes $(GMT.Dates.format(t0, "yyyy-mm-dd")) to $(GMT.Dates.format(t1, "yyyy-mm-dd"))"
+	ts = vcat(DateTime[s.t0 for s in found], DateTime[h[2] for h in hat])
+	nm = "Landsat scenes $(GMT.Dates.format(minimum(ts), "yyyy-mm-dd")) to $(GMT.Dates.format(maximum(ts), "yyyy-mm-dd"))"
+	# a ring with its longitudes made continuous across the antimeridian
+	unwrap(M) = (L = copy(M);
+		for i in 2:size(L, 1)
+			while L[i, 1] - L[i-1, 1] > 180  L[i, 1] -= 360  end
+			while L[i, 1] - L[i-1, 1] < -180 L[i, 1] += 360  end
+		end; L)
+	# The scenes USGS has and the Planetary Computer not yet, with no account to fetch them from USGS: their
+	# footprint, hatched, in the same group. Not a scene of the list, so no pick and no "Choose this scene".
+	for h in hat
+		lab = h[1] * " (USGS only)"
+		D = Vector{GMTdataset{Float64,2}}()
+		for M in h[4]
+			L = unwrap(M)
+			for P in vcat([L], _ls_hatch(L))
+				Dk = GMT.mat2ds(P; hdr = lab);  Dk.proj4 = GMT.prj4WGS84
+				push!(D, Dk)
+			end
+		end
+		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines)
+	end
+	_LS_GROUP[scene] = nm
+	isempty(frames) && return 0
 	labels = Dict{String,Vector{Int}}();  pens = Dict{String,Vector{Float64}}()
 	for (k, s) in frames
 		lab = s.name                               # the scene's own name: one footprint, one scene
 		ks = [k]
 		D = Vector{GMTdataset{Float64,2}}()
 		for M in s.rings
-			L = copy(M)
-			for i in 2:size(L, 1)
-				while L[i, 1] - L[i-1, 1] > 180  L[i, 1] -= 360  end
-				while L[i, 1] - L[i-1, 1] < -180 L[i, 1] += 360  end
-			end
-			Dk = GMT.mat2ds(L; hdr = lab);  Dk.proj4 = GMT.prj4WGS84
+			Dk = GMT.mat2ds(unwrap(M); hdr = lab);  Dk.proj4 = GMT.prj4WGS84
 			push!(D, Dk)
 		end
 		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines) || continue
@@ -724,7 +857,7 @@ function _ls_choose!(io::IOBuffer, scene::Ptr{Cvoid}, d::Dict{String,String}, k:
 	_ls_highlight!(scene, k)
 	dir = _ls_folder(d)
 	_ls_show_thumb!(io, s, dir, d)
-	_ls_fill_bands!(io, scene, d, _ls_srcidx(s), s.prod, s, dir)
+	_ls_fill_bands!(io, scene, d, _ls_searched(scene, s)..., s, dir)    # same bands: a USGS scene of a PC search is the same product
 	return nothing
 end
 
@@ -732,7 +865,7 @@ function _ls_forget!(scene::Ptr{Cvoid})
 	old = pop!(_LS_GROUP, scene, "")
 	isempty(old) || ccall(_fn(:gmtvtk_remove_overlay_group_h), Cint, (Ptr{Cvoid}, Cstring), scene, old)
 	_ls_remove_stack!(scene)
-	delete!(_LS_FOUND, scene);  delete!(_LS_FRAMES, scene);  delete!(_LS_PENS, scene);  delete!(_LS_LIT, scene)
+	delete!(_LS_FOUND, scene);  delete!(_LS_SEARCH, scene);  delete!(_LS_FRAMES, scene);  delete!(_LS_PENS, scene);  delete!(_LS_LIT, scene)
 	ccall(_fn(:gmtvtk_set_click_tool_h), Cint, (Ptr{Cvoid}, Cstring, Cstring), scene, "landsat", "")
 	return nothing
 end
@@ -773,8 +906,8 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 	end
 	if what == "init"
 		found = get(_LS_FOUND, scene, LsScene[])
-		src = isempty(found) ? 1 : _ls_srcidx(found[1])
-		prod = isempty(found) ? 1 : found[1].prod
+		src = isempty(found) ? 1 : _ls_searched(scene, found[1])[1]
+		prod = isempty(found) ? 1 : _ls_searched(scene, found[1])[2]
 		_rs_items(io, "p_source", _LS_SOURCES);  _rs_set(io, "p_source", src - 1)
 		_rs_items(io, "p_product", String[p[1] for p in _LS_PRODUCTS[_LS_SRCKEYS[src]]]);  _rs_set(io, "p_product", prod - 1)
 		_s1_lock_rgwindow(io, scene)
@@ -807,7 +940,7 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		found = get(_LS_FOUND, scene, LsScene[])
 		k = _rs_idx(d, "p_granule") + 1
 		s = 1 <= k <= length(found) ? found[k] : nothing
-		if s !== nothing && ((_ls_srcidx(s)) != src || s.prod != prod)
+		if s !== nothing && _ls_searched(scene, s) != (src, prod)
 			_ls_forget!(scene)
 			_rs_items(io, "p_granule", String[])
 			_ls_show_thumb!(io, nothing, _ls_folder(d), d)
@@ -828,9 +961,21 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		pc = _LS_SRCKEYS[src] === :pc
 		_rs_prog_show(pc ? "Asking the Planetary Computer for the Landsat scenes over the region…" :
 		                   "Asking USGS for the Landsat scenes over the region…")
+		hatched = Tuple{String,DateTime,Float64,Vector{Matrix{Float64}}}[]
+		nus = 0;  why = ""
 		found, more = try
 			if pc
-				_ls_pc_search(prod, W, E, S, N, d0, d1, cloud)
+				f, m = _ls_pc_search(prod, W, E, S, N, d0, d1, cloud)
+				# What USGS has and the Planetary Computer not yet: from USGS with an account, else hatched.
+				_rs_prog(50, "Asking USGS's catalogue which scenes the Planetary Computer does not have yet…")
+				try
+					extra, hatched, why = _ls_pc_missing(f, prod, W, E, S, N, d0, d1, cloud, d)
+					nus = length(extra)
+					f = sort!(vcat(f, extra), by = s -> (s.t0, s.name), rev = true)
+				catch e
+					why = "USGS's catalogue could not be asked: " * sprint(showerror, e)
+				end
+				(f, m)
 			else
 				f, t = _ls_usgs_search(prod, W, E, S, N, d0, d1, cloud, d)
 				(f, t > length(f))
@@ -839,16 +984,23 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 			_rs_prog_close()
 		end
 		_LS_FOUND[scene] = found
+		_LS_SEARCH[scene] = (src, prod)
 		dir = _ls_folder(d)
 		_rs_items(io, "p_granule", String[_ls_label(x, dir) for x in found])
-		nfr = _ls_plot_footprints!(scene, found, W, E, S, N)
+		nfr = _ls_plot_footprints!(scene, found, W, E, S, N; hatched = hatched)
+		# Told every time, beside the count: a scene the user can see hatched but not choose needs a reason.
+		usgs = (nus > 0 ? " $(nus) of them the Planetary Computer does not have yet: they come from USGS (your USGS account)." : "") *
+		       (isempty(hatched) ? "" : " WARNING: $(length(hatched)) more scene(s), hatched in the view, are not available " *
+		                                "from the Planetary Computer yet: only a USGS account can deliver them (Account tab)" *
+		                                (isempty(why) ? "." : ". " * why)) *
+		       (isempty(hatched) && !isempty(why) ? " " * why : "")
 		_s1_lock_rgwindow(io, scene)
 		isempty(found) ? (_ls_show_thumb!(io, nothing, dir, d); _ls_fill_bands!(io, scene, d, src, prod, nothing, dir)) :
 		                 _ls_choose!(io, scene, d, 1)
-		_rs_status(io, isempty(found) ? "No $(_LS_PRODUCTS[_LS_SRCKEYS[src]][prod][1]) scene over the region in that period with at most $(cloud) % cloud." :
+		_rs_status(io, (isempty(found) ? "No $(_LS_PRODUCTS[_LS_SRCKEYS[src]][prod][1]) scene over the region in that period with at most $(cloud) % cloud." :
 		               "$(length(found)) scene(s) on $(nfr) path/row(s), newest first." *
 		               (more ? " The source has more: shorten the period to see the rest." : "") *
-		               " Choose one in the list, or click inside its footprint in the view (or Pick a scene).")
+		               " Choose one in the list, or click inside its footprint in the view (or Pick a scene).") * usgs)
 		return true
 	end
 	# "pickscene" with a point: the armed "Pick a scene" button. "clickscene": a plain click in the view

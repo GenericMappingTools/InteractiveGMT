@@ -3423,33 +3423,43 @@ static void rebuildSceneObjects(Scene *s) {
 			QMenu mm(s->widget);
 			QAction *rem = mm.addAction("Remove");
 			if (mm.exec(g) != rem) return;
+			// EVERYTHING below runs on the next event-loop turn, never inline: sceneDeleteGroup rebuilds
+			// Scene Objects, which deletes the row (and the ClickableLabel whose click is calling us) that
+			// owns THIS lambda -- `s` and `m` die with it. Reading them afterwards was the 2026-12-02 crash
+			// (ACCESS_VIOLATION reading s->curtains off freed memory, after Remove on a scene tool's
+			// footprint/quicklook group). Same cure as the Labels row's Remove above: get out of the dying
+			// object's call stack first; the deferred lambda owns its own copies.
+			QTimer::singleShot(0, s->widget, [sc = s, master = m]() {
+			if (!sceneAlive(sc)) return;
 			std::vector<GroupChild> kids;
-			for (const auto &kv : s->groupMaster) {
-				if (kv.second != m) continue;
+			for (const auto &kv : sc->groupMaster) {
+				if (kv.second != master) continue;
 				kids.push_back(GroupChild(GroupChild::Overlays,    kv.first));
 				kids.push_back(GroupChild(GroupChild::Polygons,    kv.first));
 				kids.push_back(GroupChild(GroupChild::SymbolLayer, kv.first));
 				kids.push_back(GroupChild(GroupChild::TextBatch,   kv.first));
 			}
-			sceneDeleteGroup(s, kids);
+			sceneDeleteGroup(sc, kids);
+			if (!sceneAlive(sc)) return;
 			// ...and the picture sheets declared under it (a quicklook stack): the master's Remove takes
 			// every member, whatever kind of element it is.
 			bool gone = false;
-			for (size_t i = s->curtains.size(); i-- > 0; ) {
-				auto mit = s->groupMaster.find(s->curtains[i].name);
-				if (s->curtains[i].groupName.empty() || mit == s->groupMaster.end() || mit->second != m) continue;
-				if (s->curtains[i].actor) s->ren->RemoveActor(s->curtains[i].actor);
-				s->curtains.erase(s->curtains.begin() + (long)i);
+			for (size_t i = sc->curtains.size(); i-- > 0; ) {
+				auto mit = sc->groupMaster.find(sc->curtains[i].name);
+				if (sc->curtains[i].groupName.empty() || mit == sc->groupMaster.end() || mit->second != master) continue;
+				if (sc->curtains[i].actor) sc->ren->RemoveActor(sc->curtains[i].actor);
+				sc->curtains.erase(sc->curtains.begin() + (long)i);
 				gone = true;
 			}
 			if (gone) {
 				// the stack's level slider goes with its last sheet
 				bool left = false;
-				for (const auto &cu : s->curtains) if (!s->sheetGroup.empty() && cu.groupName == s->sheetGroup) left = true;
-				if (!left) sheetSliderDrop(s);
-				sceneQueueRebuildObjects(s);
-				if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+				for (const auto &cu : sc->curtains) if (!sc->sheetGroup.empty() && cu.groupName == sc->sheetGroup) left = true;
+				if (!left) sheetSliderDrop(sc);
+				sceneQueueRebuildObjects(sc);
+				if (sc->widget && sc->widget->renderWindow()) sc->widget->renderWindow()->Render();
 			}
+			});
 		};
 		QTreeWidgetItem *save = curParent;
 		curParent = nullptr;                              // a master is always a top-level row

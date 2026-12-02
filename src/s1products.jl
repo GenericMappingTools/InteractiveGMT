@@ -654,12 +654,15 @@ function _rs_plot_stack!(scene::Ptr{Cvoid}, stacks::Dict{Ptr{Cvoid},String}, she
 	      scene, g, fr[1], fr[4], 0.0, dz, length(passes), join((plabel[p] for p in passes), '\t'))
 	isempty(lit) || ccall(_fn(:gmtvtk_sheet_select_h), Cint, (Ptr{Cvoid}, Cstring), scene, lit * " (quicklook)")
 	ccall(_fn(:gmtvtk_set_view_mode_h), Cint, (Ptr{Cvoid}, Cint), scene, 0)    # the stack is a 3-D thing
-	# Seen from the south, 30 degrees up, looking at the middle of the stack: an ABSOLUTE placement.
+	# Seen from azimuth 200 (south-south-west), 30 degrees up, looking at the middle of the stack: an
+	# ABSOLUTE placement. Never straight from the south: a pure south-north view lines the levels up with
+	# the meridians and misleads (user's order, 2026-12-02). gmtvtk_set_view_azel_h counts its angle from
+	# the south towards +x (0 = from bearing 180, 90 = from bearing 90), so bearing 200 is 180 - 200 = -20.
 	# (gmtvtk_orbit is a RELATIVE nudge -- tilting an already tilted camera 60 more degrees turned the
 	# view over the top, upside down.)
 	ccall(_fn(:gmtvtk_set_view_azel_h), Cint,
 	      (Ptr{Cvoid}, Cdouble, Cdouble, Cdouble, Cdouble, Cint, Cdouble, Cdouble, Cdouble),
-	      scene, 0.0, 30.0, -1.0, -1.0, 1, 0.5 * (fr[1] + fr[2]), 0.5 * (fr[3] + fr[4]), 0.5 * length(passes) * dz)
+	      scene, 180.0 - 200.0, 30.0, -1.0, -1.0, 1, 0.5 * (fr[1] + fr[2]), 0.5 * (fr[3] + fr[4]), 0.5 * length(passes) * dz)
 	ccall(_fn(:gmtvtk_fit_camera_for_orbit_h), Cint, (Ptr{Cvoid}, Cdouble), scene, length(passes) * dz)
 	return n
 end
