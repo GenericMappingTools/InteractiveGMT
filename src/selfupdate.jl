@@ -21,10 +21,18 @@ Only works for a `] dev`-installed checkout — a plain `Pkg.add` install should
 `Pkg.update("InteractiveGMT")` instead.
 """
 function update!()
-	isdir(joinpath(_PKGROOT, ".git")) || error(
-		"InteractiveGMT at $_PKGROOT isn't a git checkout -- update! only works for a " *
-		"`] dev`-installed copy. For a plain `Pkg.add` install, use " *
-		"Pkg.update(\"InteractiveGMT\") instead.")
+	if !isdir(joinpath(_PKGROOT, ".git"))
+		# A plain `Pkg.add` install lives in the depot's content-hashed packages folder: Pkg owns it.
+		_is_pkg_add_install(_PKGROOT) && error(
+			"InteractiveGMT at $_PKGROOT is a `Pkg.add` install -- update it with " *
+			"Pkg.update(\"InteractiveGMT\").")
+		# Anything else is an unpacked iGMT-win64-full bundle: no git, its OWN src/ deps/ui data/ and
+		# its OWN deps/build binaries (which libgmtvtk.jl loads before the depot copy). Check for
+		# Updates used to stop right here with an error, so such an install never got ANYTHING new --
+		# students computed reflectance with September code (2026-12-03). It now refreshes all of it.
+		_update_bundle!(_PKGROOT)
+		return nothing
+	end
 
 	# A source pull that cannot fast-forward MUST NOT stop the binary sync. These are two
 	# independent things: the .jl source comes from git, gmtvtk.dll + its VTK/Qt runtime come from
@@ -81,6 +89,183 @@ function update!()
 		end
 	end
 	println("InteractiveGMT: update complete. Restart i'GMT to use the new version.")
+	return nothing
+end
+
+# ------------------------------------------------------------ update of an unpacked bundle (no git)
+# An unpacked iGMT full bundle carries the source tree's src/ data/ deps/ui (deps/CMakeLists.txt,
+# COMPONENT full) and its OWN deps/build binaries, which libgmtvtk.jl loads before the depot copy.
+# Its update fetches ONLY what changed:
+#   * source: one GitHub API call lists master's files with their git blob hashes; a file is
+#     downloaded only when the local copy hashes differently;
+#   * gmtvtk.dll: the dll-only zip, only when that release asset is newer than the one installed;
+#   * the VTK/Qt runtime bundle: only when deps/RUNTIME_VERSION moved, or a module the dll needs is
+#     missing. NEVER because a .jl or .ui file changed.
+const _GH_REPO = "GenericMappingTools/InteractiveGMT"
+const _BUNDLE_SOURCE_DIRS  = ("src/", "data/", "deps/ui/")
+const _BUNDLE_SOURCE_FILES = ("deps/RUNTIME_VERSION", "Project.toml", "iview_app.jl")
+const _BUNDLE_ARCH       = Sys.ARCH === :aarch64 ? "arm64" : "x86_64"
+const _BUNDLE_LIB_ASSET  = Sys.iswindows() ? "gmtvtk-win64.zip" :
+                           Sys.isapple()   ? "gmtvtk-macos-$_BUNDLE_ARCH.tar.gz" : "gmtvtk-linux-x86_64.tar.gz"
+const _BUNDLE_FULL_ASSET = Sys.iswindows() ? "iGMT-win64-full.zip" :
+                           Sys.isapple()   ? "iGMT-macos-$_BUNDLE_ARCH-full.tar.gz" : "iGMT-linux-x86_64-full.tar.gz"
+const _BUNDLE_REQUIRES   = Sys.iswindows() ? ".dll_requires" : Sys.isapple() ? ".dylib_requires" : ".so_requires"
+const _PKG_ID = Base.PkgId(Base.UUID("44cfe95a-1eb2-52ea-b672-e2afdf69b78f"), "Pkg")
+
+_is_pkg_add_install(root::String)::Bool =
+	any(d -> startswith(lowercase(abspath(root)), lowercase(abspath(joinpath(d, "packages")))), DEPOT_PATH)
+
+function _gh_get(url::String)::String
+	io = IOBuffer()
+	GMT.Downloads.download(url, io; headers = ["User-Agent" => "InteractiveGMT.jl", "Accept" => "application/vnd.github+json"])
+	return String(take!(io))
+end
+
+# A path for a raw.githubusercontent.com URL: each segment percent-encoded (spaces, accents).
+_url_path(p::String)::String = join([join(Char(b) in ('-', '.', '_', '~') || isletter(Char(b)) && b < 0x80 ||
+                                          isdigit(Char(b)) ? string(Char(b)) : "%" * uppercase(string(b; base = 16, pad = 2))
+                                          for b in codeunits(s)) for s in split(p, '/')], '/')
+
+# The JSON string escapes GitHub puts in a path: \" \\ \/ and \uXXXX.
+function _json_unescape(s::AbstractString)::String
+	s = replace(s, r"\\u([0-9a-fA-F]{4})" => m -> string(Char(parse(UInt16, m[3:6]; base = 16))))
+	return replace(s, "\\\"" => "\"", "\\/" => "/", "\\\\" => "\\")
+end
+
+# (commit, [(path, blob sha)]) of master, for the paths a bundle carries.
+function _bundle_source_list()
+	ref = match(r"\"sha\"\s*:\s*\"([0-9a-f]{40})\"", _gh_get("https://api.github.com/repos/$_GH_REPO/git/ref/heads/master"))
+	ref === nothing && error("GitHub did not report the master commit")
+	commit = ref[1]
+	tree = _gh_get("https://api.github.com/repos/$_GH_REPO/git/trees/$commit?recursive=1")
+	occursin(r"\"truncated\"\s*:\s*true", tree) && error("GitHub truncated the file list of $commit")
+	list = Tuple{String,String}[]
+	for m in eachmatch(r"\{[^{}]*?\"path\"\s*:\s*\"((?:[^\"\\]|\\.)*)\"[^{}]*?\"type\"\s*:\s*\"blob\"[^{}]*?\"sha\"\s*:\s*\"([0-9a-f]{40})\"[^{}]*\}", tree)
+		p = _json_unescape(m[1])
+		(any(d -> startswith(p, d), _BUNDLE_SOURCE_DIRS) || p in _BUNDLE_SOURCE_FILES) && push!(list, (p, m[2]))
+	end
+	isempty(list) && error("no source files in GitHub's list of $commit")
+	return commit, list
+end
+
+# Julia code, dialogs (.ui) and data of master onto the bundle at `root`: only the files whose git
+# blob hash differs from the local copy are downloaded.
+function _update_bundle_source!(root::String, stamp::String)
+	try
+		println("InteractiveGMT: comparing the source with GitHub master...")
+		pkg = Base.require(_PKG_ID)
+		commit, list = _bundle_source_list()
+		blob(f) = bytes2hex(Base.invokelatest(pkg.GitTools.blob_hash, f))
+		todo = [(p, sha) for (p, sha) in list if !(isfile(joinpath(root, p)) && blob(joinpath(root, p)) == sha)]
+		isempty(todo) && (println("InteractiveGMT: source already up to date."); return nothing)
+		println("InteractiveGMT: downloading $(length(todo)) changed file(s) of master $(commit[1:8])...")
+		asyncmap(todo; ntasks = 8) do (p, _)
+			f = joinpath(root, p)
+			mkpath(dirname(f))
+			GMT.Downloads.download("https://raw.githubusercontent.com/$_GH_REPO/$commit/$(_url_path(p))", f * ".new-$stamp")
+			mv(f * ".new-$stamp", f; force = true)
+		end
+		println("InteractiveGMT: source updated, $(length(todo)) file(s) replaced in $root.")
+	catch e
+		@tool_error "InteractiveGMT: source update failed -- syncing the binaries anyway." exception=(e,)
+	end
+	return nothing
+end
+
+# updated_at of one release asset (its freshness signature), nothing if GitHub cannot be asked.
+function _asset_updated_at(tag::String, asset::String)
+	body = try _gh_get("https://api.github.com/repos/$_GH_REPO/releases/tags/$tag") catch; return nothing end
+	m = match(Regex("\"name\"\\s*:\\s*\"" * asset * "\".*?\"updated_at\"\\s*:\\s*\"([^\"]+)\"", "s"), body)
+	return m === nothing ? nothing : String(m[1])
+end
+
+# Download one release archive and extract its deps/build into the bundle. A DLL this process has
+# mapped cannot be overwritten but can be renamed: those are moved aside first (swept next time).
+function _bundle_fetch!(root::String, tag::String, asset::String, stamp::String)
+	println("InteractiveGMT: downloading $asset ($tag)...")
+	arch = ".igmt-update-$stamp-" * asset          # inside root: bsdtar is handed a relative name
+	GMT.Downloads.download("https://github.com/$_GH_REPO/releases/download/$tag/$asset", joinpath(root, arch))
+	try
+		cd(root) do
+			for n in readlines(`$(_craft_tar()) -tf $arch`)
+				f = joinpath(root, strip(n))
+				(Sys.iswindows() && endswith(lowercase(f), ".dll") && isfile(f)) || continue
+				try rm(f; force = true) catch; mv(f, f * ".old-$stamp"; force = true) end
+			end
+			run(`$(_craft_tar()) -xf $arch deps/build`)
+		end
+	finally
+		rm(joinpath(root, arch); force = true)
+	end
+	return nothing
+end
+
+function _bundle_missing_modules(bdir::String)::Vector{String}
+	man = joinpath(bdir, _BUNDLE_REQUIRES)
+	isfile(man) || return String[]
+	return filter(n -> !isempty(n) && !startswith(n, "#") && !isfile(joinpath(bdir, n)), String.(strip.(readlines(man))))
+end
+
+function _sweep_old_files(dir::String)
+	isdir(dir) || return nothing
+	for f in readdir(dir; join = true)
+		occursin(".old-", basename(f)) || continue
+		try rm(f; force = true) catch e
+			@warn "InteractiveGMT: couldn't remove a leftover of an earlier update" file=f exception=e
+		end
+	end
+	return nothing
+end
+
+_read_pin(f::String)::String = isfile(f) ? String(strip(read(f, String))) : ""
+
+function _update_bundle!(root::String)
+	stamp = "$(getpid())-$(round(Int, time()))"
+	bdir  = joinpath(root, "deps", "build")
+	_sweep_old_files(bdir)
+	# The runtime the bundle HAS: its marker, else the pin it shipped with, else unknown (= whatever
+	# the source update brings: assumed current, and the module check below repairs it if not).
+	marker = joinpath(bdir, ".full_runtime_installed")
+	oldpin = _read_pin(marker)
+	isempty(oldpin) && (oldpin = _read_pin(joinpath(root, "deps", "RUNTIME_VERSION")))
+	_update_bundle_source!(root, stamp)
+	_update_bundle_binaries!(root, stamp, oldpin)
+	println("InteractiveGMT: update complete. Restart i'GMT to use the new version.")
+	return nothing
+end
+
+# The bundle's own deps/build: the runtime bundle only when the pin moved from `oldpin` (or modules
+# are missing), the dll-only zip only when its release asset is newer than the one installed.
+function _update_bundle_binaries!(root::String, stamp::String, oldpin::String)
+	bdir   = joinpath(root, "deps", "build")
+	marker = joinpath(bdir, ".full_runtime_installed")
+	newpin = _read_pin(joinpath(root, "deps", "RUNTIME_VERSION"))
+	isempty(oldpin) && (oldpin = newpin)
+	mkpath(bdir)
+	try
+		if !isempty(newpin) && newpin != oldpin
+			println("InteractiveGMT: the VTK/Qt runtime moved ($oldpin -> $newpin).")
+			_bundle_fetch!(root, newpin, _BUNDLE_FULL_ASSET, stamp)
+			rm(joinpath(bdir, ".dll_release_sig"); force = true)
+		end
+		isempty(newpin) || write(marker, newpin)
+		sigf = joinpath(bdir, ".dll_release_sig")
+		sig  = _asset_updated_at("dll-latest", _BUNDLE_LIB_ASSET)
+		if sig === nothing || _read_pin(sigf) != sig
+			_bundle_fetch!(root, "dll-latest", _BUNDLE_LIB_ASSET, stamp)
+			sig === nothing || write(sigf, sig)
+		else
+			println("InteractiveGMT: gmtvtk binaries already up to date.")
+		end
+		miss = _bundle_missing_modules(bdir)
+		if !isempty(miss) && !isempty(newpin)
+			@warn "InteractiveGMT: modules the viewer needs are missing -- fetching the runtime bundle." missing=join(miss, ", ")
+			_bundle_fetch!(root, newpin, _BUNDLE_FULL_ASSET, stamp)
+			_bundle_fetch!(root, "dll-latest", _BUNDLE_LIB_ASSET, stamp)   # the bundle's own dll is older
+		end
+	catch e
+		@tool_error "InteractiveGMT: the binary update failed." exception=(e,)
+	end
 	return nothing
 end
 
