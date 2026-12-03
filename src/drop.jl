@@ -1261,6 +1261,9 @@ function _on_load_cube_layer(scene::Ptr{Cvoid}, layer_index::Cint, use_global::C
 		_CUBE_CUR[scene] = (layer=layer_i, G=Gk, cmap=cmap, loc=loc, glob=glob, flat=flat,
 		                    useglob=(use_global != 0))
 		_cube_push_cpt(scene, chosen)
+		# The default palette's name, for the Color Bar menu. A palette applied to the cube keeps the
+		# name it was applied with (the colormap menu / the Color Palettes editor set it then).
+		pal === nothing && _set_cpt_name!(scene, "", -1, cmap)
 		_mark_cube(scene, layer_index, use_global)
 		_cube_set_title(scene, info, Gk, layer_i)
 		_snapshot_cube!(scene)
@@ -2162,6 +2165,9 @@ function _add_grid_to_scene(scene::Ptr{Cvoid}, G::GMTgrid, name; cmap=:auto, col
 	(ok != 0 && classes !== nothing) &&
 		ccall(_fn(:gmtvtk_set_grid_categorical_h), Cint, (Ptr{Cvoid}, Cstring), scene, String(name))
 	ok != 0 && _remember_object!(scene, :grid, name, G)   # Scene Objects "Save…" / File>Save can write it
+	# The palette's NAME, for the Color Bar menu. Class colours and a solid colour are not a named CPT.
+	ok != 0 && _set_cpt_name!(scene, promote ? "" : String(name), -1,
+	                          (classes !== nothing || color !== nothing) ? "" : cmap)
 	# Save Session: known file path -> store a file ref (:file); no path -> serialize the grid (:generated).
 	# `record=false` suppresses this when a higher-level tool logs its own (menu) recipe (e.g. basemap).
 	# The colormap NAME rides in the params: the C side keeps only resolved LUT nodes, so this is the
@@ -2345,6 +2351,7 @@ function _add_image_to_scene(scene::Ptr{Cvoid}, I::GMTimage, name; promote=false
 	# discrete Color Bar row (one block per pixel value). The pixels stay indices — only the texture
 	# was expanded, inside `_pixaccess_img` above.
 	(ok != 0) && _push_image_palette(scene, I, String(name))
+	(ok != 0) && _push_grey_ramp(scene, I, String(name))
 	# "Explore RGB" splits an image into its colour components, so it is offered only for one that HAS
 	# them. The viewer sees every image as an RGBA texture (grey and indexed ones expanded on the way),
 	# so only this side can tell — say it here, once, for every image that enters a window.

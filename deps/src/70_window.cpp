@@ -20331,11 +20331,15 @@ public:
 			addRefGridRow(d, rg, xmin, xmax, ymin, ymax);
 		// Seeded from the window's own grid when it has one — asking for another dataset over the
 		// area already on screen is the common case — but this dialog needs no grid at all.
+		// The boxes are LON/LAT (a remote dataset's -R): a projected window's grid limits are metres, so
+		// they cross through sceneToLonLat first — handed over raw, a UTM grid seeded "500000/600000/…".
 		if (scene && scene->gnx > 1 && scene->gny > 1) {
-			if (xmin) xmin->setText(QString::number(scene->gx0, 'g', 12));
-			if (xmax) xmax->setText(QString::number(scene->gx1, 'g', 12));
-			if (ymin) ymin->setText(QString::number(scene->gy0, 'g', 12));
-			if (ymax) ymax->setText(QString::number(scene->gy1, 'g', 12));
+			double W = scene->gx0, E = scene->gx1, S = scene->gy0, N = scene->gy1;
+			sceneToLonLat(scene, W, E, S, N);
+			if (xmin) xmin->setText(QString::number(W, 'g', 12));
+			if (xmax) xmax->setText(QString::number(E, 'g', 12));
+			if (ymin) ymin->setText(QString::number(S, 'g', 12));
+			if (ymax) ymax->setText(QString::number(N, 'g', 12));
 		}
 
 		// A code typed by hand gets the same treatment a picked one does: its boundaries appear in
@@ -20664,6 +20668,30 @@ public:
 		                              "Earth regions failed — see this window's Errors console for details.");
 	}
 };
+
+// "GMT remote dataset over this rectangle…" (a drawn rectangle's context menu, 55_lineprops.cpp).
+// NOT a second fetcher: it is THE Earth regions dialog, its Get and its `_on_earthregions` raster
+// branch, untouched. Only the region comes from elsewhere — the rectangle, crossed to lon/lat by
+// sceneToLonLat (a projected window's metres are no -R for a remote dataset) — so the blocks whose only
+// job is to NAME a region (collection/code, the map, the DCW border that needs a code) are hidden, and
+// the four Region boxes carry the rectangle. They stay editable: they are the request, as always.
+static void rectRemoteDataset(Scene *s, double w, double e, double so, double no) {
+	if (!s || !s->win) return;
+	sceneToLonLat(s, w, e, so, no);
+	auto *er = new EarthRegionsDialog(s->win, s);
+	QDialog *d = er->dlg;
+	if (!d) { delete er; return; }            // the .ui did not load: the ctor never tied `er` to a dialog
+	d->setWindowTitle("GMT remote dataset — rectangle");
+	for (const char *n : { "gb_pick", "gb_plot" })
+		if (auto *g = d->findChild<QWidget *>(n)) g->hide();
+	if (er->countryChk) { er->countryChk->setChecked(false); er->countryChk->hide(); }
+	if (auto *g = d->findChild<QGroupBox *>("gb_region")) g->setTitle("Region of the rectangle (lon/lat)");
+	er->fillRegion(w, e, so, no);
+	// The hidden blocks leave their height behind: give it back, keep the .ui's width.
+	if (d->layout()) d->layout()->activate();
+	d->resize(d->width(), d->sizeHint().height());
+	d->show();
+}
 
 // ============================================================================================
 // GADM (Geography menu) — the administrative units of a country (gadm.org), through GMT.jl's `gadm`.
@@ -31184,6 +31212,16 @@ public:
 	bool   palIsLog = false;                   // the palette itself is logarithmic (Chlor 0-10)
 	bool   loading  = false;                   // suppress re-entrant list/radio handlers
 	int    hinge_ = 0;
+	// The NAME of the palette on the strip, handed to the layer with its colours on Apply (the first
+	// row of the Color Bar menu reads it). origName_ = what the layer wore when the window was aimed at
+	// it ("Current" means exactly that); edited_ = the stretch sliders or Discretize changed the strip.
+	std::string palName_, origName_, impName_;    // impName_ = the imported .cpt file's name
+	bool   edited_ = false;
+	std::string layerCptName() const {
+		if (aquaSide_ >= 0) return std::string();   // an Aquamoto side's palette lives in the host
+		const std::string *sl = gridCptNameSlot(scene_, gridSel_);
+		return sl ? *sl : std::string();
+	}
 
 	static QHash<Scene *, ColorPalettesWindow *> &registry() {
 		static QHash<Scene *, ColorPalettesWindow *> m;
@@ -31245,6 +31283,7 @@ public:
 		haveGrid_ = scene_ && (zmax > zmin);
 		loading_ = true;                      // re-aiming the window is not the user asking for a change
 		seedZBoxes();
+		origName_ = palName_ = layerCptName();
 		palOriginal = currentLayerPalette();
 		if (palOriginal.size() >= 2) setPalette(palOriginal, NAN, NAN, 0, false);
 		loading_ = false;
@@ -31332,6 +31371,10 @@ public:
 			return;
 		}
 		gmtvtk_set_cpt_grid(scene_, gridSel_, cz.data(), crgb.data(), n);
+		// …and its NAME, so the Color Bar menu says what was applied. A stretched or discretized strip
+		// is no longer the named palette, and says so.
+		if (std::string *sl = gridCptNameSlot(scene_, gridSel_))
+			*sl = (edited_ && !palName_.empty()) ? palName_ + " (edited)" : palName_;
 	}
 	// NOTHING IS APPLIED UNTIL THE USER ASKS FOR IT. `loading_` is up while the window is seeding
 	// itself with the palette the layer ALREADY wears (the constructor's setPalette, and every
@@ -31367,6 +31410,7 @@ public:
 		std::vector<PalRGB> use = p;
 		hinge_ = hinge;
 		palIsLog = islog;
+		edited_ = false;                    // a palette just taken is the named one, not yet stretched
 		if (hinge > 0 && haveGrid_) use = palMakeCmapBat(zmin_, zmax_, hinge, use);
 		bar->setPalette(use);
 		palTop.clear();  palBot.clear();  noSlider = true;
@@ -31388,12 +31432,17 @@ public:
 		if (loading || !list || list->currentRow() < 0) return;
 		const QString name = list->currentItem()->text();
 		if (list->currentRow() == 0) {                            // "Current" / "Imported (file)"
-			const std::vector<PalRGB> &p = name.startsWith("Imported") ? palImported : palOriginal;
-			if (p.size() >= 2) setPalette(p, NAN, NAN, 0, false);
+			const bool imported = name.startsWith("Imported");
+			const std::vector<PalRGB> &p = imported ? palImported : palOriginal;
+			if (p.size() >= 2) {
+				palName_ = imported ? impName_ : origName_;
+				setPalette(p, NAN, NAN, 0, false);
+			}
 			return;
 		}
 		std::vector<PalRGB> rows;  QString info;
 		if (!palCall(QString("pal;%1;%2").arg(fam, name), rows, false, &info)) return;
+		palName_ = name.toStdString();
 		double zlo = NAN, zhi = NAN;  int hinge = 0, islog = 0;
 		const QStringList t = info.split(' ', Qt::SkipEmptyParts);
 		if (t.size() >= 4) {
@@ -31438,7 +31487,7 @@ public:
 			for (int i = val - 1; i < nc; ++i) cmap[i] = src[0];
 			for (int i = 0; i < val_t && i < nc; ++i) cmap[i] = src[nc - 1];
 		}
-		palBot = cmap;  noSlider = false;
+		palBot = cmap;  noSlider = false;  edited_ = true;
 		bar->pal = cmap;  bar->update();
 		autoApply();
 	}
@@ -31461,7 +31510,7 @@ public:
 			for (int i = val_b - 1; i < nc; ++i) cmap[i] = src[0];
 			for (int i = 0; i < val && i < nc; ++i) cmap[i] = src[nc - 1];
 		}
-		palTop = cmap;  noSlider = false;
+		palTop = cmap;  noSlider = false;  edited_ = true;
 		bar->pal = cmap;  bar->update();
 		autoApply();
 	}
@@ -31482,6 +31531,7 @@ public:
 		sldTop->setRange(1, (int)out.size());  sldTop->setValue((int)out.size());
 		sldBot->blockSignals(false); sldTop->blockSignals(false);
 		loading = true;  list->setCurrentRow(0);  loading = false;   // it is the "Current" cmap now
+		edited_ = true;
 		autoApply();
 	}
 
@@ -31494,6 +31544,7 @@ public:
 		std::vector<PalRGB> rows;  QString info;
 		if (!palCall(QString("readcpt;%1;%2").arg(useZ ? "zlevels" : "master", f), rows, false, &info)) return;
 		palImported = rows;
+		impName_ = palName_ = QFileInfo(f).fileName().toStdString();
 		double zlo = NAN, zhi = NAN;
 		const QStringList t = info.split(' ', Qt::SkipEmptyParts);
 		if (t.size() >= 2) { zlo = t[0].toDouble();  zhi = t[1].toDouble(); }
@@ -31690,10 +31741,11 @@ public:
 		seedZBoxes();
 		// "Current" = the colours the target layer is drawn with right now; with no grid to read,
 		// jet(256) — exactly what color_palettes.m falls back to.
+		origName_ = palName_ = layerCptName();
 		palOriginal = currentLayerPalette();
 		if (palOriginal.size() < 2) {
 			std::vector<PalRGB> rows;
-			if (palCall("pal;ML;jet", rows, false)) palOriginal = rows;
+			if (palCall("pal;ML;jet", rows, false)) { palOriginal = rows;  origName_ = palName_ = "jet"; }
 		}
 		list->addItem("Current");
 		tightenListRows(list);

@@ -67,6 +67,47 @@ end
 	end
 end
 
+# NOTHING IS DRAWN OUTSIDE THE DISPLAY AREA (2026-12-02, the tutorial's map showed three stations east
+# of the relief). Two halves: the dialog asks only for the MAP's part of the view (not the empty margin
+# around it), and a lon/lat point on a lon/lat window is still cut to the map — the same-system pair
+# used to skip the cut in THE crossing (crs.jl `_xform_ctx`), for every symbol, line and area alike.
+@testitem "Seismic stations: region = the map's part of the view; nothing drawn off the map" tags=[:gui] setup=[GmtvtkTest] begin
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	pump() = for _ in 1:10; sleep(0.05); IG._pump_once(); end
+	G = IG.GMT.mat2grid(Float32[i + j for j in 1:20, i in 1:20], x = collect(-10.0:9.0), y = collect(30.0:49.0),
+	                    proj4 = "+proj=longlat +datum=WGS84 +no_defs")
+	fig = IG.viz(G; title = "ZZstations off the map")
+	function box(obj)
+		buf = zeros(UInt8, 64)
+		ccall(_test_fn(:gmtvtk_toplevel_edit_text_test), Cint, (Cstring, Cstring, Ptr{UInt8}, Cint),
+		      "Seismic stations & waveforms", obj, buf, 64) == 1 || return NaN
+		return something(tryparse(Float64, unsafe_string(pointer(buf))), NaN)
+	end
+	try
+		pump()
+		@test seisstations_dialog(fig)
+		pump()
+		W, E, S, N = box("editW"), box("editE"), box("editS"), box("editN")
+		@test all(isfinite, (W, E, S, N))
+		@test -10.0 - 1e-4 <= W < E <= 9.0 + 1e-4          # inside the map, never the margin around it
+		@test 30.0 - 1e-4 <= S < N <= 49.0 + 1e-4
+		# a station east of the map is not drawn; the one on it is
+		@test IG._add_symbols!(fig.h, [-5.0, 15.0], [40.0, 40.0]; symbol = :itriangle, name = "ZZoff",
+		                       srs = IG._LONLAT, info = ["on", "off"])
+		L = IG._symbol_layer(fig.h, "ZZoff")
+		@test sum(size(D.data, 1) for D in L) == 1
+		@test isapprox(L[1].data[1, 1], -5.0; atol = 1e-9)
+		# a line leaving the map ends ON its edge
+		pieces, _, _ = IG._lines_to_window(fig.h, IG._LONLAT, [[-5.0 40.0; 15.0 40.0]])
+		@test length(pieces) == 1 && isapprox(maximum(pieces[1][:, 1]), 9.0; atol = 1e-9)
+	finally
+		IG._seisstations_do(5)
+		pump()
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), fig.h)
+	end
+end
+
 @testitem "Seismic stations: ? opens the help page, Tutorial the tutorial" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT
 	_test_fn = GmtvtkTest._test_fn

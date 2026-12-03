@@ -528,8 +528,42 @@ static void aquaSideEditorRange(Scene *s, int side, double &lo, double &hi) {
 // (ColorPalettesWindow, 70_window.cpp, port of Mirone's color_palettes.m). Only the rows that can
 // take an ARBITRARY palette pass it: a grid's Color Bar row can, Aquamoto's water/land rows cannot
 // (their colour comes from a host-composited texture built from a named cmap, see g_aquamotoSetCmap).
+// THE slot holding the palette NAME of one grid layer (gridSel = its tag, -1 = the base relief), or
+// nullptr when no such grid exists. Read by the Color Bar menu, written by gmtvtk_set_cpt_name_h and
+// the Color Palettes editor.
+static std::string *gridCptNameSlot(Scene *s, int gridSel) {
+	if (!s) return nullptr;
+	if (gridSel < 0) return &s->baseCptName;
+	for (auto &ex : s->extras)
+		if (!ex.isImage && ex.tag == gridSel) return &ex.cptName;
+	return nullptr;
+}
+
+// What a Color Bar row says is in use. A palette with no name (read out of a file, edited by hand)
+// is said to be exactly that, never left blank or guessed.
+static QString cptNameShown(const std::string &nm) {
+	return nm.empty() ? QString("custom palette") : QString::fromStdString(nm);
+}
+
+// The palette an Aquamoto side (0 water, 1 land) wears. That layer is painted by the host, which keeps
+// each side's palette (aquamoto.jl `_aqua_cmap_name`), so the name is asked of it; "" when the side
+// wears an editor palette or the host cannot answer.
+static std::string aquaSideCptName(Scene *s, int side) {
+	if (!s || !g_juliaEval) return std::string();
+	const std::string cmd = "InteractiveGMT._aqua_cmap_name(Ptr{Cvoid}(UInt(" +
+		std::to_string((unsigned long long)reinterpret_cast<uintptr_t>(s)) + ")), " + std::to_string(side) + ")";
+	std::vector<char> buf(1 << 10);
+	const int n = g_juliaEval(s, cmd.c_str(), buf.data(), (int)buf.size());
+	if (n <= 0) return std::string();
+	return QString::fromUtf8(buf.data(), std::min(n, (int)buf.size() - 1)).trimmed().toStdString();
+}
+
+// `current` (optional): the name of the palette the layer WEARS NOW. Given, it is the menu's first
+// row (a plain label, not an action) and the matching quick-list entry is ticked. nullptr = a menu
+// with no layer behind it (the group recolour), which has no single palette to name.
 static void chooseColormap(Scene *s, const QPoint &gp, std::function<void(const QString&)> apply,
-                           std::function<void()> more = nullptr, std::function<void()> labels = nullptr) {
+                           std::function<void()> more = nullptr, std::function<void()> labels = nullptr,
+                           const QString *current = nullptr) {
 	if (!s || !apply) return;
 	static const char *kMaps[] = {
 		"viridis", "turbo", "jet", "hot", "haxby", "geo", "relief", "rainbow",
@@ -537,9 +571,21 @@ static void chooseColormap(Scene *s, const QPoint &gp, std::function<void(const 
 		"ndvi",                                    // iGMT's own: data/cpt/ndvi.cpt (cpt.jl _cmap_arg)
 	};
 	QMenu m(s->win);
+	if (current) {
+		auto *head = new QWidgetAction(&m);
+		auto *lab = new QLabel("In use: <b>" + current->toHtmlEscaped() + "</b>", &m);
+		lab->setContentsMargins(8, 4, 8, 4);
+		head->setDefaultWidget(lab);
+		m.addAction(head);
+		m.addSeparator();
+	}
 	for (const char *nm : kMaps) {
 		const QString q = QString::fromLatin1(nm);
-		m.addAction(q, [apply, q]() { apply(q); });
+		QAction *a = m.addAction(q, [apply, q]() { apply(q); });
+		if (current && q.compare(*current, Qt::CaseInsensitive) == 0) {
+			a->setCheckable(true);
+			a->setChecked(true);
+		}
 	}
 	m.addSeparator();
 	m.addAction("Custom…", [s, apply]() {
@@ -3584,6 +3630,8 @@ static void rebuildSceneObjects(Scene *s) {
 		            if (gridSel >= 0)
 		                for (auto &ex : s->extras)
 		                    if (!ex.isImage && ex.tag == gridSel) { zmn = ex.zmin; zmx = ex.zmax; break; }
+		            const std::string *slot = gridCptNameSlot(s, gridSel);
+		            const QString inUse = cptNameShown(slot ? *slot : std::string());
 		            chooseColormap(s, g, [s, gridSel](const QString &nm) { applyColormap(s, nm, gridSel); },
 		                           [s, gridSel, zmn, zmx]() { showColorPalettes(s, gridSel, zmn, zmx); },
 		                           [s, gridSel]() {
@@ -3593,21 +3641,41 @@ static void rebuildSceneObjects(Scene *s) {
 		                                       if (!ex.isImage && ex.tag == gridSel) return &ex.barLab;
 		                                   return nullptr;
 		                               }, [s]() { refreshGridColorbar(s); });
-		                           });
+		                           }, &inUse);
 		        },
 		        "Show / hide this grid's colorbar · left-click the label to choose a colormap or set its labels");
 	};
 	// An INDEXED image's palette legend row. The same Color Bar row a grid group gets — same flag
 	// semantics, same refreshGridColorbar — minus the colormap chooser: this palette IS the image's
 	// data (its class colours), not a ramp to be swapped for another. Its labels are set the same way.
-	auto paletteRow = [&](PaletteLegend *pl) {
+	// A GREY RAMP (pl->ramp: a single-band quantity drawn grey, e.g. a Landsat band) is not classes: its
+	// row gets the SAME colormap menu a grid's Color Bar has, "In use" included, and a pick recolours the
+	// image's own values through that CPT (host `_recolor_image`).
+	auto paletteRow = [&](PaletteLegend *pl, const std::string &imgName) {
 		makeRow("Color Bar", IC_ColorBar, pl->show,
 		        [s, pl](bool on) { pl->show = on; refreshGridColorbar(s); },
-		        [s, pl](const QPoint &g) {
-		            QMenu m(s->win);
+		        [s, pl, imgName](const QPoint &g) {
 		            auto dlg = [s, pl]() {
 		                colorbarLabelsDialog(s, [pl]() { return &pl->lab; }, [s]() { refreshGridColorbar(s); });
 		            };
+		            if (pl->ramp) {
+		                const QString inUse = cptNameShown(pl->cptName);
+		                chooseColormap(s, g, [s, imgName](const QString &cm) {
+		                    if (!g_juliaEval || cm.isEmpty()) return;
+		                    QString en = QString::fromStdString(imgName);
+		                    en.replace("\\", "\\\\").replace("\"", "\\\"");
+		                    QString ec = cm;
+		                    ec.replace("\\", "\\\\").replace("\"", "\\\"");
+		                    const std::string cmd = "InteractiveGMT._recolor_image(Ptr{Cvoid}(UInt(" +
+		                        std::to_string((unsigned long long)reinterpret_cast<uintptr_t>(s)) + ")), \"" +
+		                        en.toStdString() + "\", \"" + ec.toStdString() + "\")";
+		                    std::vector<char> buf(1 << 12);
+		                    const int n = g_juliaEval(s, cmd.c_str(), buf.data(), (int)buf.size());
+		                    if (n < 0) sceneLogError(s, QString::fromUtf8(buf.data(), -n));
+		                }, nullptr, dlg, &inUse);
+		                return;
+		            }
+		            QMenu m(s->win);
 		            m.addAction("Labels…", dlg);
 		            m.addAction("Fonts…", dlg);
 		            m.exec(g);
@@ -3640,6 +3708,7 @@ static void rebuildSceneObjects(Scene *s) {
 		makeRow("Color Bar water", IC_ColorBar, vis,
 		        [s](bool on) { s->surfShowBar = on; if (on) s->aquaShowWater = true; refreshGridColorbar(s); sceneQueueRebuildObjects(s); },
 		        [s](const QPoint &g) {
+		            const QString inUse = cptNameShown(aquaSideCptName(s, 0));
 		            chooseColormap(s, g, [s](const QString &nm) {
 		                if (g_aquamotoSetCmap) g_aquamotoSetCmap(s, 0, nm.toUtf8().constData());
 		            },
@@ -3651,7 +3720,8 @@ static void rebuildSceneObjects(Scene *s) {
 		                    showColorPalettesAquaSide(s, 0, lo, hi); },
 		            // the water bar is the base layer's: its labels are the base's
 		            [s]() { colorbarLabelsDialog(s, [s]() { return &s->surfBarLab; },
-		                                         [s]() { refreshGridColorbar(s); }); });
+		                                         [s]() { refreshGridColorbar(s); }); },
+		            &inUse);
 		        },
 		        "Show / hide the Water colorbar · checking it switches to Shade Water · left-click the label to choose a colormap");
 	};
@@ -3660,6 +3730,7 @@ static void rebuildSceneObjects(Scene *s) {
 		makeRow("Color Bar Land", IC_ColorBar, vis,
 		        [s](bool on) { s->aquaLandShowBar = on; if (on) s->aquaShowWater = false; refreshGridColorbar(s); sceneQueueRebuildObjects(s); },
 		        [s](const QPoint &g) {
+		            const QString inUse = cptNameShown(aquaSideCptName(s, 1));
 		            chooseColormap(s, g, [s](const QString &nm) {
 		                if (g_aquamotoSetCmap) g_aquamotoSetCmap(s, 1, nm.toUtf8().constData());
 		            },
@@ -3672,7 +3743,8 @@ static void rebuildSceneObjects(Scene *s) {
 		                        vtkSmartPointer<vtkScalarsToColors> lut = s->aquaLandBar->GetLookupTable();
 		                        buildAquaLandColorbar(s, lut, s->aquaLandBarLo, s->aquaLandBarHi);
 		                        refreshGridColorbar(s);
-		                    }); });
+		                    }); },
+		            &inUse);
 		        },
 		        "Show / hide the Land colorbar · checking it switches to Shade Land · left-click the label to choose a colormap");
 	};
@@ -3911,7 +3983,7 @@ static void rebuildSceneObjects(Scene *s) {
 			        for (vtkActor *a : surfActors(s)) a->SetVisibility(on ? 1 : 0);
 		        }, nullptr,
 		        "Right-click for properties (save / remove)", imgMenu);
-		if (s->palette.n > 0) paletteRow(&s->palette);
+		if (s->palette.n > 0) paletteRow(&s->palette, s->surfName);
 		axesRow(&s->baseAxes);                             // the primary IMAGE's OWN set
 		sourceFileRows(s->surfName);
 		endGroup();
@@ -3947,7 +4019,7 @@ static void rebuildSceneObjects(Scene *s) {
 			        [s, a](const QPoint &g) { imageObjectMenu(s, a, g); },
 			        "Left- or right-click for image properties (incl. Save)",
 			        [s, a](const QPoint &g) { imageObjectMenu(s, a, g); });
-			if (ex.palette.n > 0) paletteRow(&ex.palette);
+			if (ex.palette.n > 0) paletteRow(&ex.palette, ex.name);
 			axesRow(&ex.ax);                         // THIS image's OWN set
 		} else {                                           // dropped grid group — header mirrors the surface handle
 			vtkProp3D *a = ex.actor.Get();

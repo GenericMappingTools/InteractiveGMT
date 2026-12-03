@@ -240,7 +240,9 @@ function _euler_rotate(scene::Ptr{Cvoid}, d::Dict{String,String})::Cint
 			end
 		end
 	end
-	added == 0 && error("nothing was added to the window")
+	# Nothing is drawn outside the display area: a result that lands wholly off the map is cut away
+	# entirely, so say THAT, not a bare "nothing added".
+	added == 0 && error("nothing was added: the result falls outside this map")
 	# The new group must be VISIBLE as a group, not hidden inside a folded row.
 	ccall(_fn(:gmtvtk_unfold_scene_objects_h), Cvoid, (Ptr{Cvoid},), scene)
 	_euler_result(cmd)

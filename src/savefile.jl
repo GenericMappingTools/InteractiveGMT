@@ -56,6 +56,22 @@ function _remember_object!(scene::Ptr{Cvoid}, kind::Symbol, name, data)
 	return data
 end
 
+# A name no object of `scene` carries yet: `name` itself, else "name 2", "name 3", ... A raster's NAME is
+# its handle's key everywhere -- the Scene Objects row, its own axes set (axesForName), the re-frame
+# `_adopt_derived!` aims, Save -- so two rasters under one name share every lookup. Found 2026-12-02: two
+# crops of one Base Map were both "<map> (cropped)"; the second's re-frame landed on the FIRST's axes set,
+# and removing the first took the axes framed to the second while the other set stayed on screen.
+function _unique_object_name(scene::Ptr{Cvoid}, name::AbstractString)::String
+	have = Set(t[2] for t in get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[]))
+	n = String(name)
+	n in have || return n
+	k = 2
+	while "$(n) $(k)" in have
+		k += 1
+	end
+	return "$(n) $(k)"
+end
+
 # Drop any remembered (kind,name) entries for `scene` — the Julia-side half of "replace, don't pile
 # up" for a re-run under the same name (e.g. RTP3D recomputing "North component"): the C++ actor is
 # removed via `gmtvtk_remove_grid_h`, and THIS drops the stale GMTgrid/GMTimage reference so nothing

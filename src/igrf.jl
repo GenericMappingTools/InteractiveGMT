@@ -81,6 +81,7 @@ function _on_igrf_grid(scene::Ptr{Cvoid}, cparams::Cstring)::Cvoid
 			  cz, crgb, Cint(ncolor), C_NULL, Cint(0), Cint(0), Cint(0), Cint(0), String(title), zlay)
 		ok == 0 && @warn "IGRF grid: window closed, grid not added"
 		if ok != 0
+			_set_cpt_name!(scene, promote ? "" : title, -1, cmap)   # its palette's name, for the Color Bar menu
 			_remember_object!(scene, :grid, title, G)
 			# SACRED_LAW.md derived-variable display + axes laws, in the ONE shared transition
 			# (`_adopt_derived!`, grid.jl): starts CHECKED (`gmtvtk_add_surface_h` itself always adds a

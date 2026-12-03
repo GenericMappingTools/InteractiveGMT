@@ -18,15 +18,36 @@ function grid()
 	                proj4 = "+proj=longlat +datum=WGS84")
 end
 
+# A map WIDE enough to hold the rotated / reconstructed lines: nothing is drawn outside the display
+# area, so a rotation that leaves the small grid above is cut away (asserted on its own below).
+function wide()
+	IG.GMT.mat2grid(zeros(Float32, 51, 81); x = collect(range(-60.0, 20.0, length = 81)),
+	                y = collect(range(10.0, 60.0, length = 51)), proj4 = "+proj=longlat +datum=WGS84")
+end
+
 const LINE = [-9.5 36.5; -9.0 37.0; -8.5 37.5; -8.0 38.0]
 
 send(h, kv) = IG._on_euler(h, Base.unsafe_convert(Cstring, Base.cconvert(Cstring, join(kv, "\n")))) |> (r -> IG._errored(r, "Euler rotations|Plate calculator|Compute Euler pole"))
 
 end # @testmodule
 
+@testitem "Euler: a rotation that lands off the map draws nothing (nothing outside the display area)" tags=[:gui] setup=[Plates] begin
+	IG = InteractiveGMT
+	f = viz(Plates.grid())                                   # -10..-6 / 36..39: the rotated line misses it
+	IG._add_dataset_to_scene(f.h, IG.GMT.mat2ds(Plates.LINE), "testline")
+	ref = IG.GMT.gmt("backtracker -E-40.8/32.8/-12.9 -Db -Q1", Plates.LINE)
+	R = (isa(ref, Vector) ? ref[1].data : ref.data)
+	@test !any(r -> -10 <= R[r, 1] <= -6 && 36 <= R[r, 2] <= 39, 1:size(R, 1))   # the premise: wholly off
+	@test Plates.send(f.h, ["op=rotate", "target=testline", "usepole=1", "polelon=-40.8",
+	                        "polelat=32.8", "poleang=-12.9", "revert=0", "geodetic=0",
+	                        "polesfile=", "ages=", "showcmd=0"]) == 0
+	@test isempty(IG._euler_segments(f.h, "testline rot -40.8/32.8/-12.9"))
+	@test IG._euler_segments(f.h, "testline")[1] ≈ Plates.LINE  # the source is untouched
+end
+
 @testitem "Euler: a line rotated by one finite pole is backtracker's own answer" tags=[:gui] setup=[Plates] begin
 	IG = InteractiveGMT
-	f = viz(Plates.grid())
+	f = viz(Plates.wide())
 	IG._add_dataset_to_scene(f.h, IG.GMT.mat2ds(Plates.LINE), "testline")
 	@test IG._euler_segments(f.h, "testline")[1] ≈ Plates.LINE
 
@@ -53,7 +74,7 @@ end
 	129.90000\t68.00000\t37.0\t 0.0\t-7.8000
 	""")
 	try
-		f = viz(Plates.grid())
+		f = viz(Plates.wide())
 		IG._add_dataset_to_scene(f.h, IG.GMT.mat2ds(Plates.LINE), "isoc")
 		@test Plates.send(f.h, ["op=rotate", "target=isoc", "usepole=0", "polesfile=$stg",
 		                        "ages=37,53", "agelabels=", "revert=0", "geodetic=0", "showcmd=0"]) == 1
@@ -77,9 +98,9 @@ end
 
 @testitem "Euler: Geodetic Lats changes the answer, and is GMT's own conversion" tags=[:gui] setup=[Plates] begin
 	IG = InteractiveGMT
-	f = viz(Plates.grid())
+	f = viz(Plates.wide())
 	IG._add_dataset_to_scene(f.h, IG.GMT.mat2ds(Plates.LINE), "testline")
-	pole = ["polelon=-40.8", "polelat=32.8", "poleang=-12.9"]
+	pole =["polelon=-40.8", "polelat=32.8", "poleang=-12.9"]
 	@test Plates.send(f.h, ["op=rotate", "target=testline", "usepole=1", pole...,
 	                        "geodetic=0", "revert=0", "polesfile=", "ages=", "showcmd=0"]) == 1
 	@test Plates.send(f.h, ["op=rotate", "target=testline", "usepole=1", pole...,
@@ -97,8 +118,8 @@ end
 
 @testitem "Euler: several lines rotate in one go" tags=[:gui] setup=[Plates] begin
 	IG = InteractiveGMT
-	f = viz(Plates.grid())
-	other = [-9.8 36.2; -9.2 36.9; -8.6 37.4]
+	f = viz(Plates.wide())
+	other =[-9.8 36.2; -9.2 36.9; -8.6 37.4]
 	IG._add_dataset_to_scene(f.h, IG.GMT.mat2ds(Plates.LINE), "lineA")
 	IG._add_dataset_to_scene(f.h, IG.GMT.mat2ds(other), "lineB")
 	@test Plates.send(f.h, ["op=rotate", "target1=lineA", "target2=lineB", "usepole=1",

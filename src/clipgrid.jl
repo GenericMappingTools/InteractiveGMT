@@ -155,15 +155,17 @@ function _on_clipgrid(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 		# faithful iGMT equivalent is to recolour the EXISTING surface across [below,above] and leave
 		# the grid untouched (making a "new grid" here was wrong: with Below/Above prefilled to the
 		# grid's own min/max nothing lay outside them, so the clip was a no-op and the result equalled
-		# the original). Uses the SAME primitive the colorbar chooser uses (gmtvtk_set_cpt via
-		# _cpt_nodes_range), with the grid's current default palette so only the contrast changes.
+		# the original). The LAYER ON DISPLAY is the one stretched — the same one `G` above is — and it
+		# keeps the palette it WEARS: its own nodes re-ranged onto [below,above] (gmtvtk_stretch_cpt_h,
+		# through the one per-layer recolour). It used to rebuild the DEFAULT palette and push it with
+		# gmtvtk_set_cpt, which only ever reaches the base: a stretch asked for on a second grid
+		# recoloured the grid under it, and threw away whatever palette the user had picked.
 		if stretch
 			(above > below) || error("Stretch histogram needs Above > Below.")
-			cmap = _default_cmap(G)
-			cz, crgb, n = _cpt_nodes_range(below, above, cmap)
-			n < 2 && error("Stretch: makecpt failed for colormap $cmap")
-			ccall(_fn(:gmtvtk_set_cpt), Cvoid, (Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Cint),
-			      scene, cz, crgb, Cint(n))
+			tag = ccall(_fn(:gmtvtk_active_grid_tag_h), Cint, (Ptr{Cvoid},), scene)
+			tag == -2 && error("No grid on display in this window")
+			ccall(_fn(:gmtvtk_stretch_cpt_h), Cint, (Ptr{Cvoid}, Cint, Cdouble, Cdouble),
+			      scene, tag, below, above) == 1 || error("Stretch: this grid has no palette to stretch")
 			return Cint(1)
 		end
 
@@ -203,6 +205,7 @@ function _on_clipgrid(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 			_viewer_log_error(scene, "Clip Grid: window closed, grid not added")
 			return Cint(0)
 		end
+		_set_cpt_name!(scene, promote ? "" : title, -1, :turbo)   # its palette's name, for the Color Bar menu
 		_remember_object!(scene, :grid, title, G2)
 		# SACRED_LAW.md derived-variable display + axes laws (same tail as _on_rtp3d), in the ONE shared
 		# transition: clipped grid CHECKED, every other layer UNCHECKED whatever its kind, axes+camera

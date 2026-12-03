@@ -25,6 +25,38 @@ function _ds_kind(D::GMTdataset)
 	(size(D.data, 1) >= 4 && @views D.data[1, 1:2] == D.data[end, 1:2]) ? :polys : :points
 end
 
+# ── iview typed in a window's own Julia Console lands IN THAT WINDOW ─────────────────────────────
+# A grid or image `iview`ed from the console of an iGMT window goes into that window, not a new one,
+# when the window is EMPTY or already shows data in the SAME referencing system (user's order,
+# 2026-12-02, met in the Seismic stations tutorial: `iview(G)` in a launcher's console opened a second
+# window). It enters through the door a dropped file uses -- `_drop_into` + `_adopt_new_element` -- so
+# it is promoted into an empty window, or becomes a new layer with its OWN axes (SACRED_LAW.md
+# raster-own-axes law). Another system, or keyword options (which only the window builders take), and
+# it opens its own window as before. `_CONSOLE_SCENE` is set by the console for a TYPED command only
+# (console.jl), so code a tool runs through the console never lands anywhere new.
+const _CONSOLE_SCENE = Ref{Ptr{Cvoid}}(C_NULL)
+
+# A raster's own system: its proj4/WKT/EPSG; lon/lat when it says it is geographic; else "" (nobody's).
+function _raster_srs(X)::String
+	s = !isempty(X.proj4) ? X.proj4 : !isempty(X.wkt) ? X.wkt : X.epsg != 0 ? "EPSG:$(X.epsg)" : ""
+	!isempty(s) && return s
+	return (hasproperty(X, :geog) && X.geog > 0) ? _LONLAT : ""
+end
+
+function _into_console_window(X, kwargs)
+	scene = _CONSOLE_SCENE[]
+	(scene == C_NULL || !isempty(kwargs)) && return nothing
+	ccall(_fn(:gmtvtk_is_alive), Cint, (Ptr{Cvoid},), scene) == 0 && return nothing
+	fig = something(get(_FIGREG, scene, nothing), QtEmpty(scene))   # the window's own handle, as viz() gave it
+	empty = _rs_empty(scene)
+	empty || _same_srs(_window_srs(scene), _raster_srs(X)) || return nothing
+	t = strip(String(X.title))
+	name = _unique_object_name(scene, isempty(t) ? (X isa GMTgrid ? "Grid" : "Image") : t)
+	_drop_into(scene, X, name; promote = empty) === false && return nothing
+	_adopt_new_element(scene, name, X)
+	return fig
+end
+
 """
 	viz(x; kwargs...)   # alias: iview
 
@@ -47,11 +79,21 @@ viewer window — to open it in a new window.
 E.g. `viz("torus")`, `viz(GMT.peaks())`, `viz(poly_dataset)`, `viz(torus(R=6))`, `viz()`.
 Line geometry has no standalone window here — overlay it on a grid with [`add!`](@ref) instead.
 """
-viz(G::GMTgrid; kwargs...) = (_kwcheck(:viz, _view_grid, Tuple{GMTgrid}, kwargs); _view_grid(G; kwargs...))
+function viz(G::GMTgrid; kwargs...)
+	f = _into_console_window(G, kwargs)                    # typed in a window's console: that window
+	f === nothing || return f
+	_kwcheck(:viz, _view_grid, Tuple{GMTgrid}, kwargs)
+	return _view_grid(G; kwargs...)
+end
 
 viz(fv::GMTfv; kwargs...) = (_kwcheck(:viz, _view_fv, Tuple{GMTfv}, kwargs); _view_fv(fv; kwargs...))   # color=true -> faceted z + matching bar
 
-viz(I::GMTimage; kwargs...) = (_kwcheck(:viz, _view_image, Tuple{GMTimage}, kwargs); _view_image(I; kwargs...))   # bare image -> flat top-down map
+function viz(I::GMTimage; kwargs...)                     # bare image -> flat top-down map
+	f = _into_console_window(I, kwargs)                    # typed in a window's console: that window
+	f === nothing || return f
+	_kwcheck(:viz, _view_image, Tuple{GMTimage}, kwargs)
+	return _view_image(I; kwargs...)
+end
 
 # `xy` forces the routing: xy=true -> X,Y tool, xy=false -> the 3-D map path; the default (nothing)
 # auto-routes a plain 2-col non-geographic table to the X,Y tool (see _is_xy_table).

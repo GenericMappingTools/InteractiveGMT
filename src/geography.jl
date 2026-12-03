@@ -716,6 +716,7 @@ function _earthtide_grid(scene, start, comp, inc=0.5)
 		_viewer_log_error(scene, "Earth Tides: window closed, grid not added")
 		return
 	end
+	_set_cpt_name!(scene, promote ? "" : title, -1, :turbo)   # its palette's name, for the Color Bar menu
 	_remember_object!(scene, :grid, title, G)
 	_adopt_derived!(scene, title, G)      # the ONE derived-variable transition (grid.jl)
 	return

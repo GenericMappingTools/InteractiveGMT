@@ -130,6 +130,9 @@ const _TEST_SYMBOLS = (
 	:gmtvtk_set_grid_pin_callbacks,   # NOT test-only -- mirrored: a grid handle released inside this dll unpins too
 	:gmtvtk_cloud_select_box_test,    # a Shift+left-drag box over a point cloud (rbAreaPick), as the mouse ends one
 	:gmtvtk_line_menu_click_test,     # a line's right-click menu, its item clicked with the mouse (under the menu's grab)
+	:gmtvtk_rect_add_test,            # a finished rectangle, through the draw tool's own constructor (polyFinalize)
+	:gmtvtk_set_lonlat_box_callback,  # NOT test-only -- mirrored: a projected window's region -> lon/lat (sceneToLonLat)
+	:gmtvtk_toplevel_edit_text_test,  # a dialog line edit's text, by window title + objectName
 	:gmtvtk_combo_index_test,         # a dialog combo's current index
 	:gmtvtk_widget_screen_test, :gmtvtk_objrow_screen_test, :gmtvtk_popup_item_screen_test, :gmtvtk_active_window_test, :gmtvtk_popup_autoclick_os_test, :gmtvtk_autoclick_trace_test, :gmtvtk_overlay_point_screen_test,  # screen positions + a real click inside a menu, for REAL-mouse tests
 	:gmtvtk_scene_remove_surface_test, # the base row's Remove (sceneRemoveSurface)
@@ -151,6 +154,7 @@ const _TEST_SYMBOLS = (
 	:gmtvtk_nodegraph_step_test,      # the script graph: a step added (Add step menu, a box's menu, a drop) or removed
 	:gmtvtk_set_remotes_callback,     # NOT test-only -- mirrored: this dll's Remote sensing dialogs call Julia too
 	:gmtvtk_colorbar_labels_test,     # a Color Bar row clicked, "Labels…" picked, its dialog filled
+	:gmtvtk_colorbar_menu_head_test,  # a Color Bar row clicked: its menu's first row (the CPT in use) + ticked entry
 	:gmtvtk_colorbar_fonts_test,      # the fonts the bar on screen is drawn with, off its own text actors
 	:gmtvtk_colorbar_fonts_set_test,  # the bar's fonts set through its row's "Fonts…" or a right-click on it
 )

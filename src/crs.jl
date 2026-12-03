@@ -215,16 +215,26 @@ function _register_lonlat_box()
 end
 
 # Everything a crossing from `src` into this window needs, worked out once per call: both systems,
-# the window's footprint in ITS units (`frame`) and in the DATA's (`box`). `nothing` = no crossing
-# (same system, or either side unreferenced). A window with no raster yet has no footprint: then
-# nothing is cut, only transformed.
+# the window's footprint in ITS units (`frame`) and in the DATA's (`box`). `nothing` = nothing to do
+# (either side unreferenced, or the same system over a window with no raster yet). A window with no
+# raster yet has no footprint: then nothing is cut, only transformed.
+#
+# THE SAME SYSTEM IS STILL CUT. Nothing is ever drawn outside the display area — "on top of the map"
+# means BOUNDED by it, whatever system the data came in. This used to return `nothing` for a same-system
+# pair, so a lon/lat catalog on a lon/lat grid skipped the cut altogether and every point the query
+# returned was drawn, the ones beyond the grid's edge included (Seismic stations tutorial, 2026-12-02:
+# three stations east of the relief). `same` = no transform, only the cut.
 function _xform_ctx(scene::Ptr{Cvoid}, src::AbstractString)
 	dst = _window_srs(scene)
-	(isempty(src) || isempty(dst) || _same_srs(src, dst)) && return nothing
+	(isempty(src) || isempty(dst)) && return nothing
+	same = _same_srs(src, dst)
 	f = _seis_display_frame(scene)
-	f === nothing && return (src = String(src), dst = dst, frame = nothing, box = nothing)
-	return (src = String(src), dst = dst, frame = f, box = _box_to(dst, src, f...))
+	f === nothing && return same ? nothing : (src = String(src), dst = dst, frame = nothing, box = nothing, same = false)
+	return (src = String(src), dst = dst, frame = f, box = same ? f : _box_to(dst, src, f...), same = same)
 end
+
+# The crossing's transform: THE transform (`_srs_xy`), or the points as they are for a same-system pair.
+_ctx_xy(ctx, M::Matrix{Float64}) = ctx.same ? copy(M) : _srs_xy(M, ctx.src, ctx.dst)
 
 # The window's footprint as a box in system `src` (the frame itself when no crossing is needed), or
 # nothing when it shows no raster. What a catalog in `src` is CROPPED with.
@@ -264,7 +274,7 @@ function _to_window(scene::Ptr{Cvoid}, src::AbstractString, x, y)
 	ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box[1])
 	cand = ctx.box === nothing ? collect(1:n) : [i for i in 1:n if _inbox(M[i, 1], M[i, 2], ctx.box)]
 	isempty(cand) && return (Float64[], Float64[], Int[])
-	Q = _srs_xy(M[cand, :], ctx.src, ctx.dst)
+	Q = _ctx_xy(ctx, M[cand, :])
 	ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame[1])
 	keep = ctx.frame === nothing ? collect(1:length(cand)) :
 	       [k for k in 1:length(cand) if _inbox(Q[k, 1], Q[k, 2], ctx.frame)]
@@ -298,7 +308,7 @@ function _lines_to_window(scene::Ptr{Cvoid}, src::AbstractString, mats::Abstract
 	end
 	isempty(pieces) && return (pieces, owner, rowsrc)
 	# ONE transform call for every vertex of every piece.
-	Q = _srs_xy(reduce(vcat, [p[:, 1:2] for p in pieces]), ctx.src, ctx.dst)
+	Q = _ctx_xy(ctx, Matrix{Float64}(reduce(vcat, [p[:, 1:2] for p in pieces])))
 	ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame[1])
 	k = 0
 	for p in pieces
@@ -387,7 +397,7 @@ function _polys_to_window(scene::Ptr{Cvoid}, src::AbstractString, rings::Abstrac
 		ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box[1])
 		parts = ctx.box === nothing ? [M] : _clip_poly_rect(M, ctx.box)
 		for P in parts
-			Q = _srs_xy(P, ctx.src, ctx.dst)
+			Q = _ctx_xy(ctx, P)
 			ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame[1])
 			append!(out, ctx.frame === nothing ? [Q] : _clip_poly_rect(Q, ctx.frame))
 		end

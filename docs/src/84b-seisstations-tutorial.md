@@ -44,14 +44,15 @@ the area on screen. Fill in:
 | Start (UTC) | `2025-07-29 23:20:00` | a few minutes before the earthquake |
 | End (UTC) | `2025-07-30 00:20:00` | one hour later |
 
-Press **Find stations**. Nine stations come back, with twelve channel epochs: ANMO and TUC each have
-more than one location code (two seismometers side by side, `00` and `10`).
+Press **Find stations**. Six stations come back, with nine channel epochs: ANMO and TUC have more than
+one location code — seismometers side by side, `00` and `10` at ANMO, `00`, `10` and `60` at TUC.
 
 ![The dialog after Find stations](assets/seis_dialog.png)
 
 The stations are plotted on the map as red triangles, in one row of Scene Objects, *Seismic stations
-(earthscope)*. Hover a triangle to see its name and channels. Three of them lie east of the grid: the
-region was taken from the view, which is wider than the grid itself.
+(earthscope)*. Hover a triangle to see its name and channels. The region is the part of the MAP on
+screen — here the whole relief, -112/-100/30/40 — never the empty margin around it, so every station
+found lies on the map.
 
 ![The stations of the IU and US networks over the relief](assets/seis_stations_map.png)
 

@@ -697,6 +697,12 @@ struct PaletteLegend {
 	// Optional NAMES of the pixel values (gmtvtk_image_set_class_names_h), entry k = value k: the short
 	// one labels value k's block on the colour bar, the long one goes into the hover readout.
 	std::vector<std::string> shortName, longName;
+	// A GREY RAMP (a single-band quantity drawn grey: a 16-bit satellite band, a thermal channel), not
+	// class colours: its Color Bar row offers the colormaps a grid's does, `cptName` is the one in use,
+	// and `greySrc` is the image's own one-byte texture input, kept to colour from (and to put back).
+	bool ramp = false;
+	std::string cptName;
+	vtkSmartPointer<vtkImageData> greySrc;
 };
 
 // ============================ AxesSet =======================================
@@ -1123,6 +1129,11 @@ struct ExtraObj {
 	// on the extra, "Shaded image (2-D)" could only ever act on the base, which is why it sat greyed
 	// out on any window whose displayed grid was not the base one.
 	std::vector<double> cz, crgb;
+	// The NAME of the palette those nodes came from ("turbo", "geo", a Color Palettes entry), shown on
+	// the first row of the Color Bar's colormap menu. Set by whoever puts a palette on the layer
+	// (gmtvtk_set_cpt_name_h from the host, the Color Palettes editor here); "" = a palette with no
+	// name (one read out of a data file, one edited by hand).
+	std::string cptName;
 	bool   showBar = true;                   // user wants this grid's colorbar shown (when it is active)
 	BarLabels barLab;                        // its colorbar's axis labels
 	LayerShade look;                         // THIS grid's own lighting + shading set (see LayerShade)
@@ -1916,6 +1927,7 @@ struct Scene {
 	// Base grid's CPT (control nodes) + geographic flag, kept so the Shading dock can rebuild the base as
 	// a flat IMAGE or a real SURFACE on demand (rebuildBaseFromStored) from s->gridZ without the host.
 	std::vector<double> baseCz, baseCrgb;
+	std::string baseCptName;                 // the base grid's palette name (ExtraObj::cptName's twin)
 	int    baseGeog = 0;
 	// Hi-res zoom detail tile: on camera-settle a sharper texture of just the visible region is baked and
 	// laid over the base drape, so a deep zoom is crisp without paying for it during scrubbing.
@@ -6681,6 +6693,10 @@ static void sceneReframeToContent(Scene *s);
 // next to the view-mode switch it goes through). Called from EVERY removal site.
 static void sceneResetToGroundState(Scene *s);
 
+// Point a raster's own set at its own limits and pin the view to it (defined in 90_c_api.cpp).
+static void sceneReframeSet(Scene *s, AxesSet *A, double x0, double x1, double y0, double y1,
+                            double z0, double z1, int geog, int keepMargin, int moveCamera);
+
 static void sceneClearViewOverride(Scene *s) {
 	if (!s || !s->viewBoundsOverride) return;
 	s->viewBoundsOverride = false;
@@ -6730,7 +6746,27 @@ static void sceneAfterObjectRemoved(Scene *s) {
 		}
 		if (!restored && hasBase) baseLayerSetVisible(s, true);
 	}
-	sceneClearViewOverride(s);
+	// (2) THE FRAME, released only when ITS OWNER is gone. The pin belongs to one raster
+	//     (viewBoundsOwner). Removing ANOTHER layer used to release it anyway, so the raster still on
+	//     screen fell back to the base's bounds: two crops of one Base Map, the first removed, and the
+	//     second's box spanned the whole map (2026-12-02, SACRED_LAW.md raster-own-axes law). When the
+	//     owner itself went and an extra is what the window now shows, the pin passes to THAT extra's
+	//     own set, framed by its own limits; with nothing but the base (or nothing) left, released.
+	if (s->viewBoundsOverride) {
+		bool ownerAlive = false;
+		if (s->viewBoundsOwner == kAxesOwnerBase) ownerAlive = hasBase;
+		else for (auto &ex : s->extras) if (ex.tag == s->viewBoundsOwner) { ownerAlive = true; break; }
+		if (!ownerAlive) {
+			AxesSet *act = axesForActive(s);
+			const ExtraObj *actEx = nullptr;
+			for (auto &ex : s->extras) if (act == &ex.ax) { actEx = &ex; break; }
+			if (actEx)
+				sceneReframeSet(s, act, act->x0, act->x1, act->y0, act->y1, act->z0, act->z1, act->geog,
+				                actEx->isImage ? 1 : 0, 1);   // images keep their label margin, as at their birth
+			else
+				sceneClearViewOverride(s);
+		}
+	}
 	// (3) GROUND STATE. Nothing left to show -> the window is a fresh empty launcher again, body mode
 	//     and vertical exaggeration included (no-ops while any raster survives).
 	sceneResetToGroundState(s);

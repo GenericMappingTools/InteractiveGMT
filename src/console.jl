@@ -230,6 +230,9 @@ function _console_eval_run(scene::Ptr{Cvoid}, cmd::Cstring, buf::Ptr{UInt8}, cap
 	# stderr always through the file route: GMT's usage text, warnings and errors are written there.
 	est, enote = _console_capture_file(2)
 	val = nothing;  err = nothing
+	# a TYPED command's `iview` lands in THIS window when it can (dispatch.jl _into_console_window)
+	prev_scene = _CONSOLE_SCENE[]
+	_CONSOLE_SCENE[] = typed ? scene : C_NULL
 	try
 		val = Core.eval(Main, Meta.parseall(code))
 		# `ans` = the last result, as the REPL keeps it (another REPL-only thing a session with no
@@ -239,6 +242,7 @@ function _console_eval_run(scene::Ptr{Cvoid}, cmd::Cstring, buf::Ptr{UInt8}, cap
 	catch e
 		err = e
 	finally
+		_CONSOLE_SCENE[] = prev_scene
 		if wr !== nothing
 			try redirect_stdout(old) catch end
 			close(wr)

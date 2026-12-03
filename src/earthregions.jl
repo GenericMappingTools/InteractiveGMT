@@ -266,6 +266,68 @@ function _er_plot_script(what, country::Bool, rnd, exact::Bool, drycmd::Abstract
 	return String(take!(io))
 end
 
+# THE FETCH, SHOWING THE DOWNLOAD ADVANCE (no-dead-time law). GMT downloads a remote dataset's tiles
+# itself (libcurl, into its own cache, `<GMT user dir>/server/<planet>/…`), and says nothing while it
+# does. So the fetch runs on a worker thread and the UI thread, holding the busy notice, measures that
+# cache folder once a second: the bytes of every file written since the fetch began are what has come
+# down, and the notice says how much, how fast, and when the transfer ended and the grid is being cut.
+# The launcher starts Julia with `-t auto`; a session with ONE thread cannot measure anything while
+# GMT holds it, and the notice says that instead of standing still in silence.
+const _ER_PROGRESS = String[]   # every line the last fetch showed (what the test reads)
+function _er_fetch_with_progress(f::Function, dataset::AbstractString;
+                                 root::String = joinpath(GMT.GMTuserdir[1], "server", first(split(String(dataset), '_'))))
+	title = "Fetching $dataset…"
+	empty!(_ER_PROGRESS)
+	busy(txt) = (push!(_ER_PROGRESS, txt);
+	             ccall(_fn(:gmtvtk_busy_text), Cvoid, (Cstring, Cstring), title, txt))
+	if Threads.nthreads() < 2
+		busy("Downloading… (this Julia runs on one thread, so the amount cannot be shown;\n" *
+		     "the iGMT launcher starts it with -t auto)")
+		return f()
+	end
+	t0 = time()
+	# A file GMT renames or removes mid-walk is skipped, never a failure of the fetch.
+	arrived() = begin
+		n = 0
+		isdir(root) || return 0
+		for (d, _, fs) in walkdir(root; onerror = _ -> nothing), fn in fs
+			st = stat(joinpath(d, fn))
+			st.mtime >= t0 - 1 && (n += st.size)
+		end
+		n
+	end
+	MB(b) = round(b / 1048576; digits = 1)
+	out = Ref{Any}(nothing);  err = Ref{Any}(nothing)
+	task = Threads.@spawn begin
+		try
+			out[] = f()
+		catch e
+			err[] = e
+		end
+	end
+	busy("Asking the GMT server…")
+	lastT, lastB, said_end = t0, 0, false
+	while !istaskdone(task)
+		Libc.systemsleep(0.25)              # no yield: this runs inside a Qt callback
+		now = time()
+		now - lastT < 1.0 && continue
+		b = arrived()
+		if b > lastB
+			rate = (b - lastB) / (now - lastT)
+			busy("Downloading: $(MB(b)) MB so far, $(MB(rate)) MB/s ($(round(Int, now - t0)) s)")
+			said_end = false
+		elseif b > 0 && !said_end
+			busy("Downloaded $(MB(b)) MB in $(round(Int, now - t0)) s — cutting the region…")
+			said_end = true
+		elseif b == 0
+			busy("Waiting for the GMT server… ($(round(Int, now - t0)) s; the files may already be cached)")
+		end
+		lastT, lastB = now, b
+	end
+	err[] === nothing || throw(err[])
+	return out[]
+end
+
 # C callback (Get button): `cparams` is the newline-separated "key=value" block described in
 # 30_app.cpp's JuliaEarthRegionsFn. Returns Cint 1 on success, 0 on failure.
 function _on_earthregions(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, cparams::Cstring)::Cint
@@ -387,8 +449,10 @@ function _on_earthregions(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, cparams::Cstring):
 		# `region` is already the four numbers, so it goes to the module as the region it is: `exact`
 		# stops it being looked up in a collection, and `round` is NOT passed again — it was applied
 		# when the code became these numbers, and would otherwise be applied a second time.
-		R = GMT.earthregions(String(region); dataset = dataset, res = res, registration = reg,
-		                     exact = true, show = false)
+		R = _er_fetch_with_progress(dataset) do
+			GMT.earthregions(String(region); dataset = dataset, res = res, registration = reg,
+			                 exact = true, show = false)
+		end
 		R === nothing && error("no data came back for $region")
 
 		if isa(R, GMTimage)

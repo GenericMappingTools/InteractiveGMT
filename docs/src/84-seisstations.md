@@ -65,9 +65,10 @@ The dialog opens on a 10-minute window yesterday, which every working station ha
 ## Region
 
 The geographic box searched, as West, East, South and North limits in degrees. It opens filled with the
-part of the map the window is showing; **From the view** refills it after you pan or zoom. Leave the
-four boxes empty to search the whole world. The view can be wider than the grid on display, so stations
-may be found, and plotted, a little beyond the grid's edges.
+part of the map the window is showing — the view, cut to the map's own edges, never the empty margin
+around it; **From the view** refills it after you pan or zoom. Leave the four boxes empty to search the
+whole world. Whatever the region, nothing is drawn outside the map: a station beyond its edges is
+listed in the table but not plotted.
 
 ## Find stations
 

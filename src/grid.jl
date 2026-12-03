@@ -146,6 +146,7 @@ function _view_grid(G::GMTgrid; cmap=:auto, drape=nothing, outside::Symbol=:shad
 	# LIDAR2011 mosaic. Same grid, different behaviour per door: the SACRED_LAW violation. The name
 	# is the one the window was opened under; a caller that relabels it afterwards still can.
 	_base_name!(h, title, "Surface")
+	_set_cpt_name!(h, "", -1, cmap)                   # the palette's name, for the Color Bar menu
 	# Save Session: no source path here -> serialize the grid. The colormap NAME rides along in the
 	# params: it is the only record of which CPT this layer wears (the C side keeps resolved LUT nodes
 	# only), and both Save Session's replay and the GMT.jl script export need it.
@@ -187,6 +188,14 @@ window stays live while you use the REPL). The status-bar readout shows the pixe
 """
 function _view_image(I::GMTimage; title::String="i'GMT",
 					geographic::Union{Bool,Nothing}=nothing, axes::Union{Bool,Nothing}=nothing)
+	# A 16-bit (or wider) image is DRAWN from an 8-bit copy, exactly as the drop door draws it
+	# (`_add_image_to_scene`): the texture path is UInt8-only, and a Landsat band opened here used to die
+	# with `InexactError: trunc(UInt8, …)` while the same file dropped on a window opened fine — one image,
+	# two doors, two outcomes. The ORIGINAL stays the registered object and feeds the readout (DN).
+	Iorig = I
+	if eltype(I.image) != UInt8 && eltype(I.image) != Bool
+		I = _stretch_to_u8(I)
+	end
 	ir = I.range
 	geog = geographic === nothing ? _isgeographic(I) : geographic   # THE geographic test (cpt.jl), as every adder
 	# Referenced image -> show the lon/lat (X/Y) axes; plain (un-georeferenced) image -> no axes.
@@ -206,9 +215,17 @@ function _view_image(I::GMTimage; title::String="i'GMT",
 		  C_NULL, C_NULL, Cint(0), img, Cint(iw), Cint(ih), Cint(ibands),
 		  Cint(0), Cint(1), imode, title, Cint(0))      # edges=0, triangulate=1, image_only=imode; z = own 2x2 plane ("BCB")
 	h == C_NULL && error("viz: the viewer could not open the window")
-	fig = _register_fig!(QtImage(h, I))
-	_remember_object!(h, :image, "", I)               # File>Save / Scene Objects "Save…" can write it
+	fig = _register_fig!(QtImage(h, Iorig))
+	_remember_object!(h, :image, "", Iorig)           # File>Save / Scene Objects "Save…" can write it
 	_base_name!(h, title, "Image")                    # named like every other door's image (see view_grid)
+	# What the drop door hands over after an image enters, the same calls: the original's values for the
+	# readout and "Auto histogram stretch", the legend (an indexed palette or the grey ramp).
+	if Iorig !== I
+		_remember_img_orig!(h, "", Iorig)
+		_push_image_dn(h, "", Iorig)
+	end
+	_push_image_palette(h, I, "")
+	_push_grey_ramp(h, I, "")
 	_session_record!(h, :image, :generated)           # Save Session: no source path here -> serialize the image
 	_apply_crs!(fig, crs_from(I; geographic=geog))    # store the CRS + reveal the Geography menu if referenced
 	_start_pump()
@@ -550,7 +567,7 @@ function _on_roi_crop(scene::Ptr{Cvoid}, kind::String, rectstr::String)::Cvoid
 			G = _active_grid(scene, srcname)
 			G isa GMTgrid || error("No grid to crop in this window")
 			Gc = _roi_crop_grid(G, w, e, s, n)
-			newname = isempty(srcname) ? "Cropped grid" : "$srcname (cropped)"
+			newname = _unique_object_name(scene, isempty(srcname) ? "Cropped grid" : "$srcname (cropped)")   # a 2nd crop: its OWN handle, axes and all
 			_add_grid_to_scene(scene, Gc, newname; promote=false)
 			# ONE transition (`_adopt_derived!`): checked, everything else unchecked WHATEVER ITS KIND,
 			# axes+camera re-framed to the crop's OWN X/Y/Z (`Gc.range`), Scene Objects unfolded.
@@ -568,7 +585,7 @@ function _on_roi_crop(scene::Ptr{Cvoid}, kind::String, rectstr::String)::Cvoid
 			Ic = capturedFromGrid ? _capture_rect_image(scene, w, e, s, n; coords=wantCoords) :
 			     wantCoords       ? _roi_crop_image(I, w, e, s, n) :   # GMT.crop preserves I's own CRS as-is
 			                        _strip_crs(_roi_crop_image(I, w, e, s, n))   # plain: no georeferencing
-			newname = (capturedFromGrid || isempty(srcname)) ? "Cropped image" : "$srcname (cropped)"
+			newname = _unique_object_name(scene, (capturedFromGrid || isempty(srcname)) ? "Cropped image" : "$srcname (cropped)")
 			_add_image_to_scene(scene, Ic, newname; promote=false)
 			# Same ONE transition as the grid branch. It hides every other layer of EVERY kind, so the
 			# old `capturedFromGrid && _hide_all_grids!` special case (the picture's real source was a

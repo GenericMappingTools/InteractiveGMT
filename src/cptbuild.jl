@@ -149,6 +149,10 @@ function _on_cptbuild(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 			ccall(_fn(:gmtvtk_set_cpt_grid), Cvoid,
 			      (Ptr{Cvoid}, Cint, Ptr{Float64}, Ptr{Float64}, Cint),
 			      scene, Cint(sel), cz, crgb, Cint(n))
+			# Its name for the Color Bar menu: what it was built from, and that it was BUILT — a Make CPT
+			# palette carries its own levels and is not the plain master any more.
+			_set_cpt_name!(scene, "", sel, (isempty(master) ? (mode == "grd" ? "grd2cpt" : "makecpt") : master) *
+			                              " (Make CPT)")
 		end
 		return Cint(1)
 	catch e

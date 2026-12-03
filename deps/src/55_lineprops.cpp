@@ -1282,6 +1282,11 @@ static void rectOceanColorRegion(Scene *s, const LineRef &lr) {
 	if (n < 0) sceneLogError(s, QString::fromUtf8(buf.data(), -n));
 }
 
+// "GMT remote dataset over this rectangle…": the Earth regions dialog's "Dataset to bring back" with
+// the rectangle as its region (defined in 70_window.cpp, after EarthRegionsDialog — same
+// forward-declare pattern as faultRunDialog below). w/e/so/no are the rectangle in WINDOW units.
+static void rectRemoteDataset(Scene *s, double w, double e, double so, double no);
+
 // Open the Vertical elastic deformation dialog for a fault line (defined in 70_window.cpp, after the
 // ElasticDialog class — this fragment is #included before it, so forward-declare it here).
 static void faultRunDialog(Scene *s, vtkActor *seedPatch = nullptr);
@@ -2307,6 +2312,14 @@ static void popupLineObjectMenu(Scene *s, const LineRef &lr, const QString &name
 						roi->addAction("Ocean Color: load only this region",
 						               [s, lr]() { rectOceanColorRegion(s, lr); });
 				}
+				// A rectangle on a display with a KNOWN CRS names a piece of the Earth, so GMT's remote
+				// datasets can be fetched over it — the Earth regions "Dataset to bring back", with the
+				// rectangle as the region. Nothing needs to be loaded under it, only the referencing.
+				if (!isSlip && isRectShape && s->hasCRS())
+					m.addAction("GMT remote dataset over this rectangle…", [s, lr]() {
+						double rw, re, rs, rn;
+						if (lineBBox(s, lr, rw, re, rs, rn)) rectRemoteDataset(s, rw, re, rs, rn);
+					});
 			}
 		} else {
 			// Open lines / polylines only: length(s) + azimuth(s). Not for a SHAPENC boundary line

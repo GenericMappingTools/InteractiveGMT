@@ -291,6 +291,7 @@ function _on_rtp3d(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 			_viewer_log_error(scene, "RTP3D: window closed, grid not added")
 			return Cint(0)
 		end
+		_set_cpt_name!(scene, promote ? "" : title, -1, :turbo)   # its palette's name, for the Color Bar menu
 		_remember_object!(scene, :grid, title, G2)
 		# SACRED_LAW.md derived-variable display + axes laws: RTP/component is a NEW derived variable, so
 		# it goes through the ONE shared transition (`_adopt_derived!`, grid.jl) — CHECKED

@@ -593,6 +593,17 @@ function _aquamoto_set_cmap(scene::Ptr{Cvoid}, side::Int, cmap::String)
 	return nothing
 end
 
+# The NAME of the palette a side (0 water, 1 land) wears, PRINTED for the first row of its Color Bar
+# colormap menu (50_scene.cpp aquaSideCptName). Nothing printed when the side wears an editor palette
+# (`st.cpt`, set by `_aquamoto_set_cpt`): that palette has no name, and the menu says so.
+function _aqua_cmap_name(scene::Ptr{Cvoid}, side::Int)
+	st = get(_AQUA, scene, nothing)
+	(st === nothing || !(side == 0 || side == 1)) && return nothing
+	isempty(st.cpt[side + 1][1]) || return nothing
+	print(side == 0 ? st.watercmap : st.landcmap)
+	return nothing
+end
+
 # ── THE LAND SIDE'S ALBEDO ───────────────────────────────────────────────────────────────────────
 # ONE function for "what colour is the land?", asked by every land painter there is: the flat
 # composite (`_aqua_composite_rgb`), the lit combine (`aqua_shade_image` -> `_aqua_side_picture`) and

@@ -2396,6 +2396,61 @@ GMTVTK_API void gmtvtk_set_cpt_grid(void *handle, int gridSel, const double *cz,
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 }
 
+// The NAME of the palette a grid layer now wears, for the first row of its Color Bar colormap menu.
+// The host calls it wherever it puts a palette on a grid (cpt.jl `_set_cpt_name!`). The layer is
+// `layer` (its Scene Objects name; the newest grid of that name, else the base when it is the base's
+// name) or, with `layer` empty, the grid tagged `gridSel` (-1 = the base relief). `cpt` "" = a palette
+// with no name. Returns 1 when a layer took it, 0 when none matched.
+GMTVTK_API int gmtvtk_set_cpt_name_h(void *handle, const char *layer, int gridSel, const char *cpt) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return 0;
+	std::string *slot = nullptr;
+	const std::string nm = layer ? layer : "";
+	if (nm.empty()) slot = gridCptNameSlot(s, gridSel);
+	else {
+		for (auto it = s->extras.rbegin(); it != s->extras.rend() && !slot; ++it)
+			if (!it->isImage && it->name == nm) slot = &it->cptName;
+		if (!slot && s->surfName == nm) slot = &s->baseCptName;
+	}
+	if (!slot) return 0;
+	*slot = cpt ? cpt : "";
+	return 1;
+}
+
+// The TAG of the grid ON DISPLAY (resolveActiveGrid: the colour bar's, the readout's and
+// gmtvtk_active_grid_name_h's resolver; -1 = the base relief), i.e. the `gridSel` the recolour exports
+// take. -2 = no grid on display.
+GMTVTK_API int gmtvtk_active_grid_tag_h(void *handle) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (!sceneAlive(s)) return -2;
+	const ActiveGrid ag = resolveActiveGrid(s);
+	return ag.valid ? ag.tag : -2;
+}
+
+// "Stretch histogram" (Clip Grid; Mirone's scaleto8(Z,[below above])): a CONTRAST change of ONE layer.
+// The palette the layer wears NOW — its own stored nodes, whatever they came from — is spread linearly
+// from its own z span onto [lo, hi]; outside that the end colours hold, as the lut always clamps. The
+// colours and their spacing stay the layer's, only the z they sit at move, so the palette (and its
+// name) are kept. Applied through gmtvtk_set_cpt_grid, the one per-layer recolour. 1 = done, 0 = no
+// such grid / no nodes / an empty range.
+GMTVTK_API int gmtvtk_stretch_cpt_h(void *handle, int gridSel, double lo, double hi) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (!sceneAlive(s) || !(hi > lo)) return 0;
+	const std::vector<double> *cz = nullptr, *crgb = nullptr;
+	if (gridSel < 0) { cz = &s->baseCz;  crgb = &s->baseCrgb; }
+	else
+		for (auto &ex : s->extras)
+			if (!ex.isImage && ex.tag == gridSel) { cz = &ex.cz;  crgb = &ex.crgb;  break; }
+	if (!cz || cz->size() < 2 || crgb->size() != 3 * cz->size()) return 0;
+	const double a = cz->front(), b = cz->back();
+	if (!(b > a)) return 0;
+	std::vector<double> nz(cz->size());
+	for (size_t i = 0; i < cz->size(); ++i) nz[i] = lo + ((*cz)[i] - a) * (hi - lo) / (b - a);
+	const std::vector<double> rgb = *crgb;         // copied: set_cpt_grid re-assigns the stored nodes
+	gmtvtk_set_cpt_grid(s, gridSel, nz.data(), rgb.data(), (int)nz.size());
+	return 1;
+}
+
 // TEST PROBE: sample the colour ONE grid's own lut maps a z value to (RGB, 0..1 into out3). gridSel:
 // -1 = base relief (s->surfLut), 0..N-1 = the Nth extra grid (its own lut). Lets the test suite assert
 // per-grid colorbar isolation (recolouring grid A must NOT change grid B's colours). Returns 1 on
@@ -4610,6 +4665,15 @@ GMTVTK_API void gmtvtk_oc_status(void *dlg, const char *msg) {
 // a generic "Please wait".
 GMTVTK_API void gmtvtk_busy_show(const char *title) { showBusyDialog(title ? title : ""); }
 GMTVTK_API void gmtvtk_busy_close() { closeBusyDialog(); }
+// The busy notice's LINE OF PROGRESS ("12.4 MB downloaded, 1.8 MB/s"), under its title, without
+// re-creating it: a download reports every second, and a re-created dialog would flash each time.
+// Raises the notice first when none is up. Paints at once (the caller holds the UI thread).
+GMTVTK_API void gmtvtk_busy_text(const char *title, const char *text) {
+	if (!g_progress) showBusyDialog(title ? title : "");
+	if (!g_progress) return;
+	g_progress->setLabelText(QString::fromUtf8(text ? text : ""));
+	QApplication::processEvents();
+}
 
 // Ask for the NASA Earthdata username/password (a modal dialog on `handle`'s window) and copy them
 // into the caller's buffers. Returns 1 when both were given, 0 on Cancel or an empty field — which
@@ -5385,6 +5449,74 @@ GMTVTK_API void gmtvtk_image_set_palette_h(void *handle, const char *name, const
 	pl->lut = lut;  pl->n = n;
 	refreshGridColorbar(s);
 	rebuildSceneObjects(s);
+}
+
+// Mark image `name`'s legend as a GREY RAMP (a single-band quantity, not classes) wearing palette
+// `cpt`: its Color Bar row then offers the colormaps, with `cpt` named as the one in use.
+GMTVTK_API void gmtvtk_image_set_ramp_h(void *handle, const char *name, const char *cpt) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return;
+	bool isPrimary = false;
+	ExtraObj *ex = imageExtraByName(s, name ? name : "", isPrimary);
+	PaletteLegend *pl = ex ? &ex->palette : (isPrimary ? &s->palette : nullptr);
+	if (!pl) return;
+	pl->ramp = true;
+	pl->cptName = cpt ? cpt : "";
+	rebuildSceneObjects(s);
+}
+
+// A COLORMAP ON A GREY-RAMP IMAGE: its grey levels 0..255 drawn through `rgb` (256 RGB triplets), and
+// the legend becomes that palette, named `cpt`. The texture the image already has is the one recoloured
+// — its input swapped to the coloured picture — so every rebuild of the image's plane or drape, which
+// reuses that texture, shows the same colours. The coloured picture is made from the grey bytes the
+// texture held (kept in the legend's `greySrc`), never from a second read of the data. `cpt` "gray"
+// puts the grey texture itself back. 1 = done, 0 = not a grey-ramp image of that name.
+GMTVTK_API int gmtvtk_image_apply_cpt_h(void *handle, const char *name, const unsigned char *rgb,
+                                        const char *cpt) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !rgb) return 0;
+	const std::string nm = name ? name : "";
+	bool isPrimary = false;
+	ExtraObj *ex = imageExtraByName(s, nm, isPrimary);
+	PaletteLegend *pl = ex ? &ex->palette : (isPrimary ? &s->palette : nullptr);
+	vtkTexture *tx = ex ? (ex->tex ? ex->tex.Get() : (ex->actor ? ex->actor->GetTexture() : nullptr))
+	                    : (isPrimary && s->drape ? s->drape->GetTexture() : nullptr);
+	if (!pl || !pl->ramp || !tx) return 0;
+	if (!pl->greySrc) {
+		vtkImageData *in = tx->GetInput();
+		vtkDataArray *sc = in ? in->GetPointData()->GetScalars() : nullptr;
+		// One byte (GreyTexture), or a grey picture expanded to RGB(A) by the door it came through
+		// (iview's `_drape_to_bbox`): R = G = B, so channel 0 is the grey level either way.
+		if (!sc || sc->GetDataType() != VTK_UNSIGNED_CHAR || sc->GetNumberOfComponents() > 4) return 0;
+		pl->greySrc = in;
+	}
+	vtkImageData *g = pl->greySrc;
+	const int nc = g->GetPointData()->GetScalars()->GetNumberOfComponents();
+	const std::string c = cpt ? cpt : "";
+	if (c == "gray" || c == "grey") tx->SetInputData(g);
+	else {
+		int dims[3];
+		g->GetDimensions(dims);
+		vtkNew<vtkImageData> col;
+		col->SetDimensions(dims[0], dims[1], 1);
+		const int oc = (nc == 2 || nc == 4) ? 4 : 3;     // a picture with alpha keeps its alpha
+		const int ac = nc == 2 ? 1 : 3;                  // where that alpha sits
+		col->AllocateScalars(VTK_UNSIGNED_CHAR, oc);
+		const unsigned char *src = static_cast<const unsigned char*>(g->GetScalarPointer());
+		unsigned char *dst = static_cast<unsigned char*>(col->GetScalarPointer());
+		const size_t n = (size_t)dims[0] * dims[1];
+		for (size_t i = 0; i < n; ++i) {
+			const unsigned char v = src[i * nc];
+			dst[i * oc] = rgb[3 * v];  dst[i * oc + 1] = rgb[3 * v + 1];  dst[i * oc + 2] = rgb[3 * v + 2];
+			if (oc == 4) dst[i * oc + 3] = src[i * nc + ac];
+		}
+		tx->SetInputData(col);
+	}
+	tx->Modified();
+	gmtvtk_image_set_palette_h(s, nm.c_str(), rgb, 256);      // the legend IS the palette now
+	pl->cptName = c;
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+	return 1;
 }
 
 // Give an INDEXED image's pixel values NAMES: `names` holds one line per value (line k = value k),
@@ -9410,6 +9542,76 @@ GMTVTK_API int gmtvtk_colorbar_labels_test(void *handle, const char *group, cons
 	return result;
 }
 
+// test hook: WHAT THE COLORMAP MENU OF A "Color Bar" ROW SAYS IS IN USE. The row is found by its label
+// `row` ("Color Bar", "Color Bar water", "Color Bar Land"), the first one at all when `group` is empty,
+// else the one under the group row called `group`; it gets a real left click, and inside the menu that
+// opens the FIRST ROW's text is read (tags stripped) and the ticked quick-list entry, then the menu is
+// closed. Writes "<first row>|<ticked entry>" into `out`. 1 = read, -1 = no such row, -2 = no menu.
+GMTVTK_API int gmtvtk_colorbar_menu_head_test(void *handle, const char *group, const char *row,
+                                              char *out, int cap) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->objPanel || !out || cap <= 0) return 0;
+	out[0] = 0;
+	QTreeWidget *tree = s->objPanel->findChild<QTreeWidget*>();
+	if (!tree) return 0;
+	const QString wantGroup = QString::fromUtf8(group ? group : "");
+	const QString wantRow = QString::fromUtf8(row && *row ? row : "Color Bar");
+	auto labelOf = [tree](QTreeWidgetItem *it, const QString &text) -> ClickableLabel * {
+		QWidget *w = tree->itemWidget(it, 0);
+		if (!w) return nullptr;
+		for (QLabel *l : w->findChildren<QLabel*>())
+			if (l->text() == text)
+				if (auto *c = dynamic_cast<ClickableLabel *>(l)) return c;
+		return nullptr;
+	};
+	ClickableLabel *lab = nullptr;
+	for (QTreeWidgetItemIterator it(tree); *it && !lab; ++it) {
+		if (!wantGroup.isEmpty()) {
+			if (!labelOf(*it, wantGroup)) continue;
+			std::function<ClickableLabel *(QTreeWidgetItem *)> findIn = [&](QTreeWidgetItem *p) -> ClickableLabel * {
+				for (int i = 0; i < p->childCount(); ++i) {
+					if (ClickableLabel *l = labelOf(p->child(i), wantRow)) return l;
+					if (ClickableLabel *l = findIn(p->child(i))) return l;
+				}
+				return nullptr;
+			};
+			lab = findIn(*it);
+		}
+		else
+			lab = labelOf(*it, wantRow);
+	}
+	if (!lab) return -1;
+	QString got;
+	int result = -2;
+	for (int attempt = 0; attempt < 10 && result != 1; ++attempt) {
+		QTimer::singleShot(50, [&result, &got]() {              // inside the menu's exec
+			auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+			if (!m || m->actions().isEmpty()) { if (m) m->close(); return; }
+			QString head, ticked;
+			if (auto *wa = qobject_cast<QWidgetAction *>(m->actions().first()))
+				if (auto *l = qobject_cast<QLabel *>(wa->defaultWidget()))
+					head = QString(l->text()).remove(QRegularExpression("<[^>]*>"))
+					           .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+			if (head.isEmpty()) head = m->actions().first()->text();
+			for (QAction *a : m->actions()) if (a->isCheckable() && a->isChecked()) ticked = a->text();
+			got = head + "|" + ticked;
+			result = 1;
+			m->close();
+		});
+		const QPoint c = lab->rect().center();
+		QMouseEvent press(QEvent::MouseButtonPress, QPointF(c), lab->mapToGlobal(QPointF(c)),
+		                  Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(lab, &press);
+		QApplication::processEvents();
+		if (result != 1) { QElapsedTimer w; w.start(); while (w.elapsed() < 150) QApplication::processEvents(); }
+	}
+	const QByteArray b = got.toUtf8();
+	const int n = std::min((int)b.size(), cap - 1);
+	memcpy(out, b.constData(), (size_t)n);
+	out[n] = 0;
+	return result;
+}
+
 // test hooks: a colour bar's FONTS. ------------------------------------------------------------------
 // A font as the tests spell it: "Family,size,bold,italic,#rrggbb".
 static QString cbFontSpec(vtkTextProperty *tp) {
@@ -13350,6 +13552,17 @@ GMTVTK_API void gmtvtk_set_menu_seg_test(void *scene, int seg) {
 	if (Scene *s = (Scene*)scene) s->menuSeg = seg;
 }
 
+// test hook: a finished RECTANGLE over W/E/S/N (true coords), made by THE constructor the rectangle draw
+// tool ends in (polyFinalize with "rectangle", so it is isRect and named "rectangle N"). Returns its
+// index in s->polys, -1 on a bad scene.
+GMTVTK_API int gmtvtk_rect_add_test(void *scene, double w, double e, double so, double no) {
+	Scene *s = (Scene*)scene;
+	if (!s) return -1;
+	std::vector<std::array<double,3>> v = { {w, so, 0.0}, {e, so, 0.0}, {e, no, 0.0}, {w, no, 0.0} };
+	polyFinalize(s, v, true, "rectangle");
+	return (int)s->polys.size() - 1;
+}
+
 // test hook: how many segments the overlay `name` holds; -1 when there is no such overlay.
 GMTVTK_API int gmtvtk_overlay_nseg_test(void *scene, const char *name) {
 	Scene *s = (Scene*)scene;
@@ -14716,6 +14929,25 @@ GMTVTK_API int gmtvtk_toplevel_combo_text_test(const char *title, const char *ob
 		memcpy(out, t.constData(), n);
 		out[n] = 0;
 		if (out2) { out2[0] = w->x(); out2[1] = w->width(); }
+		return 1;
+	}
+	return 0;
+}
+
+// test hook: the text of line edit `objName` in the visible top-level window whose title contains
+// `title`, copied into `out`. 1 = found, 0 = no such window/edit.
+GMTVTK_API int gmtvtk_toplevel_edit_text_test(const char *title, const char *objName, char *out, int cap) {
+	if (!title || !objName || !out || cap <= 0) return 0;
+	out[0] = 0;
+	const QString want = QString::fromUtf8(title);
+	for (QWidget *w : QApplication::topLevelWidgets()) {
+		if (!w->isVisible() || !w->windowTitle().contains(want, Qt::CaseInsensitive)) continue;
+		auto *e = w->findChild<QLineEdit *>(QString::fromUtf8(objName));
+		if (!e) continue;
+		const QByteArray t = e->text().toUtf8();
+		const int n = std::min((int)t.size(), cap - 1);
+		memcpy(out, t.constData(), n);
+		out[n] = 0;
 		return 1;
 	}
 	return 0;

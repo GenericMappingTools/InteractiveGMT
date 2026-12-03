@@ -804,6 +804,80 @@ end
 	end
 end
 
+# A drawn RECTANGLE on a display with a known CRS offers GMT's remote datasets over itself: THE Earth
+# regions dialog (its "Dataset to bring back" and Get, untouched), with the rectangle as the region — in
+# LON/LAT, crossed by sceneToLonLat when the window is projected. No CRS, no entry.
+@testitem "rectangle: GMT remote dataset over it uses the Earth regions dialog, region = the rectangle" tags=[:gui] setup=[GmtModules, GmtvtkTest] begin
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	rect(h, w, e, s, n) = ccall(_test_fn(:gmtvtk_rect_add_test), Cint,
+	                            (Ptr{Cvoid}, Cdouble, Cdouble, Cdouble, Cdouble), h, w, e, s, n)
+	click(h, nm, it) = ccall(_test_fn(:gmtvtk_line_menu_click_test), Cint, (Ptr{Cvoid}, Cstring, Cstring), h, nm, it)
+	reg(t) = unsafe_string(ccall(_test_fn(:gmtvtk_earthregions_region_test), Cstring, (Cstring,), t))
+	nwin(t) = ccall(_test_fn(:gmtvtk_window_exists_test), Cint, (Cstring,), t)
+	item  = "GMT remote dataset over this rectangle…"
+	title = "GMT remote dataset — rectangle"
+	# the window-region -> lon/lat crossing, mirrored into the test dll (its own file-static)
+	lptr = @cfunction((s, b) -> Base.invokelatest(InteractiveGMT._on_lonlat_box, s, b), Cint, (Ptr{Cvoid}, Ptr{Cdouble}))
+	ccall(_test_fn(:gmtvtk_set_lonlat_box_callback), Cvoid, (Ptr{Cvoid},), lptr)
+	nums(r) = parse.(Float64, split(r, '/'))
+
+	# 1. Geographic window: the region IS the rectangle.
+	G = IG.GMT.mat2grid(zeros(Float32, 50, 50); x = [-10.0, -5.0], y = [36.0, 41.0],
+	                    proj4 = "+proj=longlat +datum=WGS84 +no_defs")
+	f = viz(G; title = "ZZremote geog")
+	try
+		IG._pump_once()
+		@test !isempty(IG._window_srs(f.h))
+		@test rect(f.h, -9.0, -7.0, 37.0, 39.0) >= 0
+		@test click(f.h, "rectangle 1", item) == 1
+		IG._pump_once()
+		@test nwin(title) >= 1
+		@test nums(reg(title)) == [-9.0, -7.0, 37.0, 39.0]
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+		IG._pump_once()
+	end
+	@test nwin(title) == 0                                   # the dialog went with its window
+
+	# 2. Projected (UTM 29N) window: the rectangle's metres reach the dialog as the lon/lat box over them.
+	utm = "+proj=utm +zone=29 +datum=WGS84 +units=m +no_defs"
+	G = IG.GMT.mat2grid(zeros(Float32, 50, 50); x = [500000.0, 600000.0], y = [4100000.0, 4200000.0], proj4 = utm)
+	f = viz(G; title = "ZZremote utm")
+	try
+		IG._pump_once()
+		@test rect(f.h, 520000.0, 580000.0, 4120000.0, 4180000.0) >= 0
+		@test click(f.h, "rectangle 1", item) == 1
+		IG._pump_once()
+		want = collect(IG._box_to(IG._window_srs(f.h), IG._LONLAT, 520000.0, 580000.0, 4120000.0, 4180000.0))
+		got = nums(reg(title))
+		@test length(got) == 4 && isapprox(got, want; atol = 1e-6)
+		@test -10.0 < got[1] < got[2] < -8.0 && 37.0 < got[3] < got[4] < 38.0   # degrees, not metres
+		# Tools > Earth regions on the same window seeds its boxes with the GRID's limits — in lon/lat too
+		@test ccall(_test_fn(:gmtvtk_menu_trigger_test), Cint, (Ptr{Cvoid}, Cstring), f.h, "Earth regions") == 1
+		IG._pump_once()
+		g = nums(reg("Earth regions"))
+		gw = collect(IG._box_to(IG._window_srs(f.h), IG._LONLAT, 500000.0, 600000.0, 4100000.0, 4200000.0))
+		@test length(g) == 4 && isapprox(g, gw; atol = 1e-6)
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+		IG._pump_once()
+	end
+
+	# 3. No CRS: a rectangle there names no piece of the Earth, so the entry is not offered.
+	K = 1000.0
+	G = IG.GMT.mat2grid(zeros(Float32, 10, 10); x = [K, K + 9], y = [K, K + 9])
+	f = viz(G; title = "ZZremote cart")
+	try
+		IG._pump_once()
+		@test isempty(IG._window_srs(f.h))
+		@test rect(f.h, K + 1, K + 5, K + 1, K + 5) >= 0
+		@test click(f.h, "rectangle 1", item) == 0
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+	end
+end
+
 # A MASK SURVIVES SAVE / LOAD SESSION (user's report, 2026-11-17: a session's logical arrays came back as
 # 0/1 pictures, so ifelse refused them): saved with `mask=1` in the manifest, loaded as the Bool mask.
 # A session written before that flag (sess2.igmtz) is read the same way: a generated one-band 0/1 picture.
@@ -925,5 +999,36 @@ end
 		@test occursin("DN = 1912", hover(h, 12.0, 9.0))
 	finally
 		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), h)
+	end
+end
+
+# "Fetching the data…" SHOWS THE DOWNLOAD ADVANCE (no-dead-time law): the fetch runs on a worker thread
+# and the busy notice reports what has landed in the watched folder, growing, with a rate. Here the
+# "download" is a file written in chunks into a temp folder, so the test needs neither the network nor
+# an empty GMT cache. (A real Earth regions fetch was watched the same way: 0.1, 2.3, 11.2 MB …)
+@testitem "Earth regions: the fetch's busy notice shows the download advance" tags=[:gui] begin
+	IG = InteractiveGMT
+	if Threads.nthreads() < 2
+		@test_skip "needs Julia started with threads (the launcher uses -t auto)"
+	else
+		root = mktempdir()
+		r = IG._er_fetch_with_progress("earth_relief"; root = root) do
+			open(joinpath(root, "tile.nc"), "w") do io
+				for _ in 1:6
+					write(io, zeros(UInt8, 1 << 20));  flush(io);  sleep(0.6)
+				end
+			end
+			:done
+		end
+		ccall(IG._fn(:gmtvtk_busy_close), Cvoid, ())
+		@test r === :done
+		dl = filter(l -> startswith(l, "Downloading: "), IG._ER_PROGRESS)
+		@test length(dl) >= 2                                          # it ADVANCED, more than once
+		mb = [parse(Float64, match(r"Downloading: ([0-9.]+) MB", l).captures[1]) for l in dl]
+		@test issorted(mb) && mb[end] > mb[1]
+		@test all(l -> occursin("MB/s", l), dl)
+		# a failure inside the fetch reaches the caller, it is not swallowed by the worker thread
+		@test_throws ErrorException IG._er_fetch_with_progress(() -> error("boom"), "earth_relief"; root = root)
+		ccall(IG._fn(:gmtvtk_busy_close), Cvoid, ())
 	end
 end

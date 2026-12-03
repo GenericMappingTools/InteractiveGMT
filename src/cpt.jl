@@ -31,6 +31,16 @@ _default_cmap(G::GMTgrid) = (G.cpt == "geo") ? :geo : :turbo
 # viewer's built-in ramp) is also "".
 _cmap_tag(cmap)::String = (cmap isa Symbol || cmap isa AbstractString) ? String(cmap) : ""
 
+# Tell the viewer the NAME of the palette a grid layer now wears — what the first row of its Color Bar
+# colormap menu says. EVERY road that puts a palette on a grid calls this right after the nodes go
+# down. The layer is `layer` (its Scene Objects name) or, with `layer` "", the grid tagged `gridSel`
+# (-1 = the base relief). A palette with no name (`_cmap_tag` "") reads as a custom palette there.
+function _set_cpt_name!(scene::Ptr{Cvoid}, layer::AbstractString, gridSel::Integer, cmap)
+	ccall(_fn(:gmtvtk_set_cpt_name_h), Cint, (Ptr{Cvoid}, Cstring, Cint, Cstring),
+	      scene, String(layer), Cint(gridSel), _cmap_tag(cmap))
+	return nothing
+end
+
 # Build a CPT (plain `makecpt`, LINEAR over the data range) and return its control nodes: z
 # values `cz` and matching RGB `crgb` (0..1, row-major), for a faithful vtkColorTransferFunction
 # on the C side. Returns (Float64[], Float64[], 0) on failure -> viewer falls back to its ramp.
@@ -146,6 +156,7 @@ function _recolor(fig::QtFigure, cmap)
 	ccall(_fn(:gmtvtk_set_cpt), Cvoid,
 	      (Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Cint),
 	      fig.h, cz, crgb, Cint(n))
+	_set_cpt_name!(fig.h, "", -1, cmap)
 	return "colormap: $cmap"
 end
 _recolor(fig, cmap) = "recolor: only grid windows have a colormap"
@@ -168,6 +179,7 @@ function _recolor_grid(h::Ptr{Cvoid}, cmap, zmin, zmax, gridSel)
 	ccall(_fn(:gmtvtk_set_cpt_grid), Cvoid,
 	      (Ptr{Cvoid}, Cint, Ptr{Float64}, Ptr{Float64}, Cint),
 	      h, Cint(gridSel), cz, crgb, Cint(n))
+	_set_cpt_name!(h, "", gridSel, cmap)
 	return "colormap: $cmap"
 end
 # A window handle is what the viewer passes; keep the figure form working for anyone calling by hand.

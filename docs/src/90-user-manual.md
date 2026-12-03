@@ -122,7 +122,10 @@ The relief flattens; grid shows colour only. Left-drag pans instead of rotating.
 
 Change the colour scheme:
 
-1. Left-click the **"Color Bar"** label in Scene Objects
+1. Left-click the **"Color Bar"** label in Scene Objects. The menu's first row, **In use:**, names
+   the CPT that grid wears now (ticked in the list below it). A palette that has no name — one read
+   from a data file, or stretched in the palette editor — says so: *custom palette*, or the editor
+   palette's name followed by *(edited)*.
 2. Pick a colormap (GMT masters)
 3. Or choose **Custom…** and type the name of any GMT CPT
 4. **Color Palettes…** (also a toolbar button) opens the full palette editor

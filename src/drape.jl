@@ -44,6 +44,67 @@ function _img_palette(I::GMTimage)::Matrix{UInt8}
 	return L
 end
 
+# A GREY RAMP: a one-band 8-bit picture whose palette is the 256-level grey identity (`_img_gray_palette!`,
+# what a stretched 16-bit band gets) — a QUANTITY drawn grey, not classes. Its Color Bar row offers the
+# colormaps a grid's does (`gmtvtk_image_set_ramp_h`); an indexed image with real class colours does not.
+function _img_is_grey_ramp(I::GMTimage)::Bool
+	(eltype(I.image) == UInt8 && _img_is_indexed(I)) || return false
+	L = try _img_palette(I) catch; return false end
+	size(L, 1) == 256 || return false
+	@inbounds for i = 1:256, c = 1:min(size(L, 2), 3)
+		L[i, c] == UInt8(i - 1) || return false
+	end
+	return true
+end
+
+# EVERY GREY QUANTITY GETS ITS COLOR BAR, whichever door it came through. A stretched 16-bit band
+# already carries the grey identity palette (`_stretch_to_u8`), so `_push_image_palette` gave it its bar;
+# a plain 8-bit one-band grey picture carries no palette and got NO Color Bar row at all — the same kind
+# of image, one with a colormap menu and one without. Here the grey ramp is handed to the viewer for both
+# (the user's image object is not touched: no palette is written into the data), and the legend is
+# marked a ramp, so its row offers the colormaps. A mask (Bool) and an indexed image are left alone.
+function _push_grey_ramp(scene::Ptr{Cvoid}, I::GMTimage, name::String)
+	eltype(I.image) == UInt8 || return
+	(ndims(I.image) == 2 || size(I.image, 3) == 1) || return
+	if !_img_is_indexed(I)
+		rgb = Vector{UInt8}(undef, 768)
+		@inbounds for k in 0:255, c in 1:3
+			rgb[3k + c] = UInt8(k)
+		end
+		ccall(_fn(:gmtvtk_image_set_palette_h), Cvoid, (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Cint),
+		      scene, name, rgb, Cint(256))
+	elseif !_img_is_grey_ramp(I)
+		return                                            # real class colours: not a ramp
+	end
+	ccall(_fn(:gmtvtk_image_set_ramp_h), Cvoid, (Ptr{Cvoid}, Cstring, Cstring), scene, name, "gray")
+	return
+end
+
+# A CPT ON A GREY-RAMP IMAGE (its Color Bar row's colormap menu): grey level k (0..255) gets the colour
+# the CPT gives at k over 0..255, through `_cpt_nodes_range` — the node builder every grid recolour uses.
+# The viewer recolours the image's own texture and turns its legend into that palette
+# (`gmtvtk_image_apply_cpt_h`). `name` = the image's Scene Objects name ("" = the window's primary).
+function _recolor_image(scene::Ptr{Cvoid}, name::AbstractString, cmap)
+	cz, crgb, n = _cpt_nodes_range(0.0, 255.0, cmap)
+	n < 2 && error("colormap '$cmap' failed (makecpt)")
+	rgb = Vector{UInt8}(undef, 768)
+	j = 1
+	for k in 0:255
+		while j < n - 1 && cz[j + 1] < k
+			j += 1
+		end
+		t = cz[j + 1] > cz[j] ? clamp((k - cz[j]) / (cz[j + 1] - cz[j]), 0.0, 1.0) : 0.0
+		for c in 1:3
+			v = crgb[3(j - 1) + c] * (1 - t) + crgb[3j + c] * t
+			rgb[3k + c] = round(UInt8, clamp(v, 0.0, 1.0) * 255)
+		end
+	end
+	ok = ccall(_fn(:gmtvtk_image_apply_cpt_h), Cint, (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Cstring),
+	           scene, String(name), rgb, _cmap_tag(cmap))
+	ok == 1 || error("'$name' is not a grey image a colormap can be put on")
+	return nothing
+end
+
 # Build the palette of a NEW indexed image from an (ncolors x 3|4) UInt8 table. The inverse of
 # `_img_palette`, and the ONE place a palette is written — every tool that produces an indexed
 # result (K-means classification today) goes through it, never by hand.

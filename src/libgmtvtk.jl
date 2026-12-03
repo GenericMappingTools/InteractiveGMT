@@ -141,7 +141,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_set_relief_look_side_h, :gmtvtk_clear_shade_side_h, :gmtvtk_has_extern_shade_side_h,
 	:gmtvtk_show_illumination_h,
 	:gmtvtk_open_empty, :gmtvtk_open_empty_offscreen,
-	:gmtvtk_busy_show, :gmtvtk_busy_close,      # the app's ONE busy notice (no-dead-time law)
+	:gmtvtk_busy_show, :gmtvtk_busy_close, :gmtvtk_busy_text,      # the app's ONE busy notice (no-dead-time law)
 	:gmtvtk_set_drop_callback, :gmtvtk_set_paste_callback, :gmtvtk_add_surface_h,
 	:gmtvtk_promote_surface_h, :gmtvtk_replace_base_grid_h, :gmtvtk_show_layer_image_h, :gmtvtk_show_layer_rgba_h,
 	:gmtvtk_aqua_set_land_cpt_h, :gmtvtk_aqua_set_bathy_h, :gmtvtk_aqua_set_var_label_h,
@@ -155,7 +155,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_reframe_named_h,
 	:gmtvtk_swipe_select_mode_h,
 	:gmtvtk_has_surface, :gmtvtk_has_element_h, :gmtvtk_active_grid_name_h, :gmtvtk_base_name_h, :gmtvtk_close, :gmtvtk_add_recent,
-	:gmtvtk_set_cpt, :gmtvtk_set_cpt_grid, :gmtvtk_grid_rgb_at, :gmtvtk_raise, :gmtvtk_set_crs,
+	:gmtvtk_set_cpt, :gmtvtk_set_cpt_grid, :gmtvtk_set_cpt_name_h, :gmtvtk_active_grid_tag_h, :gmtvtk_stretch_cpt_h,:gmtvtk_grid_rgb_at, :gmtvtk_raise, :gmtvtk_set_crs,
 	:gmtvtk_set_palette_callback, :gmtvtk_set_bands_callback,
 	:gmtvtk_set_title_h, :gmtvtk_set_surface_name_h,
 	:gmtvtk_set_basemap_callback, :gmtvtk_set_basemap_logo, :gmtvtk_set_basemap_icon, :gmtvtk_set_about_info,
@@ -213,7 +213,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_set_grid_pin_callbacks,   # the viewer keeps grid buffers in place; Julia pins them (drop.jl _ZPINS)
 	:gmtvtk_set_image_resize_callback, :gmtvtk_resize_set_size, :gmtvtk_set_floodfill_callback,
 	:gmtvtk_set_classify_callback, :gmtvtk_classify_set_classes,
-	:gmtvtk_image_set_palette_h, :gmtvtk_image_set_class_names_h, :gmtvtk_image_set_has_orig_h, :gmtvtk_image_set_dn_h, :gmtvtk_image_set_dn_view_h, :gmtvtk_active_element_h, :gmtvtk_displayed_at_h,
+	:gmtvtk_image_set_palette_h, :gmtvtk_image_set_ramp_h, :gmtvtk_image_apply_cpt_h, :gmtvtk_image_set_class_names_h, :gmtvtk_image_set_has_orig_h, :gmtvtk_image_set_dn_h, :gmtvtk_image_set_dn_view_h, :gmtvtk_active_element_h, :gmtvtk_displayed_at_h,
 	:gmtvtk_set_image_flip_callback, :gmtvtk_image_set_pixels_h, :gmtvtk_image_set_alpha_mask_h, :gmtvtk_set_shade_intensity_named_h, :gmtvtk_set_grid_categorical_h, :gmtvtk_overlay_set_river_net_h, :gmtvtk_overlay_seg_colors_h,
 	:gmtvtk_set_rgbexplore_callback, :gmtvtk_rgbexp_set_thumbs, :gmtvtk_image_set_rgb_h,
 	:gmtvtk_set_mask_flag_h, :gmtvtk_set_source_files_h, :gmtvtk_set_source_bands_h, :gmtvtk_set_spectral_cube_h, :gmtvtk_set_band_row_callback, :gmtvtk_image_probe_h, :gmtvtk_scene_row_click_h, :gmtvtk_scene_child_row_click_h, :gmtvtk_layer_opacity_h,

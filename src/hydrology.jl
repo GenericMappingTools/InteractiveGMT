@@ -202,9 +202,19 @@ function _hydro_basin_outlines(B::GMTgrid)::_HydroLines
 	D = GMT.polygonize(P)
 	out = GMTdataset{Float64,2}[]
 	(D === nothing || isempty(D)) && return out
+	# ON THE MAP, NOT HALF A CELL OFF IT. Polygonize traces CELL EDGES, so on a gridline grid a basin
+	# that reaches the border is outlined half a cell outside the outer nodes — outside the area the grid
+	# covers on screen, where nothing may be drawn (the display cut removed those edges, and on a DEM
+	# whose basins all touch the border it removed every outline). The border of the grid IS the
+	# basin's limit there, so those vertices are put on it: clamped to the grid's own region.
+	x0, x1, y0, y1 = B.range[1], B.range[2], B.range[3], B.range[4]
 	for d in (D isa GMTdataset ? [D] : D)
 		lab = tryparse(Float64, string(get(d.attrib, "Px", "-1")))
 		(lab === nothing || lab < 0) && continue
+		@inbounds for r in axes(d.data, 1)
+			d.data[r, 1] = clamp(d.data[r, 1], x0, x1)
+			d.data[r, 2] = clamp(d.data[r, 2], y0, y1)
+		end
 		push!(out, d)
 	end
 	return out

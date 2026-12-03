@@ -122,7 +122,9 @@ fetched, as a vector overlay. Only the DCW collection has border polygons, and o
 one — four coordinates name no country.
 
 **Get** brings the data in. A grid arrives as a new grid layer, an image as an image layer, both
-through the same doors a dropped file uses.
+through the same doors a dropped file uses. While GMT downloads the tiles, the *Fetching…* notice
+counts the megabytes that have arrived and the transfer rate, once a second; tiles already in GMT's
+cache come down at once, and the notice then says it is waiting on the server.
 
 ---
 

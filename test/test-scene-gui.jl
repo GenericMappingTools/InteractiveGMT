@@ -1613,3 +1613,43 @@ end
 		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
 	end
 end
+
+@testitem "two crops of one image: each its own name and axes; removing one never re-frames the other" tags=[:gui] setup=[GmtvtkTest] begin
+	# 2026-12-02: two crops of one Base Map were both "<map> (cropped)", and removing ANY layer released the
+	# view pin, so the surviving crop fell back to the base's bounds. Removing the first left the second
+	# boxed on the whole map; each survivor must keep its own frame.
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	act(h) = (o = zeros(7); ccall(_test_fn(:gmtvtk_active_axes_test), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), h, o); o[2:5])
+	click(h, p) = ccall(_test_fn(:gmtvtk_objrow_click_test), Cint, (Ptr{Cvoid}, Cstring), h, p)
+	pump() = for _ in 1:5; IG._pump_once(); end
+	remove(h, nm) = (r = ccall(IG._fn(:gmtvtk_remove_image_h), Cint, (Ptr{Cvoid}, Cstring), h, nm); pump(); r)
+	# a window with an image and two crops of it (the source re-checked between them, as the user does)
+	function two_crops()
+		I = IG.GMT.mat2img(rand(UInt8, 200, 200, 3); x = [-10.0, 10.0], y = [30.0, 50.0], proj4 = IG.GMT.prj4WGS84)
+		h = viz(I).h;  pump()
+		IG._on_roi_crop(h, "image_coords", "-8/-2/32/38");  pump()
+		click(h, "Image");  pump()
+		IG._on_roi_crop(h, "image_coords", "2/8/42/48");  pump()
+		return h
+	end
+	h = two_crops()
+	try
+		names = [t[2] for t in IG._SCENE_OBJS[h] if t[1] === :image]
+		@test names[end-1:end] == ["Image (cropped)", "Image (cropped) 2"]   # never two under one name
+		@test act(h) == [2.0, 8.0, 42.0, 48.0]
+		@test remove(h, "Image (cropped)") == 1                  # NOT the frame's owner
+		@test act(h) == [2.0, 8.0, 42.0, 48.0]                   # the survivor keeps ITS OWN frame
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), h)
+	end
+	h = two_crops()
+	try
+		@test click(h, "Image (cropped)") == 1;  pump()          # the first on screen...
+		@test click(h, "Image (cropped) 2") == 0;  pump()        # ...the frame's owner off
+		@test remove(h, "Image (cropped) 2") == 1                # the frame's OWNER removed
+		@test act(h) == [-8.0, -2.0, 32.0, 38.0]                 # the one on screen gets its own frame
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), h)
+	end
+end

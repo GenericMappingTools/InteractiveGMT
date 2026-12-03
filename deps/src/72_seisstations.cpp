@@ -11,6 +11,15 @@
 // reply's full length (negative = failure); a reply longer than the buffer is fetched again whole with
 // "what=again" (the two-phase protocol of 72_mbprocess.cpp).
 
+// The footprint of the raster on display (90_c_api.cpp, #included after this fragment): the SAME
+// answer the host cuts every plotted point with (crs.jl `_xform_ctx`), so the region asked for and the
+// stations drawn can never disagree.
+#if defined(_WIN32)
+extern "C" __declspec(dllexport) int gmtvtk_get_display_bounds_h(void *handle, double *out4, int *outGeog);
+#else
+extern "C" int gmtvtk_get_display_bounds_h(void *handle, double *out4, int *outGeog);
+#endif
+
 typedef int (*JuliaSeisStationsFn)(void *scene, const char *params, char *out, int cap);
 static JuliaSeisStationsFn g_juliaSeisStations = nullptr;
 
@@ -102,11 +111,22 @@ struct SeisStationsDialog {
 		return QString::fromUtf8(buf.data(), std::min(nb, (int)buf.size() - 1));
 	}
 
-	// The part of the map on screen, in lon/lat. Nothing on an empty window (its frame is a placeholder).
+	// The part of the MAP on screen, in lon/lat: the view, cut to the raster's own footprint. The view
+	// alone is wider than the map whenever the map does not fill the window, and a station found out
+	// there would be listed yet never drawn — nothing is drawn outside the display area. Nothing on an
+	// empty window (its frame is a placeholder).
 	bool regionFromView() {
 		if (!sceneAlive(scn) || !scn->surf || scn->emptyStart) return false;
 		double W, E, S, N;
 		if (!sceneVisibleRegion(scn, W, E, S, N)) return false;
+		double fb[4];
+		if (!scn->globe && gmtvtk_get_display_bounds_h(scn, fb, nullptr)) {   // globe: the view is already lon/lat on the sphere
+			W = std::max(W, fb[0]);
+			E = std::min(E, fb[1]);
+			S = std::max(S, fb[2]);
+			N = std::min(N, fb[3]);
+			if (!(W < E && S < N)) return false;
+		}
 		sceneToLonLat(scn, W, E, S, N);
 		if (E - W >= 360.0) {
 			W = -180.0;

@@ -993,6 +993,104 @@ vtkStandardNewMacro(vtkXYShapePlot);
 
 // Add the chart plot item a series' `kind` asks for. THE one place a series' plot item is made, so a
 // new series, a rebuild, a page copy and a session load all draw a kind the same way.
+// A PLAIN LINE drawn at the screen's resolution. vtkPlotLine hands EVERY point to the GPU on every
+// redraw, so a long series made zoom and pan crawl: six seismograms of an hour at 40 Hz (864 000
+// points) took ~0.15 s per redraw, ~0.9 s per zoom drag (measured 2026-12-02, Seismic stations
+// tutorial). A plot area is ~1000 px wide, so per half-pixel column only the column's FIRST, MIN, MAX
+// and LAST point are drawn, in their order: the drawn polyline covers exactly the pixels the full one
+// covers (the min-max envelope of every column, joined to its neighbours), at a few thousand vertices.
+// Only the points around the visible x range are walked (binary search). Everything else is the stock
+// line: markers (each point is a marker), disconnected segments, an x that is not monotonic (a
+// column is then not one run of the curve) -- those take vtkPlotLine::Paint unchanged. Hover, selection
+// and the data table read the full series; only the drawing is reduced.
+class vtkXYLinePlot : public vtkPlotLine {
+public:
+	static vtkXYLinePlot *New();
+	vtkTypeMacro(vtkXYLinePlot, vtkPlotLine);
+	bool Paint(vtkContext2D *painter) override {
+		if (!this->Visible || !this->Points || this->Points->GetNumberOfPoints() < 2) return false;
+		const vtkIdType n = this->Points->GetNumberOfPoints();
+		vtkTransform2D *tf = painter->GetTransform();
+		if (n < 20000 || !this->PolyLine || this->MarkerStyle != vtkPlotPoints::NONE || !tf ||
+		    this->Points->GetDataType() != VTK_FLOAT)
+			return this->Superclass::Paint(painter);
+		const float *P = static_cast<const float *>(this->Points->GetVoidPointer(0));
+		// monotonic x (NaN rows skipped), checked once per change of the points
+		if (this->Points->GetMTime() != MonoTime) {
+			MonoTime = this->Points->GetMTime();
+			Mono = true;
+			float last = -std::numeric_limits<float>::infinity();
+			for (vtkIdType i = 0; i < n && Mono; ++i) {
+				const float x = P[2 * i];
+				if (!std::isfinite(x) || !std::isfinite(P[2 * i + 1])) continue;
+				if (x < last) Mono = false;
+				last = x;
+			}
+		}
+		if (!Mono) return this->Superclass::Paint(painter);
+		const double *m = tf->GetMatrix()->GetData();
+		const double ax = m[0], bx = m[2];               // screen x = ax * x + bx
+		if (!(ax > 0.0) || !std::isfinite(ax)) return this->Superclass::Paint(painter);
+		double W = 4096.0;
+		if (vtkContextScene *sc = this->GetScene()) W = std::max(1, sc->GetSceneWidth());
+		// the index range on screen, one point beyond each side so the line reaches the edges
+		const float xlo = (float)((-1.0 - bx) / ax), xhi = (float)((W + 1.0 - bx) / ax);
+		auto lowerIdx = [&](float v) {                   // first index with x >= v (NaN rows treated as kept)
+			vtkIdType lo = 0, hi = n;
+			while (lo < hi) {
+				vtkIdType mid = (lo + hi) / 2, k = mid;
+				while (k < hi && !std::isfinite(P[2 * k])) ++k;
+				if (k == hi) { hi = mid; continue; }
+				if (P[2 * k] < v) lo = k + 1; else hi = mid;
+			}
+			return lo;
+		};
+		const vtkIdType i0 = std::max<vtkIdType>(0, lowerIdx(xlo) - 1);
+		const vtkIdType i1 = std::min<vtkIdType>(n, lowerIdx(xhi) + 1);
+		painter->ApplyPen(this->Pen);
+		std::vector<float> run;
+		run.reserve(4 * 4096);
+		auto flush = [&]() {
+			if (run.size() >= 4) painter->DrawPoly(run.data(), (int)(run.size() / 2));
+			run.clear();
+		};
+		const double colScale = 2.0 * ax;                // half-pixel columns
+		bool have = false;
+		long long col = 0;
+		vtkIdType iFirst = 0, iMin = 0, iMax = 0, iLast = 0;
+		auto emitCol = [&]() {
+			if (!have) return;
+			vtkIdType ids[4] = { iFirst, iMin, iMax, iLast };
+			std::sort(ids + 1, ids + 3);                 // min and max in the order they occur
+			vtkIdType prev = -1;
+			for (vtkIdType k : ids) {
+				if (k == prev) continue;
+				prev = k;
+				run.push_back(P[2 * k]);
+				run.push_back(P[2 * k + 1]);
+			}
+			have = false;
+		};
+		for (vtkIdType i = i0; i < i1; ++i) {
+			const float x = P[2 * i], y = P[2 * i + 1];
+			if (!std::isfinite(x) || !std::isfinite(y)) { emitCol(); flush(); continue; }   // a NaN breaks the line
+			const long long c = (long long)std::floor(colScale * x + 2.0 * bx);
+			if (have && c != col) emitCol();
+			if (!have) { have = true; col = c; iFirst = iMin = iMax = i; }
+			if (y < P[2 * iMin + 1]) iMin = i;
+			if (y > P[2 * iMax + 1]) iMax = i;
+			iLast = i;
+		}
+		emitCol();
+		flush();
+		return this->vtkPlotPoints::Paint(painter);      // the selection highlight (no markers here)
+	}
+private:
+	vtkMTimeType MonoTime = 0;
+	bool Mono = false;
+};
+vtkStandardNewMacro(vtkXYLinePlot);
+
 static vtkPlot *xyAddPlotItem(vtkChartXY *chart, const XYSeries &se) {
 	vtkPlot *pl = nullptr;
 	if ((se.kind >= 2 && se.kind <= 4) || (se.kind >= 6 && se.kind <= 11)) {
@@ -1001,6 +1099,11 @@ static vtkPlot *xyAddPlotItem(vtkChartXY *chart, const XYSeries &se) {
 		sp->Arrow = se.arrow;                         // a feather/arrow series' GMT vector attributes
 		chart->AddPlot(sp);                           // the chart keeps its own reference
 		pl = sp;
+	}
+	else if (se.kind == 0) {                          // a plain line: drawn at the screen's resolution
+		vtkNew<vtkXYLinePlot> lp;
+		chart->AddPlot(lp);
+		pl = lp;
 	}
 	else {
 		pl = chart->AddPlot(se.kind == 1 ? vtkChart::BAR : se.kind == 5 ? vtkChart::POINTS : vtkChart::LINE);
