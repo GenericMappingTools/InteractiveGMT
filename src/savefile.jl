@@ -101,7 +101,9 @@ function _rename_object!(scene::Ptr{Cvoid}, old::AbstractString, new::AbstractSt
 		(e[1] == scene && o in e[2]) && (delete!(e[2], o); push!(e[2], n))
 	end
 	b = get(_BANDS_SHOWN, scene, nothing)
-	(b !== nothing && b[2] == o) && (_BANDS_SHOWN[scene] = (b[1], n))
+	b === nothing || for i in eachindex(b)
+		b[i][2] == o && (b[i] = (b[i][1], n))
+	end
 	c = get(_CUBES, scene, nothing)
 	(c !== nothing && haskey(c, o)) && (c[n] = pop!(c, o))
 	get(_CUBE_ACTIVE, scene, "") == o && (_CUBE_ACTIVE[scene] = n)

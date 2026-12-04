@@ -92,12 +92,16 @@ end
 			delete!(IG._S2_FOUND, w0);  delete!(IG._S2_SEARCHED, w0)
 		end
 		@test IG._s2_epsg(l2) == 32629
-		# ONE file per request; once it is in the folder nothing is fetched again.
+		# ONE cube per request, <shortest scene name>_cube.tiff. Its name says no bands, spacing or region,
+		# so a cube already in the folder is never taken for the one asked: it is made afresh.
+		@test IG._s2_short(l2) == "S2C_MSIL2A_20261114_T29SPA"
 		outs = IG._s2_outs(l2, ["B04", "B08"], 10, dir, nothing)
-		@test length(outs) == 1 && endswith(outs[1][2], "_L2A_10m_B04-B08.tiff")
+		@test length(outs) == 1 && basename(outs[1][2]) == "S2C_MSIL2A_20261114_T29SPA_cube.tiff"
 		mkpath(IG._s2_band_dir(l2, dir));  write(outs[1][2], "x")
 		IG._s2_fill_bands!(io, d, l2, dir)
-		@test occursin("label:lbl_bsize=2 at 10 m: on disk", String(take!(io)))
+		@test !occursin("on disk", String(take!(io)))
+		# An old cube that is not in use is replaced under the same name.
+		@test IG._scene_cube_path(IG._s2_band_dir(l2, dir), IG._s2_short(l2)) == outs[1][2] && !isfile(outs[1][2])
 		IG._s2_fill_bands!(io, d, nothing, dir)
 		@test occursin("enable:run_bands=0", String(take!(io)))
 

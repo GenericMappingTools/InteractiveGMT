@@ -142,11 +142,11 @@ end
 function _bands_loaded_candidates(scene::Ptr{Cvoid})
 	objs  = get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[])
 	origs = get(_IMG_ORIG, scene, Dict{String,GMTimage}())
-	shown = get(_BANDS_SHOWN, scene, (:none, ""))[2]
+	shown = Set{String}(nm for (_, nm) in get(_BANDS_SHOWN, scene, Tuple{Symbol,String}[]))
 	groups = Dict{Tuple{Tuple{Int,Int},String},Vector{Tuple{String,GMTimage}}}()
 	seen = Set{String}()
 	for (kind, name, data) in objs
-		(kind === :image && data isa GMTimage && !isempty(name) && name != shown && !(name in seen)) || continue
+		(kind === :image && data isa GMTimage && !isempty(name) && !(name in shown) && !(name in seen)) || continue
 		I = get(origs, name, data)
 		(ndims(I.image) == 2 || size(I.image, 3) == 1) || continue
 		push!(seen, name)
@@ -464,7 +464,8 @@ function _on_bands(scene::Ptr{Cvoid}, creq::Cstring, txt::Ptr{UInt8}, txtcap::Ci
 			g = clamp(parse(Int, req[3]), 1, info.n)
 			b = clamp(parse(Int, req[4]), 1, info.n)
 			img = Base.invokelatest(_bands_get_rgb, scene, r, g, b)
-			_bands_show!(scene, img, "RGB composition")
+			# Named for its three bands, so several compositions in one window can be told apart.
+			_bands_show!(scene, img, "RGB composition ($(info.names[r]), $(info.names[g]), $(info.names[b]))")
 			return Cint(1)
 		elseif op == "pca"
 			delete!(_BANDS_PCA, scene)          # let the PREVIOUS run's cube go before allocating a new one
@@ -488,36 +489,35 @@ end
 
 _bands_err(txt::Ptr{UInt8}, cap::Cint, msg::String)::Cint = Cint(-_pal_puttxt(txt, cap, msg))
 
-# The band this window is currently showing (so the next Load can take its place).
-const _BANDS_SHOWN = Dict{Ptr{Cvoid},Tuple{Symbol,String}}()
+# Every band / composition this dialog has put in the window (kind, name), oldest first -- so none of
+# them is offered back as a band source (`_bands_loaded_candidates`).
+const _BANDS_SHOWN = Dict{Ptr{Cvoid},Vector{Tuple{Symbol,String}}}()
 
-# Put the loaded band/composite on screen, REPLACING the previously loaded one — Load swaps what the
-# window shows (Mirone's push_Load writes over the displayed CData), it does not pile bands up. The
-# previous band is removed through the SAME primitive a Scene Objects "Remove" uses, and the new one
-# enters by `_drop_into`, the door every opened raster comes through, so it gets its handle, its
-# axes and its colour bar built the one way. The raster the window was OPENED from is never touched:
-# only bands this dialog loaded are replaced.
-function _bands_show!(scene::Ptr{Cvoid}, data, name::AbstractString)
-	prev = get(_BANDS_SHOWN, scene, nothing)
-	# Removed even when the name is the same: every composite is "RGB composition", and a second one
-	# must take the first one's place, not stand beside it under the same name.
-	if prev !== nothing
-		kind, pname = prev
-		try
-			ccall(_fn(kind === :grid ? :gmtvtk_remove_grid_h : :gmtvtk_remove_image_h),
-			      Cint, (Ptr{Cvoid}, Cstring), scene, pname)
-			_forget_object!(scene, kind, pname)
-		catch e
-			@debug "Load Bands: could not remove the previous band" exception = (e,)
-		end
+# `base`, or `base (2)`, `base (3)`, ... -- the first name no element of this window carries yet.
+function _bands_free_name(scene::Ptr{Cvoid}, base::AbstractString)::String
+	taken = Set{String}(nm for (_, nm, _) in get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[]))
+	String(base) in taken || return String(base)
+	k = 2
+	while "$(base) ($k)" in taken
+		k += 1
 	end
+	return "$(base) ($k)"
+end
+
+# Put the loaded band/composition on screen as a NEW element, beside every earlier one: each Load
+# ADDS a gray or colour composition, it never replaces one from a previous call (user's order,
+# 2026-12-03). It enters by `_drop_into`, the door every opened raster comes through, so it gets its
+# handle, its axes and its colour bar built the one way; a name already in the window gets " (2)", ...
+# Returns the name it was given.
+function _bands_show!(scene::Ptr{Cvoid}, data, name::AbstractString)::String
+	nm = _bands_free_name(scene, name)
 	# Bands stacked from separate files (`_bands_from_files!`) can land in an EMPTY window: the first
 	# Load then promotes it, the same `empty` test every other open door makes (paste.jl, drop.jl).
 	empty = ccall(_fn(:gmtvtk_has_surface), Cint, (Ptr{Cvoid},), scene) == 0
-	_drop_into(scene, data, String(name); promote = empty)
-	_adopt_new_element(scene, String(name), data)      # this is what the window shows now
-	_BANDS_SHOWN[scene] = (data isa GMTgrid ? :grid : :image, String(name))
-	return
+	_drop_into(scene, data, nm; promote = empty)
+	_adopt_new_element(scene, nm, data)      # this is what the window shows now
+	push!(get!(() -> Tuple{Symbol,String}[], _BANDS_SHOWN, scene), (data isa GMTgrid ? :grid : :image, nm))
+	return nm
 end
 
 # THE OPEN DOOR for a multiband raster. GMT's own reader cannot even TYPE a .vrt ("Must select the
@@ -527,9 +527,8 @@ end
 # caller then opens it the ordinary way.
 #
 # Returns the name of the element it put on screen ("" = not a band stack). That element is the FILE's
-# own, NOT a band Load Bands loaded: it is never recorded in `_BANDS_SHOWN`, the slot `_bands_show!`
-# clears before each Load -- recording it there made the first "Load" (an RGB composition) DELETE the
-# opened cube and stand in its place.
+# own, NOT a band Load Bands loaded: it is never recorded in `_BANDS_SHOWN` (the list of what the
+# dialog itself loaded, kept out of the band-source candidates).
 #
 # A 3/4-band BYTE file is deliberately NOT a band stack: it is an RGB(A) photograph and must open as
 # the picture it is (Mirone shows those as colour too). It is still registered, so Load Bands can

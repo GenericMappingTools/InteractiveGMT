@@ -33,14 +33,15 @@ end
 # The SEED code filters and the time window, as fdsn_stations / fdsn_waveforms take them.
 _ss_str(d::Dict{String,String}, k::String)::String = String(strip(get(d, k, "")))
 
-function _ss_region(d::Dict{String,String})
+# W/E/S/N as fdsn_stations' region; EMPTY = the whole world (fdsn_stations reads an empty vector as "no region").
+function _ss_region(d::Dict{String,String})::Vector{Float64}
 	r = _ss_str(d, "region")
-	isempty(r) && return nothing
+	isempty(r) && return Float64[]
 	v = [tryparse(Float64, s) for s in split(r, '/')]
 	(length(v) != 4 || any(isnothing, v)) && error("Region must be W/E/S/N, got \"$r\"")
 	W, E, S, N = Float64.(v)
 	(W >= E || S >= N) && error("Region: West must be < East and South < North (got $r)")
-	return (W, E, S, N)
+	return [W, E, S, N]
 end
 
 const _SS_TABLE_COLS = ["Network", "Station", "Lon", "Lat", "Elevation (m)", "Channels"]
@@ -115,11 +116,11 @@ function _ss_fetch(scene::Ptr{Cvoid}, d::Dict{String,String})::String
 	traces = GMT.GMTdataset{Float64,2}[]
 	nodata = String[]
 	for id in unique(ids)
-		c = split(id, '.')
+		c = String.(split(id, '.'))
 		length(c) == 4 || error("Bad channel id \"$id\" (expected NET.STA.LOC.CHA)")
 		D = GMT.fdsn_waveforms(; network=c[1], station=c[2], location=isempty(c[3]) ? "--" : c[3], channel=c[4],
 		                       starttime=t0, endtime=t1, service, format=isempty(fmt) ? "miniseed" : fmt,
-		                       save=isempty(savedir) ? false : savedir)
+		                       save=savedir)		# "" = keep nothing
 		isempty(D) ? push!(nodata, id) : append!(traces, D)
 	end
 	isempty(traces) && error("The data centre has no samples for the selected channel(s) between $t0 and $t1.")

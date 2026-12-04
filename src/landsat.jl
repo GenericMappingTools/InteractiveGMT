@@ -136,6 +136,27 @@ _ls_sat(s::LsScene)::String = first(s.name, 4)
 _ls_band_dir(s::LsScene, dir::String)::String = joinpath(dir, s.name)
 _ls_band_file(s::LsScene, suffix::String, dir::String)::String = joinpath(_ls_band_dir(s, dir), "$(s.name)_$(suffix).TIF")
 _ls_whole_file(s::LsScene, dir::String)::String = joinpath(dir, s.name * ".tar")      # USGS's bundle
+# The shortest name that still tells one scene from another: sensor + satellite, level, path/row and
+# acquisition date (LC09_L2SP_203034_20261031). The full product name's processing date, collection and
+# tier tell a user nothing about which of his scenes it is.
+_ls_short(s::LsScene)::String = join(first(split(s.name, '_'), 4), '_')
+
+# THE file name of a band cube a scene tool (Landsat, Sentinel-2) writes: <short scene name>_cube.tiff in
+# `dir`. Getting the same scene again replaces it -- unless Windows keeps the old one locked (GMT.jl's
+# gmtread leaves a GeoTIFF open: a cube already read in this session), then the first free
+# <name>_cube_2.tiff, _3, ... so a new cube is never refused.
+function _scene_cube_path(dir::String, short::String)::String
+	for k in 1:999
+		p = joinpath(dir, short * (k == 1 ? "_cube" : "_cube_$k") * ".tiff")
+		isfile(p) || return p
+		try
+			rm(p; force = true)
+			return p
+		catch
+		end
+	end
+	error("No free cube file name for $(short) in $(dir).")
+end
 _ls_srcidx(s::LsScene)::Int = findfirst(==(s.src), _LS_SRCKEYS)
 # Is the whole scene on disk? USGS: its bundle; Planetary Computer: every file of the item.
 _ls_have_whole(s::LsScene, dir::String)::Bool = s.src === :usgs ? isfile(_ls_whole_file(s, dir)) :
@@ -1083,8 +1104,7 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 	end
 	cube = [(b, f) for (b, f) in files if role[b] === :cube]
 	if !isempty(cube)
-		tag = box === nothing ? "" : "_" * replace(basename(cube[1][2]), r"^.*_cut_" => "cut_", r"\.TIF$" => "")
-		out = joinpath(_ls_band_dir(s, dir), "$(s.name)_$(join(first.(cube), '-'))$(tag).tiff")
+		out = _scene_cube_path(_ls_band_dir(s, dir), _ls_short(s))
 		_rs_prog_show("Stacking $(length(cube)) band(s) into one cube…")
 		try
 			# cutcube reads each band with GMT's grdcut: a GMT door, so each name goes through it safe.

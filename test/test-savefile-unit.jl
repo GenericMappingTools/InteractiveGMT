@@ -71,13 +71,13 @@ end
 	G = GMT.mat2grid(Float32[1 2; 3 4]; x = [0.0, 1], y = [0.0, 1])
 	IG._remember_object!(h, :grid, "old", G)
 	IG._SRC_BANDS[(h, "old")] = ("f.tif", ["b1"])
-	IG._BANDS_SHOWN[h] = (:grid, "old")
+	IG._BANDS_SHOWN[h] = [(:grid, "old")]
 	try
 		IG._rename_object!(h, "old", "new")
 		@test any(e -> e[2] == "new" && e[3] === G, IG._SCENE_OBJS[h])
 		@test !any(e -> e[2] == "old", IG._SCENE_OBJS[h])
 		@test haskey(IG._SRC_BANDS, (h, "new")) && !haskey(IG._SRC_BANDS, (h, "old"))
-		@test IG._BANDS_SHOWN[h][2] == "new"
+		@test IG._BANDS_SHOWN[h] == [(:grid, "new")]
 	finally
 		delete!(IG._SCENE_OBJS, h);  delete!(IG._SRC_BANDS, (h, "new"));  delete!(IG._BANDS_SHOWN, h)
 	end

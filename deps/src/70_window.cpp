@@ -16494,9 +16494,10 @@ public:
 			RemoteSDialog *rd;
 			CloseParks(QObject *p, RemoteSDialog *r) : QObject(p), rd(r) {}
 			bool eventFilter(QObject *o, QEvent *e) override {
-				// Landsat calibration: the X DELETES it (user's order) -- the close goes through to
-				// WA_DeleteOnClose and the menu builds a fresh one. Minimise still parks it.
-				if (rd && e->type() == QEvent::Close && rd->tool != "calibration" && rd->parkNow()) {
+				// Landsat calibration and True color: the X DELETES them (user's orders) -- the close goes
+				// through to WA_DeleteOnClose and the menu builds a fresh one. Minimise still parks them.
+				const bool xDeletes = rd && (rd->tool == "calibration" || rd->tool == "truecolor");
+				if (rd && e->type() == QEvent::Close && !xDeletes && rd->parkNow()) {
 					e->ignore();
 					return true;
 				}

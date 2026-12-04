@@ -54,6 +54,17 @@ one, it is already filled in.
 
 The red-edge indices need Sentinel-2: Landsat has no red-edge bands.
 
+Two entries at the end of the list are colour pictures, not indices. Each gives an RGB image with an
+automatic histogram stretch, the same image *True color…* makes:
+
+| Entry | Red channel | Green channel | Blue channel |
+|:------|:------------|:--------------|:-------------|
+| True color  | red | green | blue |
+| False color | nir | red   | green |
+
+In the false colour image, vegetation shows bright red, because healthy leaves reflect NIR strongly.
+*Output* and *Reflectance* do not apply to these two and are greyed out.
+
 **Bands the index takes** — one picker per band the index needs, labelled with its role. Each is
 pre-selected by that role when the sensor is recognised (see *Band names*); change it when your stack
 is ordered differently. Changing the *Output* never re-picks them — only a new file or a new index does.

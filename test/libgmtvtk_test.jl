@@ -157,6 +157,7 @@ const _TEST_SYMBOLS = (
 	:gmtvtk_colorbar_menu_head_test,  # a Color Bar row clicked: its menu's first row (the CPT in use) + ticked entry
 	:gmtvtk_colorbar_fonts_test,      # the fonts the bar on screen is drawn with, off its own text actors
 	:gmtvtk_colorbar_fonts_set_test,  # the bar's fonts set through its row's "Fonts…" or a right-click on it
+	:gmtvtk_remotes_close_test,       # a Remote sensing dialog's X: parked or deleted
 )
 
 function _load_test_library()

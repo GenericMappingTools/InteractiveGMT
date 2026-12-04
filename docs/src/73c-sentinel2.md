@@ -81,9 +81,11 @@ block before it starts sending it (about 9 s with no network traffic, then the t
 that gets no answer, or whose transfer stops, is asked for again (up to three tries); if it still
 fails, the error names the block. Closing the window stops the download.
 
-The bands are written as ONE GeoTIFF in a folder named after the product, inside **Folder**:
-`<tile>_<date>_L2A_<res>m_<bands>_cut_<window>.tiff`. Asking again for the same bands over the same
-window reads it from there.
+The bands are written as ONE GeoTIFF cube in a folder named after the product, inside **Folder**,
+named with the shortest name that tells the scene apart plus `_cube`:
+`S2B_MSIL2A_20261030_T29SNC_cube.tiff` (satellite, level, day, tile). Getting the bands of the same
+scene again makes the cube afresh and replaces that file. If the old cube is still open in this
+session, Windows keeps it locked, so the new one is written as `…_cube_2.tiff`.
 
 ## The bands in the window
 

@@ -9,7 +9,7 @@ into the X,Y plot tool. It speaks the international **FDSN web services** standa
 (`fdsnws/station` and `fdsnws/dataselect`), so the same dialog reaches EarthScope (the former IRIS DMC)
 and the European, Japanese and Californian data centres alike. The work is done by GMT.jl's
 `fdsn_stations` and `fdsn_waveforms`, a port of MathWorks' *MATLAB Tools for EarthScope*; the
-miniSEED and SAC data are decoded by GMT.jl's own readers, `read_mseed` and `read_sac`.
+miniSEED and SAC data are decoded by GMT.jl's own readers, the same ones `gmtread` uses for these files.
 
 ![The Seismic stations & waveforms dialog](assets/seis_dialog.png)
 
@@ -123,7 +123,8 @@ The same functions are at hand in the window's **Julia Console**, with options t
 - `fdsn_waveforms(network=…, station=…, location=…, channel=…, starttime=…, endtime=…, format=…, save=folder)`
   — the traces, a vector of GMTdatasets (time, counts), each with its id in `header` and its metadata
   in `attrib`;
-- `read_mseed(file)`, `read_sac(file)` — read miniSEED and SAC files from disk (a `.zip` of SAC files
-  too).
+- `gmtread(file)` — reads miniSEED (`.mseed`, `.miniseed`, `.msd`) and SAC (`.sac`) files from disk,
+  also gzipped (`.gz`) or zipped (`.zip`, every seismogram inside it). A file with any other name is
+  recognized by its header; `mseed=true` or `sac=true` forces the format.
 
 Each function's help (`?fdsn_waveforms`, …) lists all its options.

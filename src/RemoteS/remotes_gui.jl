@@ -230,7 +230,13 @@ const _RS_INDICES = Tuple{String,String,Vector{String}}[
 	("MNDWI",  "Modified normalized difference water",    ["green", "swir2"]),
 	("NBRI",   "Normalized burn ratio",                   ["nir", "swir2"]),
 	("NDMI",   "Normalized difference moisture",          ["nir", "swir1"]),
+	# Not indices: colour composites, the bands in CHANNEL order (red, green, blue of the picture).
+	("True color",  "RGB image: red, green, blue",              ["red", "green", "blue"]),
+	("False color", "RGB image: NIR in red, red in green, green in blue", ["nir", "red", "green"]),
 ]
+# The Index entries that are colour composites: an RGB image (RS.truecolor, the True color tool's own
+# function) instead of an index grid, so no Output mode, threshold or reflectance applies.
+_rs_is_composite(ix::AbstractString)::Bool = ix in ("True color", "False color")
 
 # The (file, index) the Spectral indices dialog last picked bands for, per window.
 const _RS_IDX_LAST = Dict{Ptr{Cvoid},Tuple{String,Int}}()
@@ -284,14 +290,16 @@ function _rs_indices(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 	if what == "init" || what == "refresh"
 		# Threshold / Class separators are live only for the outputs that use them.
 		mode = _rs_get(d, "p_output")
-		_rs_enable(io, "p_threshold", startswith(mode, "Threshold") || startswith(mode, "Mask"))
-		_rs_enable(io, "p_classes", startswith(mode, "Classes"))
+		comp = _rs_is_composite(ix)
+		_rs_enable(io, "p_output", !comp)
+		_rs_enable(io, "p_threshold", !comp && (startswith(mode, "Threshold") || startswith(mode, "Mask")))
+		_rs_enable(io, "p_classes", !comp && startswith(mode, "Classes"))
 		# Reflectance only where the MTL is at hand; checked by default for each NEW file that has it.
 		# A Level-2 stack's box says SURFACE reflectance: that is what its bands calibrate to.
 		hasmtl = _rs_toa_reader(file) !== nothing
 		rlab, _, rwords = _rs_refl_words(hasmtl && _rs_stack_level2(file))
 		_rs_label(io, "p_toa", rlab)
-		_rs_enable(io, "p_toa", hasmtl)
+		_rs_enable(io, "p_toa", hasmtl && !comp)
 		newfile = get(_RS_IDX_LAST, scene, ("", 0))[1] != file
 		(newfile || !hasmtl) && _rs_set(io, "p_toa", hasmtl ? 1 : 0)
 		# The bands are re-picked only for a new file or a new index: a change of Output must not
@@ -309,13 +317,23 @@ function _rs_indices(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 			on && !isempty(names) && _rs_set(io, w, _rs_match(names, want[j], min(j, length(names)) - 1))
 		end
 		_rs_status(io, isempty(names) ? "Choose a multi-band file (a cube made by Band cube, or any band stack)." :
-		                                "$(length(names)) bands. $(ix) takes: $(join(want, ", "))." *
-		                                (hasmtl ? " MTL found: $(rwords) available." : ""))
+		           comp ? "$(length(names)) bands. $(ix): $(join(want, ", ")) in the red, green, blue channels." :
+		                  "$(length(names)) bands. $(ix) takes: $(join(want, ", "))." *
+		                  (hasmtl ? " MTL found: $(rwords) available." : ""))
 		return true
 	end
 	what == "compute" || error("unknown request: $what")
 	_rs_need_file(file, "multi-band file")
 	layers = Int[_rs_idx(d, "p_b$j") + 1 for j in 1:length(want)]
+	if _rs_is_composite(ix)
+		# The SAME composite the True color tool makes (automatic histogram stretch); only the bands differ.
+		I = RS.truecolor(file; layers = layers, stretch = true)
+		I isa GMTimage || error("truecolor returned a $(typeof(I)), not an image")
+		name = "$(ix) $(layers) — $(splitext(basename(file))[1])"
+		_rs_deliver(scene, I, name, "RemoteS.truecolor(\"$(basename(file))\", layers=$(layers))")
+		_rs_status(io, "$(name) added.")
+		return true
+	end
 	mode = _rs_get(d, "p_output")
 	kw = Pair{Symbol,Any}[]
 	if !startswith(mode, "Index")

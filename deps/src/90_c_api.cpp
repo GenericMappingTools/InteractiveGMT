@@ -15403,6 +15403,30 @@ GMTVTK_API int gmtvtk_lod_stats_test(void *scene, double *out11) {
 	for (int k = 0; k < 6; ++k) out11[5 + k] = b[k];
 	return 1;
 }
+
+// test hook: the X of the visible Remote sensing dialog whose object name is `objName` (RemoteSTruecolor,
+// RemoteSIndices, ...) -- a real close(), so the Close event runs through the dialog's own filter (park,
+// or delete for the tools whose X deletes them). Found through the SHARED topLevelWidgets: the dialog was
+// built by the production dll, whose dialog registry this dll cannot see. `handle` is its window, for the
+// parked row (that window is the production dll's too, so this dll's sceneAlive does not know it).
+// Returns 2 = parked (hidden, its row in Scene Objects), 1 = deleted, 0 = still open,
+// -1 = no such dialog on screen.
+GMTVTK_API int gmtvtk_remotes_close_test(void *handle, const char *objName) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (!s || !objName) return -1;
+	QPointer<QWidget> d;
+	for (QWidget *w : QApplication::topLevelWidgets())
+		if (w->objectName() == QString::fromUtf8(objName) && w->isVisible()) { d = w; break; }
+	if (!d) return -1;
+	d->close();
+	QApplication::processEvents();
+	QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	if (!d) return 1;
+	if (d->isVisible()) return 0;
+	for (auto &pt : s->parkedTools)
+		if (pt.win == d.data()) return 2;
+	return 0;
+}
 #endif // GMTVTK_TEST_API
 
 // Register the grid-metadata callback used by the grdsample dialog's "OR Ref grid" picker.

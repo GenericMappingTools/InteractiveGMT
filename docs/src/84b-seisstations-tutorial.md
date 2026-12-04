@@ -90,8 +90,7 @@ the station metadata give their azimuth).
 Tick **Keep the files** before pressing Fetch, and choose a folder when asked. With Format **miniSEED**,
 one file per selected row is written, `IU.ANMO.00.BHZ.mseed`; with **SAC**, the files the data centre
 sends, named after the channel and the window start (`IU.ANMO.00.BHZ.2025.210.232000.1.SAC` — day 210 of
-2025 is 29 July). Both formats are read by most seismology software, and by GMT.jl's `read_mseed` and
-`read_sac`.
+2025 is 29 July). Both formats are read by most seismology software, and by GMT.jl's `gmtread`.
 
 ## 6. Other data centres
 
@@ -129,7 +128,7 @@ pz = fdsn_stations(network="IU", station="ANMO", location="00", channel="BHZ",
 And the files kept earlier are read back with:
 
 ```julia
-M = read_mseed("C:/data/kamchatka/IU.ANMO.00.BH_.mseed")    # the BH? request: '?' became '_'
-S = read_sac("C:/data/kamchatka/IU.ANMO.00.BHZ.2025.210.232000.1.SAC")
+M = gmtread("C:/data/kamchatka/IU.ANMO.00.BH_.mseed")      # the BH? request: '?' became '_'
+S = gmtread("C:/data/kamchatka/IU.ANMO.00.BHZ.2025.210.232000.1.SAC")
 S.attrib["stla"], S.attrib["stlo"]                          # every SAC header variable is in attrib
 ```

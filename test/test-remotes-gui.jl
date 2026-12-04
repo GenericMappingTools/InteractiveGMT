@@ -91,6 +91,39 @@ end # @testmodule
 	end
 end
 
+@testitem "Remote sensing: the X deletes True color and Landsat calibration, parks the others" tags=[:gui, :remotes] setup=[RemoteSGui, GmtvtkTest] begin
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	f = viz(IG.GMT.peaks())
+	try
+		trig(p) = ccall(_test_fn(:gmtvtk_menu_trigger_test), Cint, (Ptr{Cvoid}, Cstring), f.h, p)
+		xclose(t) = ccall(_test_fn(:gmtvtk_remotes_close_test), Cint, (Ptr{Cvoid}, Cstring), f.h, t)
+		onscreen(t) = ccall(_test_fn(:gmtvtk_window_owned_test), Cint, (Cstring,), t) != -1
+		# The menu opens the dialog a moment later (after the menu has closed): wait until it is up.
+		function open_tool(entry, obj)
+			trig(entry) == 1 || return false
+			for _ in 1:100
+				IG._pump_once()
+				onscreen(obj) && return true
+				sleep(0.02)
+			end
+			return false
+		end
+		# 1 = deleted, 2 = parked (hidden, with its row in Scene Objects)
+		for (entry, obj, want) in (("True color", "RemoteSTruecolor", 1), ("Landsat calibration", "RemoteSCalibration", 1),
+		                           ("Spectral indices", "RemoteSIndices", 2))
+			@test open_tool(entry, obj)
+			@test xclose(obj) == want
+		end
+		# Deleted, not parked: the menu builds a fresh one, and its X deletes that one too.
+		@test open_tool("True color", "RemoteSTruecolor")
+		@test xclose("RemoteSTruecolor") == 1
+		@test xclose("RemoteSTruecolor") == -1              # nothing left behind
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+	end
+end
+
 @testitem "Remote sensing: Enter in a text box never runs the tool (MODIS L2 swath to grid)" tags=[:gui, :remotes] setup=[RemoteSGui, GmtvtkTest] begin
 	IG = InteractiveGMT
 	_test_fn = GmtvtkTest._test_fn
@@ -216,6 +249,25 @@ end
 		@test ok == 1
 		I = IG._find_object(h, :image, "True color [4, 3, 2] — cube")
 		@test I !== nothing && size(I, 3) == 3
+
+		# The Index list's two colour composites: the True color tool's image, bands in channel order.
+		kt = findfirst(e -> e[1] == "True color", IG._RS_INDICES) - 1
+		kf = findfirst(e -> e[1] == "False color", IG._RS_INDICES) - 1
+		ok, r = RemoteSGui.rs(h, ["tool=indices", "what=refresh", "p_file=$F", "p_index_idx=$kf"])
+		@test ok == 1
+		@test occursin("label:lbl_b1=nir", r) && occursin("label:lbl_b2=red", r) && occursin("label:lbl_b3=green", r)
+		@test occursin("set:p_b1=4", r) && occursin("set:p_b2=3", r) && occursin("set:p_b3=2", r)
+		@test occursin("enable:p_output=0", r) && occursin("enable:p_toa=0", r)
+		ok, r = RemoteSGui.rs(h, ["tool=indices", "what=compute", "p_file=$F", "p_index_idx=$kf",
+		                          "p_b1_idx=4", "p_b2_idx=3", "p_b3_idx=2", "p_output=Index values (grid)"])
+		@test ok == 1
+		FC = IG._find_object(h, :image, "False color [5, 4, 3] — cube")
+		@test FC !== nothing && size(FC, 3) == 3
+		ok, r = RemoteSGui.rs(h, ["tool=indices", "what=compute", "p_file=$F", "p_index_idx=$kt",
+		                          "p_b1_idx=3", "p_b2_idx=2", "p_b3_idx=1", "p_output=Index values (grid)"])
+		@test ok == 1
+		TC = IG._find_object(h, :image, "True color [4, 3, 2] — cube")
+		@test TC !== nothing && TC.image == I.image                  # the True color tool's very image
 
 		# Supervised classification: two classes, one polygon each, over the two halves of the cube.
 		C = IG.GMT.gmtread(F); x0, x1, y0, y1 = C.range[1:4]; xm = (x0 + x1) / 2

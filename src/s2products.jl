@@ -66,6 +66,12 @@ _s2_dir()::String = get(ENV, "IGMT_S2_DIR", joinpath(homedir(), "Downloads", "Se
 _s2_base(s::S2Scene)::String = replace(s.p.name, r"\.SAFE$" => "")
 _s2_isl1c(s::S2Scene)::Bool = occursin("_MSIL1C_", s.p.name)
 _s2_sat(s::S2Scene)::String = first(s.p.name, 3)
+# The shortest name that still tells one scene from another: satellite, level, acquisition day and tile
+# (S2B_MSIL2A_20261030_T29SNC) -- the cube's name (`_scene_cube_path`, landsat.jl).
+function _s2_short(s::S2Scene)::String
+	p = split(_s2_base(s), '_')
+	return length(p) >= 3 ? "$(p[1])_$(p[2])_$(first(p[3], 8))_T$(s.tile)" : _s2_base(s)
+end
 _s2_mb(b::Float64)::String = b >= 2^30 ? "$(round(b / 2^30, digits = 1)) GB" :
                              b >= 2^20 ? "$(round(b / 2^20, digits = 1)) MB" : "$(round(Int, b / 2^10)) kB"
 
@@ -254,7 +260,9 @@ function _s2_fill_bands!(io::IOBuffer, d::Dict{String,String}, s::Union{S2Scene,
 		_rs_label(io, "lbl_bsize", "Region changed: Find the scenes again")
 		return nothing
 	end
-	ondisk = all(((_, o),) -> isfile(o), _s2_outs(s, ks, res, dir, box))
+	# Only the true-colour picture is reused from disk: the cube's name no longer says its bands, spacing
+	# or region, so a cube is always made afresh.
+	ondisk = all(((t, o),) -> t && isfile(o), _s2_outs(s, ks, res, dir, box))
 	if box === nothing
 		n = round(Int, 109800 / res)                   # the tile, in cells of the chosen spacing
 		txt = ondisk ? "on disk" : "whole tile, $(n)x$(n) px"
@@ -267,8 +275,9 @@ function _s2_fill_bands!(io::IOBuffer, d::Dict{String,String}, s::Union{S2Scene,
 end
 
 # The files one "Get the bands" makes, (true-colour?, path): ONE per request, the true-colour picture
-# (3 bands of 8 bits, an image of its own, never a cube layer) and the cube of the other ticked bands,
-# named for the region when only the region is asked.
+# (3 bands of 8 bits, an image of its own, never a cube layer, named for the region when only the region
+# is asked) and the cube of the other ticked bands, <short scene name>_cube.tiff (`_scene_cube_path`
+# resolves the name actually written, at "Get the bands").
 function _s2_outs(s::S2Scene, ks::Vector{String}, res::Int, dir::String,
                   box::Union{Nothing,NTuple{4,Float64}})::Vector{Tuple{Bool,String}}
 	day = GMT.Dates.format(s.p.t0, "yyyy-mm-dd")
@@ -281,7 +290,7 @@ function _s2_outs(s::S2Scene, ks::Vector{String}, res::Int, dir::String,
 	cks = [k for k in ks if k != "TCI"]
 	outs = Tuple{Bool,String}[]
 	"TCI" in ks && push!(outs, (true, joinpath(bd, "$(s.tile)_$(day)_TCI_$(res)m$(tag).tiff")))
-	isempty(cks) || push!(outs, (false, joinpath(bd, "$(s.tile)_$(day)_$(lvl)_$(res)m_$(join(cks, '-'))$(tag).tiff")))
+	isempty(cks) || push!(outs, (false, joinpath(bd, _s2_short(s) * "_cube.tiff")))
 	return outs
 end
 
@@ -919,8 +928,8 @@ function _rs_s2(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
 	_rs_on(d, "p_cut") && box === nothing && error("Give the four limits of the region (W < E, S < N), or untick \"Cut to the region\".")
 	cks = [k for k in ks if k != "TCI"]
 	desc = String[last(_S2_BANDS[findfirst(b -> b[1] == k, _S2_BANDS)]) for k in cks]
-	outs = _s2_outs(s, ks, res, dir, box)
-	todo = [(t, o) for (t, o) in outs if !(isfile(o) && filesize(o) > 0)]
+	outs = [(t, t ? o : _scene_cube_path(dirname(o), _s2_short(s))) for (t, o) in _s2_outs(s, ks, res, dir, box)]
+	todo = [(t, o) for (t, o) in outs if !t || !(isfile(o) && filesize(o) > 0)]
 	if box !== nothing
 		# Only the region's window, cut by Copernicus on its server: no band file is downloaded.
 		for (t, o) in todo
