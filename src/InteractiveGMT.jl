@@ -218,6 +218,7 @@ include("palettes.jl")   # Image > Color Palettes: the six palette families + CP
 include("bandslist.jl")  # Image > Load Bands: multiband/.vrt band picker (port of Mirone bands_list.m)
 include("RemoteS/RemoteS.jl") # submodule InteractiveGMT.RemoteS: port of RemoteS.jl (indices, Landsat, MODIS L2, orbits)
 include("swot.jl")      # Satellite > SWOT: PO.DAAC L2 search/download/grid (a Remote sensing dialog tool)
+include("geocode.jl")    # a place name -> its lon/lat box (GMT.geocoder): the region dialogs' "Find place"
 include("s1products.jl") # Satellite > Copernicus > Sentinel-1 SAR products: CDSE search/download/show (a Remote sensing dialog tool)
 include("s2products.jl") # Satellite > Copernicus > Sentinel-2 MSI products: CDSE search, quicklooks, product/band download, band cube
 include("landsat.jl")    # Satellite > Landsat scenes: USGS M2M or CDSE search, browse pictures, whole/band download, band cube

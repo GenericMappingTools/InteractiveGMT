@@ -1,0 +1,252 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>RemoteSGeocoder</class>
+ <widget class="QDialog" name="RemoteSGeocoder">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>367</width>
+    <height>200</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>Geocoder</string>
+  </property>
+  <widget class="QLabel" name="lbl_place">
+   <property name="geometry">
+    <rect>
+     <x>11</x>
+     <y>11</y>
+     <width>40</width>
+     <height>24</height>
+    </rect>
+   </property>
+   <property name="text">
+    <string>Place</string>
+   </property>
+  </widget>
+  <widget class="QLineEdit" name="p_place">
+   <property name="geometry">
+    <rect>
+     <x>55</x>
+     <y>11</y>
+     <width>211</width>
+     <height>24</height>
+    </rect>
+   </property>
+   <property name="toolTip">
+    <string>A city, a region, a country or an address, e.g. "Faro, Portugal". Enter = Find.</string>
+   </property>
+   <property name="enter" stdset="0">
+    <string>geocode</string>
+   </property>
+  </widget>
+  <widget class="QPushButton" name="run_geocode">
+   <property name="geometry">
+    <rect>
+     <x>272</x>
+     <y>11</y>
+     <width>84</width>
+     <height>24</height>
+    </rect>
+   </property>
+   <property name="toolTip">
+    <string>Ask OpenStreetMap (Nominatim) where the place is and fill the region with its bounding box.</string>
+   </property>
+   <property name="text">
+    <string>Find</string>
+   </property>
+   <property name="default">
+    <bool>true</bool>
+   </property>
+   <property name="busy" stdset="0">
+    <string>Asking OpenStreetMap where it is…</string>
+   </property>
+  </widget>
+  <widget class="QGroupBox" name="gb_rg_region">
+   <property name="geometry">
+    <rect>
+     <x>5</x>
+     <y>43</y>
+     <width>357</width>
+     <height>112</height>
+    </rect>
+   </property>
+   <property name="title">
+    <string>Region (the place's bounding box)</string>
+   </property>
+   <widget class="QLabel" name="lbl_rg_n">
+    <property name="geometry">
+     <rect>
+      <x>37</x>
+      <y>27</y>
+      <width>26</width>
+      <height>26</height>
+     </rect>
+    </property>
+    <property name="frameShape">
+     <enum>QFrame::Shape::Box</enum>
+    </property>
+    <property name="text">
+     <string>N</string>
+    </property>
+    <property name="alignment">
+     <set>Qt::AlignmentFlag::AlignCenter</set>
+    </property>
+   </widget>
+   <widget class="QLabel" name="lbl_rg_w">
+    <property name="geometry">
+     <rect>
+      <x>11</x>
+      <y>53</y>
+      <width>26</width>
+      <height>26</height>
+     </rect>
+    </property>
+    <property name="frameShape">
+     <enum>QFrame::Shape::Box</enum>
+    </property>
+    <property name="text">
+     <string>W</string>
+    </property>
+    <property name="alignment">
+     <set>Qt::AlignmentFlag::AlignCenter</set>
+    </property>
+   </widget>
+   <widget class="QLabel" name="lbl_rg_e">
+    <property name="geometry">
+     <rect>
+      <x>63</x>
+      <y>53</y>
+      <width>26</width>
+      <height>26</height>
+     </rect>
+    </property>
+    <property name="frameShape">
+     <enum>QFrame::Shape::Box</enum>
+    </property>
+    <property name="text">
+     <string>E</string>
+    </property>
+    <property name="alignment">
+     <set>Qt::AlignmentFlag::AlignCenter</set>
+    </property>
+   </widget>
+   <widget class="QLabel" name="lbl_rg_s">
+    <property name="geometry">
+     <rect>
+      <x>37</x>
+      <y>79</y>
+      <width>26</width>
+      <height>26</height>
+     </rect>
+    </property>
+    <property name="frameShape">
+     <enum>QFrame::Shape::Box</enum>
+    </property>
+    <property name="text">
+     <string>S</string>
+    </property>
+    <property name="alignment">
+     <set>Qt::AlignmentFlag::AlignCenter</set>
+    </property>
+   </widget>
+   <widget class="QLineEdit" name="p_rg_n">
+    <property name="geometry">
+     <rect>
+      <x>160</x>
+      <y>28</y>
+      <width>130</width>
+      <height>24</height>
+     </rect>
+    </property>
+    <property name="alignment">
+     <set>Qt::AlignmentFlag::AlignCenter</set>
+    </property>
+   </widget>
+   <widget class="QLineEdit" name="p_rg_w">
+    <property name="geometry">
+     <rect>
+      <x>100</x>
+      <y>54</y>
+      <width>120</width>
+      <height>24</height>
+     </rect>
+    </property>
+    <property name="alignment">
+     <set>Qt::AlignmentFlag::AlignCenter</set>
+    </property>
+   </widget>
+   <widget class="QLineEdit" name="p_rg_e">
+    <property name="geometry">
+     <rect>
+      <x>226</x>
+      <y>54</y>
+      <width>120</width>
+      <height>24</height>
+     </rect>
+    </property>
+    <property name="alignment">
+     <set>Qt::AlignmentFlag::AlignCenter</set>
+    </property>
+   </widget>
+   <widget class="QLineEdit" name="p_rg_s">
+    <property name="geometry">
+     <rect>
+      <x>160</x>
+      <y>80</y>
+      <width>130</width>
+      <height>24</height>
+     </rect>
+    </property>
+    <property name="alignment">
+     <set>Qt::AlignmentFlag::AlignCenter</set>
+    </property>
+   </widget>
+  </widget>
+  <widget class="QPushButton" name="run_geoplot">
+   <property name="geometry">
+    <rect>
+     <x>11</x>
+     <y>163</y>
+     <width>220</width>
+     <height>26</height>
+    </rect>
+   </property>
+   <property name="toolTip">
+    <string>Draw the region as a rectangle: on this window's map (it needs a known coordinate system), or on a new map of the region when the window is empty. The rectangle's menu opens the Tiles Tool on it.</string>
+   </property>
+   <property name="text">
+    <string>Plot the region on a map</string>
+   </property>
+   <property name="autoDefault">
+    <bool>false</bool>
+   </property>
+   <property name="busy" stdset="0">
+    <string>Drawing the region…</string>
+   </property>
+  </widget>
+  <widget class="QPushButton" name="open_tiles">
+   <property name="geometry">
+    <rect>
+     <x>237</x>
+     <y>163</y>
+     <width>119</width>
+     <height>26</height>
+    </rect>
+   </property>
+   <property name="toolTip">
+    <string>Open the Tiles Tool zoomed to the region, with the tiles covering it already selected: choose the provider and press GO.</string>
+   </property>
+   <property name="text">
+    <string>Tiles Tool…</string>
+   </property>
+   <property name="autoDefault">
+    <bool>false</bool>
+   </property>
+  </widget>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

@@ -1427,6 +1427,31 @@ function _rs_set_region!(io::IOBuffer, b::NTuple{4,Float64})
 	end
 end
 
+# what=geocode, any tool: the place typed in p_place -> its box in p_rg_w/e/s/n (the shared setter
+# above), and the name the service matched in the status line, so a wrong match is seen at once.
+function _rs_geocode!(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
+	g = _geocode_place(_rs_get(d, "p_place"))
+	_GEOCODE_LAST[scene] = (g.name, g.box)
+	_rs_set_region!(io, g.box)
+	W, E, S, N = g.box
+	_rs_status(io, "$(g.name): $(round(W, digits = 4))/$(round(E, digits = 4))/$(round(S, digits = 4))/$(round(N, digits = 4))")
+	return true
+end
+
+# Tools > Geocoder: the dialog of its own. what=geocode is answered by the router; what=geoplot draws
+# the region (named for the place found, when the boxes still hold its box) on a map.
+function _rs_geocoder(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
+	what = _rs_get(d, "what")
+	what in ("init", "refresh") && return true
+	what == "geoplot" || error("unknown request: $what")
+	W, E, S, N = _s1_box(d)
+	nm, b = get(_GEOCODE_LAST, scene, ("", (NaN, NaN, NaN, NaN)))
+	same = !isempty(nm) && all(abs.((W, E, S, N) .- b) .< 1e-4)
+	name = same ? nm : "Region $(W)/$(E)/$(S)/$(N)"
+	_geocode_plot_box!(scene, W, E, S, N, name)
+	return true
+end
+
 # One small function per request: Julia compiles a whole method on its first call, so with every
 # request in one function, OPENING the dialog paid the JIT of all of them.
 function _rs_hls(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
@@ -1684,7 +1709,7 @@ const _RS_TOOLS = Dict{String,Function}(
 	"indices" => _rs_indices, "truecolor" => _rs_truecolor, "calibration" => _rs_calibration,
 	"classify" => _rs_classify, "cutcube" => _rs_cutcube, "modisl2" => _rs_modisl2,
 	"modisscenes" => _rs_modisscenes, "hls" => _rs_hls, "swot" => _rs_swot, "s1" => _rs_s1, "s2" => _rs_s2, "landsat" => _rs_landsat,
-	"s1orbits" => _rs_s1orbits, "mbmesh" => _rs_mbmesh)
+	"s1orbits" => _rs_s1orbits, "mbmesh" => _rs_mbmesh, "geocoder" => _rs_geocoder)
 
 function _on_remotes(scene::Ptr{Cvoid}, params::Cstring, out::Ptr{UInt8}, cap::Cint)::Cint
 	tool = ""
@@ -1695,7 +1720,9 @@ function _on_remotes(scene::Ptr{Cvoid}, params::Cstring, out::Ptr{UInt8}, cap::C
 		f === nothing && error("unknown Remote sensing tool: \"$tool\"")
 		_rs_get(d, "what") in ("init", "refresh") || warm_wait("remotes")
 		io = IOBuffer()
-		f(scene, d, io)
+		# what=geocode is answered HERE, once, for every tool: a dialog with p_place + run_geocode gets
+		# its region from a place name without a line of its own (geocode.jl).
+		_rs_get(d, "what") == "geocode" ? _rs_geocode!(scene, d, io) : f(scene, d, io)
 		ans = String(take!(io))
 		# Never a silently cut answer (a download script missing its last lines looks complete).
 		sizeof(ans) < cap || error("The answer ($(sizeof(ans)) bytes) does not fit the dialog's $(cap)-byte buffer.")

@@ -8891,6 +8891,20 @@ GMTVTK_API int gmtvtk_overlay_set_tool_pick_h(void *scene, const char *name, con
 	return 0;
 }
 
+// Mark the overlay named `name` (the most recently added one) as standing for the lon/lat box W/E/S/N:
+// its menu then offers "Tiles Tool on this area…" (Overlay::hasTilesBox). Returns 1 when found.
+GMTVTK_API int gmtvtk_overlay_set_tiles_box_h(void *scene, const char *name, double W, double E, double S, double N) {
+	Scene *s = (Scene*)scene;
+	if (!s || !sceneAlive(s) || !name || !name[0] || !(E > W && N > S)) return 0;
+	for (auto it = s->overlays.rbegin(); it != s->overlays.rend(); ++it) {
+		if (it->name != name) continue;
+		it->hasTilesBox = true;
+		it->tilesBox[0] = W;  it->tilesBox[1] = E;  it->tilesBox[2] = S;  it->tilesBox[3] = N;
+		return 1;
+	}
+	return 0;
+}
+
 // Tool dialog `tool` has scene footprints on this window: a plain left click in the view is sent to it as
 // what=<verb>, px, py (Scene::clickTools, GLView::mouseReleaseEvent). An empty `verb` takes `tool` off.
 GMTVTK_API int gmtvtk_set_click_tool_h(void *scene, const char *tool, const char *verb) {
@@ -14967,6 +14981,15 @@ GMTVTK_API int gmtvtk_toplevel_widget_test(const char *title, const char *objNam
 			auto *e = w->findChild<QLineEdit *>(QString::fromUtf8(objName));
 			if (!e) return 0;
 			e->setText(QString::fromUtf8(text ? text : ""));
+		}
+		else if (what == 4) {        // the Return KEY pressed in line edit `objName` (a real key event)
+			auto *e = w->findChild<QLineEdit *>(QString::fromUtf8(objName));
+			if (!e) return 0;
+			e->setFocus();
+			QKeyEvent kp(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r");
+			QKeyEvent kr(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier, "\r");
+			QApplication::sendEvent(e, &kp);
+			QApplication::sendEvent(e, &kr);
 		}
 		else {
 			auto *b = w->findChild<QAbstractButton *>(QString::fromUtf8(objName));

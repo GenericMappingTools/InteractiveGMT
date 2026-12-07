@@ -766,6 +766,11 @@ struct TilesBgHost {
 	}
 };
 
+// The window's Geocoder opened for a non-RemoteS owner (the Tiles Tool): each place it finds is handed
+// to `sink` as W/E/S/N degrees while `owner` lives. Defined after the Remote sensing dialogs' registry.
+static void openGeocoderWithSink(Scene *s, QObject *owner, const QString &forTitle,
+                                 std::function<void(double, double, double, double)> sink);
+
 class TilesPicker : public QDialog, public TilesBgHost {
 public:
 	QComboBox    *cboProvider;
@@ -822,7 +827,10 @@ public:
 		auto *btnGo = new QToolButton(this); btnGo->setText(QString::fromUtf8("\xE2\x96\xB6") + " GO");
 		btnGo->setToolTip("Build the mosaic for the selected tiles (pick two diagonal corners first)");
 		auto *btnHelp = new QToolButton(this); btnHelp->setText("?");
-		top->addWidget(new QLabel("Provider", this)); top->addWidget(cboProvider);
+		// Geocoder: a place name -> the map zoomed to its box with the tiles covering it selected.
+		auto *btnGeo = new QToolButton(this); btnGeo->setText("Geocoder…"); btnGeo->setObjectName("open_geocoder");
+		btnGeo->setToolTip("Find a place by name (Geocoder): the map zooms to its bounding box and selects the tiles covering it");
+		top->addWidget(new QLabel("Provider", this)); top->addWidget(cboProvider); top->addSpacing(12); top->addWidget(btnGeo);
 		top->addStretch(); top->addWidget(btnAnchor); top->addWidget(btnGo); top->addWidget(btnHelp);
 		v->addLayout(top);
 		// --- the interactive map + pan scrollbars (vertical at the right, horizontal below) ---
@@ -916,6 +924,12 @@ public:
 			map->anchorMode = on; map->setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
 		});
 		QObject::connect(btnGo, &QToolButton::clicked, this, [this]() { doGo(); });
+		QObject::connect(btnGeo, &QToolButton::clicked, this, [this]() {
+			QPointer<TilesPicker> me(this);
+			openGeocoderWithSink(scene, this, windowTitle(), [me](double W, double E, double S, double N) {
+				if (me) { me->focusBox(W, E, S, N); me->raise(); }
+			});
+		});
 		QObject::connect(btnHelp, &QToolButton::clicked, this, [this]() {
 			QMessageBox::information(this, "Tiles Tool",
 				"Raise the Zoom Level slider to refine the tile mesh and zoom the view in. Click tiles to "
@@ -956,7 +970,36 @@ private:
 		// The TilesBgHost*, never `this` (a QDialog*) — see the note on TilesBgHost.
 		juliaRequest(params);
 	}
+public:
+	// Open ON a lon/lat box: the view zoomed to it (the map's own zoomToBox) and the tiles covering it,
+	// at that zoom, selected — what a user would click by hand. Call once the dialog is shown: the zoom
+	// is chosen from the map widget's real shape.
+	void focusBox(double W, double E, double S, double N) {
+		map->zoomToBox(W, E, S, N);                  // reframe() empties the selection: select after it
+		{ QSignalBlocker b(slZoom); slZoom->setValue(map->zoom); }
+		lblZoom->setText(QString::number(map->zoom));
+		const int z = map->zoom;
+		const int x0 = TilesArea::lon2tileX(W, z), x1 = TilesArea::lon2tileX(std::nextafter(E, W), z);
+		const int y0 = TilesArea::lat2tileY(N, z), y1 = TilesArea::lat2tileY(std::nextafter(S, N), z);
+		map->sel.clear();
+		for (int y = y0; y <= y1; ++y)
+			for (int x = x0; x <= x1; ++x) map->sel.push_back(QPoint(x, y));
+		map->update();
+	}
 };
+
+// The Tiles Tool opened on a lon/lat box (a Geocoder place rectangle's "Tiles Tool on this area…",
+// 55_lineprops.cpp): a new picker, as Tools > Tiles Tool opens one, then focused on the box.
+static void tilesToolOpenOn(Scene *s, double W, double E, double S, double N) {
+	if (!sceneAlive(s) || !s->win) return;
+	QPixmap world;
+	if (!g_tilesWorld.isEmpty()) world.load(g_tilesWorld);
+	TilesPicker *dlg = new TilesPicker(s->win, s, world);
+	dlg->setAttribute(Qt::WA_DeleteOnClose);
+	dlg->show();
+	QPointer<TilesPicker> alive(dlg);
+	QTimer::singleShot(0, dlg, [alive, W, E, S, N]() { if (alive) alive->focusBox(W, E, S, N); });
+}
 
 // ============================================================================================
 // "Pick on map" — the region picker behind the small map button next to a dialog's W/E/S/N boxes.
@@ -15794,11 +15837,20 @@ static void rsAddFileItem(QListWidget *lw, const QString &path) {
 static void rsOpenL2With(Scene *s, const QString &file);   // below, after the dialogs' registry
 static void vectorPickDisarm(Scene *s);                    // 85_polygon.cpp: the shared click pick's off switch
 
+class RemoteSDialog;
+static void openGeocoderFor(RemoteSDialog *caller);   // below, after the dialogs' registry
+
 class RemoteSDialog {
 public:
 	QDialog *dlg = nullptr;
 	Scene   *scn = nullptr;
 	std::string tool;
+	// The Geocoder opened from another dialog's "Geocoder…" button (open_geocoder): every place it
+	// finds is also written into THAT dialog's Region (p_rg_w/e/s/n). Null = opened from Tools.
+	QPointer<QDialog> regionTarget;
+	// ...or a non-dialog owner (the Tiles Tool, openGeocoderWithSink): the box handed to placeSink.
+	QPointer<QObject> placeOwner;
+	std::function<void(double, double, double, double)> placeSink;
 	QLabel *lblStatus = nullptr;
 	bool parked = false;
 	bool reallyClose = false;
@@ -16070,6 +16122,25 @@ public:
 			return false;
 		}
 		apply(ans);
+		// A place found for another dialog: its box goes into that dialog's Region as well.
+		if (what == "geocode" && regionTarget && dlg)
+			for (const char *k : {"p_rg_w", "p_rg_e", "p_rg_s", "p_rg_n"}) {
+				auto *src = dlg->findChild<QLineEdit *>(k);
+				auto *dst = regionTarget->findChild<QLineEdit *>(k);
+				if (src && dst) dst->setText(src->text());
+			}
+		if (what == "geocode" && placeOwner && placeSink && dlg) {
+			double b[4];
+			bool ok = true;
+			const char *keys[4] = {"p_rg_w", "p_rg_e", "p_rg_s", "p_rg_n"};
+			for (int i = 0; i < 4; ++i) {
+				auto *le = dlg->findChild<QLineEdit *>(keys[i]);
+				bool k = false;
+				b[i] = le ? le->text().toDouble(&k) : 0;
+				ok = ok && k;
+			}
+			if (ok && b[1] > b[0] && b[3] > b[2]) placeSink(b[0], b[1], b[2], b[3]);
+		}
 		return true;
 	}
 
@@ -16455,6 +16526,44 @@ public:
 				const QString verb = n.mid(9);
 				QObject::connect(pb, &QPushButton::clicked, [this, pb, verb] { armRectDraw(pb, verb); });
 			}
+			// A line edit the .ui marks `enter` = <verb>: Enter in it sends that request, exactly as the
+			// verb's run_ button does (the Geocoder's Place box: Enter = Find, user's order 2026-12-07).
+			// Only on a box that carries the property; every other box still never runs anything.
+			if (auto *le = qobject_cast<QLineEdit *>(w)) {
+				const QString verb = le->property("enter").toString();
+				if (!verb.isEmpty())
+					QObject::connect(le, &QLineEdit::returnPressed, [this, verb] {
+						QPushButton *pb = dlg ? dlg->findChild<QPushButton *>("run_" + verb) : nullptr;
+						request(verb, true, pb ? pb->property("busy").toString() : QString());
+					});
+			}
+			// open_geocoder: the Geocoder dialog, linked to THIS dialog's Region (openGeocoderFor).
+			if (n == "open_geocoder") {
+				if (auto *pb = qobject_cast<QPushButton *>(w))
+					QObject::connect(pb, &QPushButton::clicked, [this] { openGeocoderFor(this); });
+			}
+			// open_tiles: the Tiles Tool on this dialog's Region (p_rg_w/e/s/n, degrees) — the same
+			// tilesToolOpenOn a place rectangle's menu calls.
+			if (n == "open_tiles") {
+				if (auto *pb = qobject_cast<QPushButton *>(w))
+					QObject::connect(pb, &QPushButton::clicked, [this] {
+						double b[4];
+						bool ok = true;
+						const char *keys[4] = {"p_rg_w", "p_rg_e", "p_rg_s", "p_rg_n"};
+						for (int i = 0; i < 4; ++i) {
+							auto *le = dlg->findChild<QLineEdit *>(keys[i]);
+							bool k = false;
+							b[i] = le ? le->text().trimmed().toDouble(&k) : 0;
+							ok = ok && k;
+						}
+						if (!ok || !(b[1] > b[0] && b[3] > b[2]) || b[0] < -180 || b[1] > 180 || b[2] < -90 || b[3] > 90) {
+							QMessageBox::warning(dlg, dlg->windowTitle(),
+							                     "Give the four limits of the region in degrees (W < E, S < N): Find a place first.");
+							return;
+						}
+						tilesToolOpenOn(scn, b[0], b[1], b[2], b[3]);
+					});
+			}
 			// pickpoint_<verb>: click a point in the view (Scene::vectorPickMode 3) — its world x,y are
 			// sent as what=<verb>, px=, py=. Pressing the button again or a right-click disarms it.
 			if (n.startsWith("pickpoint_")) {
@@ -16601,6 +16710,42 @@ static void openRemoteSDialogNow(QWidget *win, Scene *s, const std::string &tool
 	QTimer::singleShot(150, d, [qd, qw]() {
 		if (qd && qd->isVisible() && qw && QApplication::activeWindow() == qw->window()) { qd->raise(); qd->activateWindow(); }
 	});
+}
+
+// The window's Geocoder (opened, or brought back), linked to `caller`: each place found also fills
+// caller's Region. Its title names the dialog it serves.
+static void openGeocoderFor(RemoteSDialog *caller) {
+	if (!caller || !caller->dlg || !sceneAlive(caller->scn) || !caller->scn->win) return;
+	Scene *s = caller->scn;
+	openRemoteSDialogNow(s->win, s, "geocoder");
+	auto it = g_remotesDlgs.find({s, "geocoder"});
+	if (it == g_remotesDlgs.end() || !it->second || !it->second->dlg) return;
+	it->second->regionTarget = caller->dlg;
+	it->second->placeOwner = nullptr;
+	it->second->placeSink = nullptr;
+	it->second->dlg->setWindowTitle("Geocoder — region of " + caller->dlg->windowTitle());
+}
+
+static void openGeocoderWithSink(Scene *s, QObject *owner, const QString &forTitle,
+                                 std::function<void(double, double, double, double)> sink) {
+	if (!sceneAlive(s) || !s->win) return;
+	openRemoteSDialogNow(s->win, s, "geocoder");
+	auto it = g_remotesDlgs.find({s, "geocoder"});
+	if (it == g_remotesDlgs.end() || !it->second || !it->second->dlg) return;
+	it->second->regionTarget = nullptr;
+	it->second->placeOwner = owner;
+	it->second->placeSink = std::move(sink);
+	it->second->dlg->setWindowTitle("Geocoder — region of " + forTitle);
+}
+
+// Tools > Geocoder: the window's Geocoder serving no other dialog.
+static void geocoderUnlink(Scene *s) {
+	auto it = g_remotesDlgs.find({s, "geocoder"});
+	if (it == g_remotesDlgs.end() || !it->second || !it->second->dlg) return;
+	it->second->regionTarget = nullptr;
+	it->second->placeOwner = nullptr;
+	it->second->placeSink = nullptr;
+	it->second->dlg->setWindowTitle("Geocoder");
 }
 
 // A plain left click on a window carrying a dialog's scene footprints (Scene::clickTools,
@@ -35523,6 +35668,9 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 		auto *w = new EarthRegionsDialog(win, s);
 		if (w->dlg) w->dlg->show();
 	});
+	// "Geocoder": a place name -> its lon/lat box (src/geocode.jl), the generic Remote sensing dialog
+	// over deps/ui/remotes_geocoder.ui. Needs nothing in the window.
+	mTools->addAction("Geocoder…", [win, s]() { geocoderUnlink(s); openRemoteSDialog(win, s, "geocoder"); });
 	// "EMODNET": the EMODnet Bathymetry DTM over a region drawn on a map (src/emodnet.jl). Wired on
 	// first use, so the first click waits (wait cursor) for the Julia side to register itself.
 	mTools->addAction("EMODNET", [win, s]() {

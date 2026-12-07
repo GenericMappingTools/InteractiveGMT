@@ -186,7 +186,7 @@
        <rect>
         <x>11</x>
         <y>110</y>
-        <width>323</width>
+        <width>200</width>
         <height>24</height>
        </rect>
       </property>
@@ -195,6 +195,22 @@
       </property>
       <property name="text">
        <string>Use the window's limits</string>
+      </property>
+     </widget>
+     <widget class="QPushButton" name="open_geocoder">
+      <property name="geometry">
+       <rect>
+        <x>217</x>
+        <y>110</y>
+        <width>117</width>
+        <height>24</height>
+       </rect>
+      </property>
+      <property name="toolTip">
+       <string>Open the Geocoder: type a place name, press Find, and its bounding box fills these four limits.</string>
+      </property>
+      <property name="text">
+       <string>Geocoder…</string>
       </property>
      </widget>
     </widget>

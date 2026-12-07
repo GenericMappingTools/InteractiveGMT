@@ -2002,6 +2002,9 @@ static std::vector<std::pair<std::string, int>> lineGroupMbFiles(Scene *s, const
 // (RemoteSDialog, 70_window.cpp) — the same request its "Pick … in the view" button sends.
 static std::function<void(Scene *, const std::string &, const std::string &, const std::string &)> g_overlayToolPick;
 
+// The Tiles Tool opened on a lon/lat box (70_window.cpp, after TilesPicker).
+static void tilesToolOpenOn(Scene *s, double W, double E, double S, double N);
+
 // Every line of group `gname` is a tool's guide line (Overlay::pickTool): the group menu then offers
 // no "Clamp to ground" / "Show names" either.
 static bool lineGroupIsGuide(Scene *s, const std::string &gname) {
@@ -2086,6 +2089,18 @@ static void popupLineObjectMenu(Scene *s, const LineRef &lr, const QString &name
 		const std::string tool = ovp->pickTool, verb = ovp->pickVerb, nm = ovp->name;
 		m.addAction(QString::fromStdString(ovp->pickLabel.empty() ? "Pick in the tool" : ovp->pickLabel),
 		            [s, tool, verb, nm]() { if (g_overlayToolPick) g_overlayToolPick(s, tool, verb, nm); });
+		m.addSeparator();
+	}
+
+	// A line standing for a lon/lat box (Tools > Geocoder's place rectangle): the Tiles Tool opened on
+	// that box, zoomed in and with the tiles covering it already selected — pick a provider and GO.
+	if (ovp && ovp->hasTilesBox) {
+		const double W = ovp->tilesBox[0], E = ovp->tilesBox[1], S = ovp->tilesBox[2], N = ovp->tilesBox[3];
+		m.addAction("Tiles Tool on this area…", [s, W, E, S, N]() {
+			// After the menu is gone: a dialog raised from inside the popup's grab never reaches the front.
+			if (sceneAlive(s) && s->win)
+				QTimer::singleShot(0, s->win, [s, W, E, S, N]() { if (sceneAlive(s)) tilesToolOpenOn(s, W, E, S, N); });
+		});
 		m.addSeparator();
 	}
 

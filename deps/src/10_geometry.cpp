@@ -316,6 +316,10 @@ struct Overlay {
 	// sends it (g_overlayToolPick, 55_lineprops.cpp). Set by gmtvtk_overlay_set_tool_pick_h. Non-empty =
 	// a guide, not data: its menus drop "Clamp to ground", "Fill polygons" and "Show names".
 	std::string pickTool, pickVerb, pickLabel;
+	// A lon/lat BOX this line stands for (Tools > Geocoder's place rectangle): its menu offers the Tiles
+	// Tool opened on it (tilesToolOpenOn, 70_window.cpp). Set by gmtvtk_overlay_set_tiles_box_h.
+	bool hasTilesBox = false;
+	double tilesBox[4] = {0, 0, 0, 0};       // W, E, S, N in degrees
 	std::vector<unsigned char> segRGB;       // ONE COLOUR PER SEGMENT (nseg*3, 0..255) drawn instead of the line
 	                                          // colour; empty = the line colour (overlaySetSegColors, 55_lineprops.cpp)
 	bool riverNet = false;                   // a RIVER NETWORK (Drainage analysis' streams, one segment per

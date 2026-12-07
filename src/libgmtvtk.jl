@@ -206,6 +206,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_set_vectorwizard_callback, :gmtvtk_vectorwizard_set_preview, :gmtvtk_vectorwizard_set_text,
 	:gmtvtk_overlay_set_filled_h, :gmtvtk_overlay_set_vwkey_h, :gmtvtk_grid_share_zscale_h,
 	:gmtvtk_overlay_set_tool_pick_h,     # a tool's guide line its dialog can be pointed at (src/swot.jl)
+	:gmtvtk_overlay_set_tiles_box_h,     # a line standing for a lon/lat box: its menu opens the Tiles Tool (geocode.jl)
 	:gmtvtk_set_click_tool_h,            # a plain click in the view goes to a scene dialog (s2products.jl, landsat.jl)
 	:gmtvtk_set_image_histo_callback, :gmtvtk_histo_set_counts, :gmtvtk_histo_set_bands, :gmtvtk_histo_offer_display8,
 	:gmtvtk_set_image_enhance_callback, :gmtvtk_enhance_set_band, :gmtvtk_enhance_set_auto_limits, :gmtvtk_enhance_set_data_range,
