@@ -622,7 +622,7 @@ function _s2_plot_footprints!(scene::Ptr{Cvoid}, found::Vector{S2Scene},
 			Dk.proj4 = GMT.prj4WGS84
 			push!(D, Dk)
 		end
-		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines) || continue
+		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines, clip = false) || continue
 		ccall(_fn(:gmtvtk_overlay_set_tool_pick_h), Cint, (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cstring),
 		      scene, lab, "s2", "pickscene", "Choose this scene (Sentinel-2)")
 		labels[lab] = ks
@@ -762,6 +762,8 @@ function _rs_s2(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
 		_rs_status(io, "Copernicus Data Space login saved in $(f) (machine $(_S1_MACHINE)).")
 		return true
 	end
+	# A rectangle drawn on the window (Draw rectangle), over whatever map it shows: lon/lat Region.
+	what == "rgrect" && return _rs_rgrect_lonlat!(scene, d, io)
 	if what == "rgwindow" || (what == "init" && !_rs_empty(scene))
 		b = _s1_window_box(scene)
 		if b !== nothing
@@ -779,7 +781,6 @@ function _rs_s2(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
 		_rs_set(io, "p_product", 0)
 		_rs_items(io, "p_bres", String["$(r) m" for r in _S2_RES])
 		_rs_set(io, "p_bres", 0)
-		_s1_lock_rgwindow(io, scene)
 		today = GMT.Dates.Date(RS.now(RS.UTC))
 		_rs_set(io, "p_from", "$(today - GMT.Dates.Day(30))T00:00:00")
 		_rs_set(io, "p_to", "$(today)T00:00:00")
@@ -807,7 +808,6 @@ function _rs_s2(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
 		return true
 	end
 	if what == "refresh"
-		_s1_lock_rgwindow(io, scene)
 		found = get(_S2_FOUND, scene, S2Scene[])
 		k = _rs_idx(d, "p_granule") + 1
 		s = 1 <= k <= length(found) ? found[k] : nothing
@@ -848,7 +848,6 @@ function _rs_s2(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
 		dir = _s2_folder(d)
 		_rs_items(io, "p_granule", String[_s2_label(x, dir) for x in found])
 		nfr = _s2_plot_footprints!(scene, found, W, E, S, N)
-		_s1_lock_rgwindow(io, scene)                   # the search may have made a map in an empty window
 		isempty(found) ? (_s2_show_thumb!(io, nothing, dir); _s2_fill_bands!(io, d, nothing, dir)) :
 		                 _s2_choose!(io, scene, d, 1)
 		lvl = lev == "MSIL1C" ? "L1C" : "L2A"
@@ -930,16 +929,18 @@ function _rs_s2(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
 	desc = String[last(_S2_BANDS[findfirst(b -> b[1] == k, _S2_BANDS)]) for k in cks]
 	outs = [(t, t ? o : _scene_cube_path(dirname(o), _s2_short(s))) for (t, o) in _s2_outs(s, ks, res, dir, box)]
 	todo = [(t, o) for (t, o) in outs if !t || !(isfile(o) && filesize(o) > 0)]
-	if box !== nothing
+	# The scene's files already in this window go first (opened again they replace themselves, never show
+	# twice), and the cube is rewritten under its ONE name (`_cube_write!`) -- never a second copy of it.
+	for (_, o) in outs
+		_drop_file_elements!(scene, o)
+	end
+	get_one(t, o) = box !== nothing ?
 		# Only the region's window, cut by Copernicus on its server: no band file is downloaded.
-		for (t, o) in todo
-			_s2_fetch_window(s, t ? ["TCI"] : cks, t, res, box, o, t ? String[] : desc, d; scene = scene)
-		end
-	else
+		_s2_fetch_window(s, t ? ["TCI"] : cks, t, res, box, o, t ? String[] : desc, d; scene = scene) :
 		# The whole tile, by the same window service in pieces: no JPEG 2000 band file is ever read.
-		for (t, o) in todo
-			_s2_fetch_tile(s, t ? ["TCI"] : cks, t, res, o, t ? String[] : desc, d; scene = scene)
-		end
+		_s2_fetch_tile(s, t ? ["TCI"] : cks, t, res, o, t ? String[] : desc, d; scene = scene)
+	for (t, o) in todo
+		t ? get_one(t, o) : _cube_write!(tmp -> get_one(t, tmp), o)
 	end
 	# The data takes the window: the quicklook stack (a 3-D picture of the SEARCH) goes, and the window
 	# gets back the view it had before it (the 2-D map) -- the same removal as pressing Quicklooks 3-D

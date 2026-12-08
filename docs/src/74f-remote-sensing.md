@@ -36,23 +36,55 @@ and `B3 (red)` on Landsat 7, and never a band whose name merely contains the wor
 **File** — the band stack (a .vrt, a cube, any multi-band raster). Opened from a window that shows
 one, it is already filled in.
 
-**Index** — the index to compute. Picking one names its band slots below and fills them:
+**Index** — the index to compute. Picking one names its band slots below and fills them. Every
+formula is written for reflectance (ρ, 0 to 1); see *Reflectance* below for when the bands are one:
 
-| Index | Bands | | Index | Bands |
-|:------|:------|-|:------|:------|
-| NDVI   | red, nir | | CLG    | green, redEdge3 |
-| EVI    | blue, red, nir | | CLRE   | redEdge1, redEdge3 |
-| EVI2   | red, nir | | MTCI   | red, redEdge1, redEdge2 |
-| SAVI   | red, nir | | MCARI  | green, red, redEdge1 |
-| MSAVI  | red, nir | | NDREI1 | redEdge1, redEdge2 |
-| SATVI  | red, swir1, swir2 | | NDREI2 | redEdge1, redEdge3 |
-| SLAVI  | red, nir, swir2 | | NDWI   | green, nir (McFeeters, open water) |
-| GNDVI  | green, nir | | NDWI2  | nir, swir2 (Gao, water in leaves) |
-| GLI    | red, green, blue | | MNDWI  | green, swir2 |
-| TGI    | red, green, blue | | NBRI   | nir, swir2 (burn ratio) |
-| VARI   | red, green, blue | | NDMI   | nir, swir1 (moisture) |
+**Vegetation**
 
-The red-edge indices need Sentinel-2: Landsat has no red-edge bands.
+| Index | Name | Formula | What it shows | Source |
+|:------|:-----|:--------|:--------------|:-------|
+| NDVI  | Normalized difference vegetation index | (ρnir − ρred) / (ρnir + ρred) | green vegetation, −1 to 1: water < 0, bare soil ≈ 0.1–0.2, dense vegetation > 0.6 | Rouse et al. 1974 |
+| EVI   | Enhanced vegetation index | 2.5 (ρnir − ρred) / (ρnir + 6 ρred − 7.5 ρblue + 1) | like NDVI, but does not saturate over dense canopies; the blue band corrects for aerosols | Huete et al. 2002 |
+| EVI2  | Two-band enhanced vegetation index | 2.5 (ρnir − ρred) / (ρnir + 2.4 ρred + 1) | EVI without the blue band, for sensors that lack it | Jiang et al. 2008 |
+| SAVI  | Soil adjusted vegetation index | (1 + L)(ρnir − ρred) / (ρnir + ρred + L), L = 0.5 | sparse vegetation: removes most of the soil's brightness | Huete 1988 |
+| MSAVI | Modified soil adjusted vegetation index | (2ρnir + 1 − √((2ρnir + 1)² − 8(ρnir − ρred))) / 2 | SAVI with L adapted to each pixel, no constant to choose | Qi et al. 1994 |
+| SATVI | Soil adjusted total vegetation index | (1 + L)(ρswir1 − ρred) / (ρswir1 + ρred + L) − ρswir2 / 2, L = 0.5 | green AND dry (senescent) vegetation, for rangelands | Marsett et al. 2006 |
+| SLAVI | Specific leaf area vegetation index | ρnir / (ρred + ρswir2) | leaf area per unit of leaf mass | Lymburner et al. 2000 |
+| GNDVI | Green normalized difference vegetation index | (ρnir − ρgreen) / (ρnir + ρgreen) | chlorophyll: more sensitive to it than NDVI | Gitelson et al. 1996 |
+
+**Vegetation from a colour (RGB) picture** — they need only red, green and blue, so they work on a
+drone or camera image too:
+
+| Index | Name | Formula | What it shows | Source |
+|:------|:-----|:--------|:--------------|:-------|
+| GLI   | Green leaf index | (2ρgreen − ρred − ρblue) / (2ρgreen + ρred + ρblue) | green leaves against soil, −1 to 1 | Louhaichi et al. 2001 |
+| TGI   | Triangular greenness index | ρgreen − 0.39 ρred − 0.61 ρblue | leaf chlorophyll | Hunt et al. 2013 |
+| VARI  | Visible atmospherically resistant index | (ρgreen − ρred) / (ρgreen + ρred − ρblue) | vegetation fraction, little affected by the atmosphere | Gitelson et al. 2002 |
+
+**Chlorophyll, from the red edge** — these need Sentinel-2: Landsat has no red-edge bands
+(redEdge1 = B05 705 nm, redEdge2 = B06 740 nm, redEdge3 = B07 783 nm):
+
+| Index | Name | Formula | What it shows | Source |
+|:------|:-----|:--------|:--------------|:-------|
+| CLG    | Green chlorophyll index | ρredEdge3 / ρgreen − 1 | canopy chlorophyll content | Gitelson et al. 2003 |
+| CLRE   | Red-edge chlorophyll index | ρredEdge3 / ρredEdge1 − 1 | canopy chlorophyll content, does not saturate in dense crops | Gitelson et al. 2003; Clevers & Gitelson 2013 |
+| MTCI   | MERIS terrestrial chlorophyll index | (ρredEdge2 − ρredEdge1) / (ρredEdge1 − ρred) | chlorophyll content | Dash & Curran 2004 |
+| MCARI  | Modified chlorophyll absorption ratio index | ((ρredEdge1 − ρred) − 0.2 (ρredEdge1 − ρgreen)) · (ρredEdge1 / ρred) | depth of the chlorophyll absorption | Daughtry et al. 2000 |
+| NDREI1 | Normalized difference red edge index | (ρredEdge2 − ρredEdge1) / (ρredEdge2 + ρredEdge1) | chlorophyll, in mid to late season crops | Gitelson & Merzlyak 1994 |
+| NDREI2 | Normalized difference red edge index 2 | (ρredEdge3 − ρredEdge1) / (ρredEdge3 + ρredEdge1) | the same, with the longer red edge | Barnes et al. 2000 |
+
+**Water, moisture and burns**
+
+| Index | Name | Formula | What it shows | Source |
+|:------|:-----|:--------|:--------------|:-------|
+| NDWI  | Normalized difference water index | (ρgreen − ρnir) / (ρgreen + ρnir) | open water: > 0 on water, < 0 on land | McFeeters 1996 |
+| NDWI2 | Normalized difference water index (Gao) | (ρnir − ρswir2) / (ρnir + ρswir2) | water held in leaves. Gao defined it at 1240 nm, a band neither Landsat nor Sentinel-2 has; with SWIR2 it gives the same values as NBRI | Gao 1996 |
+| MNDWI | Modified normalized difference water index | (ρgreen − ρswir1) / (ρgreen + ρswir1) | open water, better than NDWI next to built-up land | Xu 2006 |
+| NBRI  | Normalized burn ratio | (ρnir − ρswir2) / (ρnir + ρswir2) | burnt areas: low after a fire; before minus after (dNBR) maps severity | Key & Benson 2006 |
+| NDMI  | Normalized difference moisture index | (ρnir − ρswir1) / (ρnir + ρswir1) | water content of the vegetation | Gao 1996; Wilson & Sader 2002 |
+
+The bands: blue ≈ 490 nm, green ≈ 560 nm, red ≈ 660 nm, nir ≈ 840–865 nm, swir1 ≈ 1610 nm,
+swir2 ≈ 2200 nm (Landsat 8/9: B2, B3, B4, B5, B6, B7; Sentinel-2: B02, B03, B04, B08, B11, B12).
 
 Two entries at the end of the list are colour pictures, not indices. Each gives an RGB image with an
 automatic histogram stretch, the same image *True color…* makes:
@@ -66,7 +98,8 @@ In the false colour image, vegetation shows bright red, because healthy leaves r
 *Output* and *Reflectance* do not apply to these two and are greyed out.
 
 **Bands the index takes** — one picker per band the index needs, labelled with its role. Each is
-pre-selected by that role when the sensor is recognised (see *Band names*); change it when your stack
+pre-selected by the wavelength its band name states (`B5 near infrared 865 nm`, `Band6 - SWIR 1 [1.57-1.65]`:
+nir = 800–900 nm, swir1 = 1550–1750 nm, …), or else by its role word; change it when your stack
 is ordered differently. Changing the *Output* never re-picks them — only a new file or a new index does.
 
 **Reflectance (from the MTL)** — compute the index on reflectance instead of on the raw digital

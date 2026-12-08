@@ -52,18 +52,24 @@ end
 		@test occursin("<img src=\"file:///$(replace(dir, '\\' => '/'))/quicklooks/$(s.name).jpg\"", String(take!(io)))
 		@test startswith(IG._ls_label(s, dir), "2026-10-31  LC09  203/034  cloud 0 %")
 
-		# The cube: <shortest scene name>_cube.tiff. A free name is used as it is, an old cube not in use is
-		# replaced, and one Windows keeps locked (read in this session) gives way to the next free name.
+		# The cube: <shortest scene name>_cube.tiff, ONE name per scene, never a _cube_2. An old cube is
+		# deleted to make room (_cube_free!); one a reader left open is rewritten in place (_cube_write!).
 		@test IG._ls_short(s) == "LC09_L2SP_203034_20261031"
 		bd = IG._ls_band_dir(s, dir)
 		c1 = joinpath(bd, "LC09_L2SP_203034_20261031_cube.tiff")
 		@test IG._scene_cube_path(bd, IG._ls_short(s)) == c1
-		write(c1, "old")
-		@test IG._scene_cube_path(bd, IG._ls_short(s)) == c1 && !isfile(c1)
+		mkpath(bd);  write(c1, "old")
+		@test IG._scene_cube_path(bd, IG._ls_short(s)) == c1
+		@test IG._cube_free!(c1) && !isfile(c1)
 		if Sys.iswindows()
+			# Held open by GMT's reader (it never closes a GeoTIFF): it cannot be deleted, yet the new cube
+			# still lands under the SAME name, rewritten in place -- one file, no _cube_2, no leftover.
 			IG.GMT.gmtwrite(c1, IG.GMT.mat2grid(rand(Float32, 8, 6); x = collect(1.0:6), y = collect(1.0:8)))
-			G = IG.GMT.gmtread(c1)                                    # leaves the GeoTIFF open
-			@test IG._scene_cube_path(bd, IG._ls_short(s)) == joinpath(bd, "LC09_L2SP_203034_20261031_cube_2.tiff")
+			G = IG.GMT.gmtread(c1)
+			@test !IG._cube_free!(c1)
+			IG._cube_write!(tmp -> IG.GMT.gmtwrite(tmp, IG.GMT.mat2grid(fill(7f0, 8, 6); x = collect(1.0:6), y = collect(1.0:8))), c1)
+			@test filter(f -> occursin("_cube", f), readdir(bd)) == [basename(c1)]
+			@test all(==(7f0), IG.GMT.gmtread(c1).z)
 		end
 	finally
 		delete!(IG._LS_LASTPROD, h)

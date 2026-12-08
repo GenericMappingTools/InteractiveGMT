@@ -131,6 +131,10 @@ _ls_searched(scene::Ptr{Cvoid}, s::LsScene)::Tuple{Int,Int} = get(_LS_SEARCH, sc
 
 _ls_dir()::String = get(ENV, "IGMT_LANDSAT_DIR", joinpath(homedir(), "Downloads", "Landsat"))
 _ls_kind(s::LsScene)::Tuple{Symbol,Int} = (_LS_PRODUCTS[s.src][s.prod][3], _LS_PRODUCTS[s.src][s.prod][4])
+# A cube layer's description, in RemoteS's own form ("Band4 - red 655 nm"): RemoteS finds a band of a
+# cube by that "Band<N>" prefix (dn2reflectance, parse_lsat8_file), so "B4 red 655 nm" left the
+# Indices tool with no reflectance and computed every index on raw Level-2 DNs (offset -0.2 ignored).
+_ls_cube_desc(s::AbstractString)::String = replace(s, r"^B(\d+)\s+" => s"Band\1 - ")
 _ls_bands(s::LsScene) = _LS_BANDS[_ls_kind(s)]
 _ls_sat(s::LsScene)::String = first(s.name, 4)
 _ls_band_dir(s::LsScene, dir::String)::String = joinpath(dir, s.name)
@@ -142,20 +146,54 @@ _ls_whole_file(s::LsScene, dir::String)::String = joinpath(dir, s.name * ".tar")
 _ls_short(s::LsScene)::String = join(first(split(s.name, '_'), 4), '_')
 
 # THE file name of a band cube a scene tool (Landsat, Sentinel-2) writes: <short scene name>_cube.tiff in
-# `dir`. Getting the same scene again replaces it -- unless Windows keeps the old one locked (GMT.jl's
-# gmtread leaves a GeoTIFF open: a cube already read in this session), then the first free
-# <name>_cube_2.tiff, _3, ... so a new cube is never refused.
-function _scene_cube_path(dir::String, short::String)::String
-	for k in 1:999
-		p = joinpath(dir, short * (k == 1 ? "_cube" : "_cube_$k") * ".tiff")
-		isfile(p) || return p
+# `dir`. ONE cube per scene, ever: getting the same scene again REPLACES it under the same name. There is
+# no <name>_cube_2.tiff -- a second copy of the same scene is the repeated cube the user forbade.
+_scene_cube_path(dir::String, short::String)::String = joinpath(dir, short * "_cube.tiff")
+
+# Make room to (re)write `path`: delete the old file. A reader's handle that only a finalizer closes
+# (GMT.jl's gmtread can leave a GeoTIFF open) is let go by a GC first. `false` = still held open.
+function _cube_free!(path::String)::Bool
+	isfile(path) || return true
+	for _ in 1:2
 		try
-			rm(p; force = true)
-			return p
+			rm(path; force = true)
+			return true
 		catch
 		end
+		GC.gc()
 	end
-	error("No free cube file name for $(short) in $(dir).")
+	return !isfile(path)
+end
+
+# Write a scene's cube under its ONE name: `build(tmp)` writes it beside the old one, then it takes the
+# old one's place. A cube still held open by a reader that never closed it (GMT's GeoTIFF reader: the
+# Indices tool read it in this session) can be neither deleted nor renamed on Windows, but it CAN be
+# rewritten in place -- still the same single file, never a second copy.
+function _cube_write!(build::Function, out::String)::String
+	tmp = out * ".part.tiff"
+	rm(tmp; force = true)
+	build(tmp)
+	isfile(tmp) && filesize(tmp) > 0 || error("Nothing was written for $(basename(out)).")
+	if _cube_free!(out)
+		mv(tmp, out; force = true)
+	else
+		open(io -> write(io, read(tmp)), out, "w")
+		rm(tmp; force = true)
+	end
+	return out
+end
+
+# Take every element this window shows from `path` out of it (its Scene Objects rows, its handles),
+# before that file is opened again: a file opened twice is shown twice -- the repeated cube. The cube's
+# elements are named "<file> — <layer>", a single band file's "<file>".
+function _drop_file_elements!(scene::Ptr{Cvoid}, path::String)
+	b = basename(path)
+	for (kind, nm, _) in copy(get(_SCENE_OBJS, scene, Tuple{Symbol,String,Any}[]))
+		(nm == b || startswith(nm, b * " — ")) || continue
+		ccall(_fn(kind === :grid ? :gmtvtk_remove_grid_h : :gmtvtk_remove_image_h), Cint, (Ptr{Cvoid}, Cstring), scene, nm)
+		_forget_object!(scene, kind, nm)
+	end
+	return
 end
 _ls_srcidx(s::LsScene)::Int = findfirst(==(s.src), _LS_SRCKEYS)
 # Is the whole scene on disk? USGS: its bundle; Planetary Computer: every file of the item.
@@ -765,7 +803,7 @@ function _ls_plot_footprints!(scene::Ptr{Cvoid}, found::Vector{LsScene}, W::Floa
 				push!(D, Dk)
 			end
 		end
-		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines)
+		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines, clip = false)
 	end
 	_LS_GROUP[scene] = nm
 	isempty(frames) && return 0
@@ -778,7 +816,7 @@ function _ls_plot_footprints!(scene::Ptr{Cvoid}, found::Vector{LsScene}, W::Floa
 			Dk = GMT.mat2ds(unwrap(M); hdr = lab);  Dk.proj4 = GMT.prj4WGS84
 			push!(D, Dk)
 		end
-		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines) || continue
+		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines, clip = false) || continue
 		ccall(_fn(:gmtvtk_overlay_set_tool_pick_h), Cint, (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cstring),
 		      scene, lab, "landsat", "pickscene", "Choose this scene (Landsat)")
 		labels[lab] = ks
@@ -913,6 +951,8 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		_rs_status(io, "USGS login saved in $(f) (machine $(_LS_MACHINE)).")
 		return true
 	end
+	# A rectangle drawn on the window (Draw rectangle), over whatever map it shows: lon/lat Region.
+	what == "rgrect" && return _rs_rgrect_lonlat!(scene, d, io)
 	if what == "rgwindow" || (what == "init" && !_rs_empty(scene))
 		b = _s1_window_box(scene)
 		if b !== nothing
@@ -931,7 +971,6 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		prod = isempty(found) ? 1 : _ls_searched(scene, found[1])[2]
 		_rs_items(io, "p_source", _LS_SOURCES);  _rs_set(io, "p_source", src - 1)
 		_rs_items(io, "p_product", String[p[1] for p in _LS_PRODUCTS[_LS_SRCKEYS[src]]]);  _rs_set(io, "p_product", prod - 1)
-		_s1_lock_rgwindow(io, scene)
 		today = GMT.Dates.Date(RS.now(RS.UTC))
 		_rs_set(io, "p_from", "$(today - GMT.Dates.Day(30))T00:00:00")
 		_rs_set(io, "p_to", "$(today)T00:00:00")
@@ -950,7 +989,6 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		return true
 	end
 	if what == "refresh"
-		_s1_lock_rgwindow(io, scene)
 		prod = _ls_prod(d, src)
 		# A new source: its own product list (the list of scenes found is then stale).
 		if get(_LS_LASTPROD, scene, (src, 0))[1] != src
@@ -1015,7 +1053,6 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 		                                "from the Planetary Computer yet: only a USGS account can deliver them (Account tab)" *
 		                                (isempty(why) ? "." : ". " * why)) *
 		       (isempty(hatched) && !isempty(why) ? " " * why : "")
-		_s1_lock_rgwindow(io, scene)
 		isempty(found) ? (_ls_show_thumb!(io, nothing, dir, d); _ls_fill_bands!(io, scene, d, src, prod, nothing, dir)) :
 		                 _ls_choose!(io, scene, d, 1)
 		_rs_status(io, (isempty(found) ? "No $(_LS_PRODUCTS[_LS_SRCKEYS[src]][prod][1]) scene over the region in that period with at most $(cloud) % cloud." :
@@ -1099,17 +1136,21 @@ function _rs_landsat(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::B
 	# A band that cannot be a layer of the 30 m 16-bit cube is a grid of its own.
 	for (b, f) in files
 		role[b] === :own || continue
+		_drop_file_elements!(scene, f)             # opened again: it replaces itself, never shows twice
 		_on_drop(scene, f)                         # the ONE open-a-file-into-a-window path
 		push!(shown, basename(f))
 	end
 	cube = [(b, f) for (b, f) in files if role[b] === :cube]
 	if !isempty(cube)
 		out = _scene_cube_path(_ls_band_dir(s, dir), _ls_short(s))
+		_drop_file_elements!(scene, out)           # the scene's cube already in this window goes first
 		_rs_prog_show("Stacking $(length(cube)) band(s) into one cube…")
 		try
 			# cutcube reads each band with GMT's grdcut: a GMT door, so each name goes through it safe.
-			RS.cutcube(names = String[_gmt_safe_path(f; quoted = false) for (_, f) in cube], region = nothing,
-			           description = String[desc[b] for (b, _) in cube], save = out)
+			_cube_write!(out) do tmp
+				RS.cutcube(names = String[_gmt_safe_path(f; quoted = false) for (_, f) in cube], region = nothing,
+				           description = String[_ls_cube_desc(desc[b]) for (b, _) in cube], save = tmp)
+			end
 		finally
 			_rs_prog_close()
 		end

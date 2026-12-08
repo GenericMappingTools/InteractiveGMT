@@ -124,10 +124,41 @@ end
 
 # 0-based index of the band whose role is exactly `want` ("B4 (red)" for "red" — never "B5 (redEdge1)"),
 # else the first whose name contains it (case-insensitive), else `dflt`.
+# The spectral window (nm) of each band role an index or a composite asks for. A band is recognised by
+# the wavelength its description states, never by a word: "nir" is written "near infrared", the red
+# edge "red edge 705 nm", SWIR 1 "SWIR 1610 nm" / "SWIR 1.61 um", and "red" is inside "infrared" and
+# "red edge" — a substring match picked B3 green for NIR and the wrong red edge for red.
+const _RS_ROLE_NM = Dict{String,Tuple{Float64,Float64}}(
+	"blue" => (450, 520), "green" => (520, 600), "red" => (620, 690),
+	"rededge1" => (695, 715), "rededge2" => (730, 750), "rededge3" => (770, 790),
+	"nir" => (800, 900), "swir1" => (1550, 1750), "swir2" => (2050, 2350))
+
+# Centre wavelength (nm) a band description states: "665 nm", "1.61 um", or RemoteS's "[0.64-0.67]" /
+# "[0.665]" (micrometres). NaN when it states none.
+function _rs_band_nm(s::AbstractString)::Float64
+	t = lowercase(s)
+	m = match(r"(\d+(?:\.\d+)?)\s*nm", t)
+	m === nothing || return parse(Float64, m.captures[1])
+	m = match(r"(\d+(?:\.\d+)?)\s*(?:um|µm|μm)", t)
+	m === nothing || return 1000 * parse(Float64, m.captures[1])
+	m = match(r"\[(\d*\.\d+)(?:\s*-\s*(\d*\.\d+))?\]", t)
+	m === nothing && return NaN
+	a = parse(Float64, m.captures[1])
+	b = m.captures[2] === nothing ? a : parse(Float64, m.captures[2])
+	return 500 * (a + b)
+end
+
 function _rs_match(names::Vector{String}, want::String, dflt::Int)::Int
 	w = lowercase(want)
 	k = findfirst(s -> endswith(lowercase(s), "($(w))"), names)
-	k === nothing && (k = findfirst(s -> occursin(w, lowercase(s)), names))
+	if k === nothing && haskey(_RS_ROLE_NM, w)
+		lo, hi = _RS_ROLE_NM[w];  c = 0.5 * (lo + hi);  best = Inf
+		for (j, s) in enumerate(names)
+			nm = _rs_band_nm(s)
+			(lo <= nm <= hi && abs(nm - c) < best) && (best = abs(nm - c); k = j)
+		end
+	end
+	k === nothing && (k = findfirst(s -> occursin(Regex("\\b" * w * "\\b", "i"), s), names))
 	return k === nothing ? dflt : k - 1
 end
 
@@ -227,7 +258,7 @@ const _RS_INDICES = Tuple{String,String,Vector{String}}[
 	("NDREI2", "Normalized difference red edge 2",        ["redEdge1", "redEdge3"]),
 	("NDWI",   "Normalized difference water (McFeeters)", ["green", "nir"]),
 	("NDWI2",  "Normalized difference water (Gao)",       ["nir", "swir2"]),
-	("MNDWI",  "Modified normalized difference water",    ["green", "swir2"]),
+	("MNDWI",  "Modified normalized difference water",    ["green", "swir1"]),   # Xu 2006: MIR = TM band 5, 1.55-1.75 um
 	("NBRI",   "Normalized burn ratio",                   ["nir", "swir2"]),
 	("NDMI",   "Normalized difference moisture",          ["nir", "swir1"]),
 	# Not indices: colour composites, the bands in CHANNEL order (red, green, blue of the picture).
@@ -258,8 +289,11 @@ function _rs_toa_reader(file::String)
 	any(s -> startswith(s, "MTL="), att.meta) || return nothing
 	desc = String.(RS._band_descriptions(file))
 	nums = [(m = match(r"^Band\s*(\d+)", s)) === nothing ? 0 : parse(Int, m.captures[1]) for s in desc]
-	any(==(0), nums) && return nothing
-	return k::Int -> RS.dn2reflectance(file; band = nums[k])
+	# A layer that is no spectral band (QA_PIXEL, …) has no reflectance; it must not take it away from
+	# the bands beside it.
+	all(==(0), nums) && return nothing
+	return k::Int -> (nums[k] == 0 ? error("Layer $(k) ($(desc[k])) is not a spectral band: it has no reflectance.") :
+	                  RS.dn2reflectance(file; band = nums[k]))
 end
 
 # Is the stack a LEVEL-2 product? Then the reflectance `_rs_toa_reader` gives is SURFACE reflectance (the
@@ -1549,6 +1583,18 @@ function _rs_hls_rgwindow(scene::Ptr{Cvoid}, io::IOBuffer)::Bool
 	_rs_set_region!(io, _rs_lonlat_box(scene, b...))
 	_rs_set(io, "p_poly", "")					# a box chosen: the field polygon is no longer the working area
 	_rs_status(io, "Region set to the window's limits.")
+	return true
+end
+
+# what=rgrect for a scene-search dialog searched in degrees (Landsat, Sentinel-2): the rectangle a
+# "Draw rectangle" button (drawrect_rgrect) just had drawn on the window — over its base map, a Tiles
+# Tool mosaic, a grid — or else the last one drawn, as a lon/lat Region whatever the window's CRS.
+function _rs_rgrect_lonlat!(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
+	_rs_need_map(scene)
+	picked = _rs_get(d, "picked")
+	box = isempty(picked) ? _rs_drawn_rect(scene) : _rs_named_rect(scene, picked)
+	_rs_set_region!(io, _rs_lonlat_box(scene, box...))
+	_rs_status(io, "Region set to " * (isempty(picked) ? "the last drawn rectangle." : "$(picked)."))
 	return true
 end
 

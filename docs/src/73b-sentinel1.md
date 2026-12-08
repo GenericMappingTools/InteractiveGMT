@@ -26,7 +26,8 @@ just before the first download. One code opens a login that lasts the session.
 ## Search
 
 * **Region** is W/E/S/N in degrees. A window that already shows something fills it on opening;
-  **Use the window's limits** does it again.
+  **Use the window's limits** does it again. **Geocoder…** opens the [Geocoder](71c-geocoder.md)
+  linked to this dialog: type a place name, press **Find**, and its bounding box fills the Region.
 * **Product**:
     * **GRD**: backscatter on a ground-range grid, about 1.7 GB per IW scene. This is the only
       product the tool can show.

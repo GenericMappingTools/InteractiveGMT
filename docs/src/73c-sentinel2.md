@@ -22,7 +22,10 @@ account with two-factor login also needs the code of the moment in **2FA code**.
 ## Search
 
 * **Region**: W/E/S/N in degrees. A window that already shows something fills it on opening;
-  **Use the window's limits** does it again.
+  **Window limits** does it again. **Draw rectangle**: click two opposite corners on the window's
+  map (a Base Map, a Tiles Tool mosaic, a grid — whatever its projection) and the Region becomes
+  that rectangle in degrees. **Geocoder…** opens the [Geocoder](71c-geocoder.md) linked to this
+  dialog: type a place name, press **Find**, and its bounding box fills the Region.
 * **Product**: **L2A** (surface reflectance, atmosphere removed) or **L1C** (top of atmosphere).
 * **From / To**: the period, both days included (UTC).
 * **Clouds**: the largest cloud cover accepted, in percent of the whole 110 km tile (ESA's own
@@ -84,8 +87,8 @@ fails, the error names the block. Closing the window stops the download.
 The bands are written as ONE GeoTIFF cube in a folder named after the product, inside **Folder**,
 named with the shortest name that tells the scene apart plus `_cube`:
 `S2B_MSIL2A_20261030_T29SNC_cube.tiff` (satellite, level, day, tile). Getting the bands of the same
-scene again makes the cube afresh and replaces that file. If the old cube is still open in this
-session, Windows keeps it locked, so the new one is written as `…_cube_2.tiff`.
+scene again makes the cube afresh under the same name and replaces that file and its layers in the
+window: a scene never has two cubes, and the window never shows the same cube twice.
 
 ## The bands in the window
 

@@ -290,15 +290,20 @@ is cut to the footprint, transformed, and cut again to the footprint in the wind
 line ends exactly on the frame. `owner[k]` is the segment `pieces[k]` came from (per-segment info
 follows it); `rowsrc[k][r]` the source row each vertex stands for (per-vertex text follows it).
 No crossing needed: `mats` unchanged.
+
+`clip = false`: crossed WHOLE, never cut to the footprint — for an outline that must show even when it
+is larger than the map (a satellite scene's footprint enclosing a small base map: every corner lies
+outside the frame, so a cut leaves nothing, user's order 2026-12-08).
 """
-function _lines_to_window(scene::Ptr{Cvoid}, src::AbstractString, mats::AbstractVector)
+function _lines_to_window(scene::Ptr{Cvoid}, src::AbstractString, mats::AbstractVector; clip::Bool = true)
 	ctx = _xform_ctx(scene, src)
 	ctx === nothing && return (mats, collect(1:length(mats)), [collect(1:size(m, 1)) for m in mats])
 	pieces = Matrix{Float64}[];  owner = Int[];  rowsrc = Vector{Int}[]
 	for (i, m) in enumerate(mats)
 		size(m, 1) == 0 && continue
 		M = Matrix{Float64}(m)
-		if ctx.box === nothing
+		if ctx.box === nothing || !clip
+			ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box[1])    # same longitude turn as the map
 			push!(pieces, M);  push!(owner, i);  push!(rowsrc, collect(1:size(M, 1)))
 			continue
 		end
@@ -316,7 +321,7 @@ function _lines_to_window(scene::Ptr{Cvoid}, src::AbstractString, mats::Abstract
 		p[:, 1:2] .= view(Q, k+1:k+n, :)
 		k += n
 	end
-	ctx.frame === nothing && return (pieces, owner, rowsrc)
+	(ctx.frame === nothing || !clip) && return (pieces, owner, rowsrc)
 	out = Matrix{Float64}[];  own2 = Int[];  rs2 = Vector{Int}[]
 	for (j, p) in enumerate(pieces)
 		ps, rs = _clip_runs(p, ctx.frame...)
@@ -436,14 +441,15 @@ function _dataset_srs(D)::String
 end
 
 """
-    _dataset_to_window(scene, D; kind=nothing) -> D′ | nothing
+    _dataset_to_window(scene, D; kind=nothing, clip=true) -> D′ | nothing
 
 A TABLE (one GMTdataset or a vector of them) into the window's coordinates, from its own system
 (`_dataset_srs`). Points keep the rows on the window's footprint; lines are cut to it; every column
 and per-row text rides along. The result is stamped with the window's system, so passing it through
 here again is a no-op. No crossing needed: `D` as it is. `nothing` when nothing lands on the window.
+`clip = false` (lines): crossed whole, not cut to the footprint (`_lines_to_window`).
 """
-function _dataset_to_window(scene::Ptr{Cvoid}, D; kind::Union{Nothing,Symbol} = nothing)
+function _dataset_to_window(scene::Ptr{Cvoid}, D; kind::Union{Nothing,Symbol} = nothing, clip::Bool = true)
 	segs = D isa GMTdataset ? [D] : collect(D)
 	isempty(segs) && return D
 	src = _dataset_srs(D)
@@ -462,7 +468,7 @@ function _dataset_to_window(scene::Ptr{Cvoid}, D; kind::Union{Nothing,Symbol} = 
 			push!(out, _ds_like(s, mm, isempty(s.text) ? String[] : s.text[keep], ctx.dst))
 		end
 	else
-		pieces, owner, rowsrc = _lines_to_window(scene, src, mats)
+		pieces, owner, rowsrc = _lines_to_window(scene, src, mats; clip = clip)
 		for k in eachindex(pieces)
 			s = segs[owner[k]]
 			push!(out, _ds_like(s, pieces[k], isempty(s.text) ? String[] : s.text[rowsrc[k]], ctx.dst))

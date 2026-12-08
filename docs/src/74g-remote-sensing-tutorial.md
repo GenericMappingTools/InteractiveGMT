@@ -117,7 +117,7 @@ and, upstream in the north-east, the watered fields of the Tagus lezíria — ce
 - **One field only**: *Draw → Rectangle* over the lezíria, then in *Band cube* **Use last drawn
   rectangle** and **Build cube**.
 - **More bands**: download SR_B6 and SR_B7 (SWIR) too and add them to the .vrt or the cube's file list.
-  MNDWI (green, swir2) is the better water index where water lies next to built-up land; NBRI and
+  MNDWI (green, swir1) is the better water index where water lies next to built-up land; NBRI and
   NDMI need them as well.
 - **Untick a band**: in *Band cube*, untick the files you do not need — only the checked ones go into
   the cube — or drag them into another order.

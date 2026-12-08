@@ -489,8 +489,27 @@ Download and view web map tiles (satellite, roads, terrain):
 - **Cache** — Where to store tiles (default `~/.gmt`, i.e. ~/.gmt/cache_tileserver; **…** to pick
   another, recent ones are remembered)
 - **Mercator / Geogs** — Mercator or geographic output (Geogs by default)
+- **Geocoder…** — Find a place by name: the map zooms to its bounding box, the zoom anchor goes on
+  its centre and the tiles covering it are selected (see [Geocoder](71c-geocoder.md))
+- **Parking** — The X, Esc and minimise park the Tiles Tool as a Scene Objects row: its view, zoom,
+  anchor and selection come back with *Show*. *Delete* closes it for good. One Tiles Tool per window.
 
 Result opens as a new window.
+
+### Geocoder
+
+Find a place by name and get its region:
+
+1. **Tools → Geocoder…**
+2. Type a **Place** (a city, a region, a country, an address) and press **Find** (or Enter)
+3. The status line shows the name OpenStreetMap matched; **N/W/E/S** get its bounding box
+4. **Plot the region on a map** draws it as a rectangle (on a new coastline map when the window is
+   empty); the rectangle's menu offers **Tiles Tool on this area…**
+5. **Tiles Tool…** opens the Tiles Tool zoomed on the region, its tiles selected
+
+The **Geocoder…** button of Landsat scenes, Sentinel-1, Sentinel-2 and the Tiles Tool opens the same
+dialog linked to that tool, so each place found also fills the tool's region. Full page:
+[Geocoder](71c-geocoder.md).
 
 ### Project
 

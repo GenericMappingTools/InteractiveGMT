@@ -205,12 +205,31 @@
     </property>
    </widget>
   </widget>
+  <widget class="QToolButton" name="tutorial">
+   <property name="geometry">
+    <rect>
+     <x>9</x>
+     <y>164</y>
+     <width>24</width>
+     <height>24</height>
+    </rect>
+   </property>
+   <property name="toolTip">
+    <string>Open the Geocoder page of the manual.</string>
+   </property>
+   <property name="text">
+    <string>?</string>
+   </property>
+   <property name="page" stdset="0">
+    <string>71c-geocoder</string>
+   </property>
+  </widget>
   <widget class="QPushButton" name="run_geoplot">
    <property name="geometry">
     <rect>
-     <x>11</x>
+     <x>39</x>
      <y>163</y>
-     <width>220</width>
+     <width>192</width>
      <height>26</height>
     </rect>
    </property>

@@ -26,6 +26,15 @@ The mosaic opens in a new window.
 - **Cache** — Where tiles are stored (default: `~/.gmt/cache_tileserver`)
 - **Mercator** — Toggle Mercator vs Geographic projection
 - **Background** — At high zoom, shows coarse preview
+- **Geocoder…** — Find a place by name ([Geocoder](71c-geocoder.md)): the map zooms to its
+  bounding box, the anchor goes on its centre, and the tiles covering it are selected. Choose the
+  provider and press **GO**.
+- **Parking** — The X, Esc and minimise park the tool as a Scene Objects row; *Show* brings it back
+  with its view, zoom, anchor and selection, *Delete* closes it. One Tiles Tool per window.
+
+The Tiles Tool can also be opened directly on a region: the **Tiles Tool…** button of the
+[Geocoder](71c-geocoder.md), or **Tiles Tool on this area…** in the menu of a region rectangle the
+Geocoder drew.
 
 ### Keyboard/Mouse
 

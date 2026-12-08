@@ -189,7 +189,7 @@
        <rect>
         <x>11</x>
         <y>110</y>
-        <width>200</width>
+        <width>106</width>
         <height>24</height>
        </rect>
       </property>
@@ -197,15 +197,37 @@
        <string>Fill the four limits with the region the window is showing.</string>
       </property>
       <property name="text">
-       <string>Use the window's limits</string>
+       <string>Window limits</string>
+      </property>
+      <property name="needsmap" stdset="0">
+       <bool>true</bool>
+      </property>
+     </widget>
+     <widget class="QPushButton" name="drawrect_rgrect">
+      <property name="geometry">
+       <rect>
+        <x>123</x>
+        <y>110</y>
+        <width>106</width>
+        <height>24</height>
+       </rect>
+      </property>
+      <property name="toolTip">
+       <string>Draw a rectangle on the window's map now (click one corner, then the opposite corner): the four limits become that rectangle, in longitude and latitude. Press again to cancel.</string>
+      </property>
+      <property name="text">
+       <string>Draw rectangle</string>
+      </property>
+      <property name="needsmap" stdset="0">
+       <bool>true</bool>
       </property>
      </widget>
      <widget class="QPushButton" name="open_geocoder">
       <property name="geometry">
        <rect>
-        <x>217</x>
+        <x>235</x>
         <y>110</y>
-        <width>117</width>
+        <width>99</width>
         <height>24</height>
        </rect>
       </property>

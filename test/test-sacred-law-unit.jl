@@ -127,9 +127,9 @@
 	#     (savefile.jl), Okada's sampling grid (SACRED_LAW.md: the window's own grid object, the
 	#     bathymetry it is added to), hillshade's documented fallback to the primary, and the Julia
 	#     API that takes a FIGURE and so means that figure's own surface (recolor!, add_curtain!,
-	#     replace_grid!, an overlay's z source, its info, the grid calculator's object list, the Tiles
-	#     tool's in-place frame test) — no layer is "displayed" there, the caller named the figure.
-	ok_fig = r"^(function (_elastic_sample_grid|_hs_restore_original|_recolor|add_curtain!|_densify_xy|_add_overlay!|_gridcalc_objects|replace_grid!|_tiles_inplace)\(|_info_object\()"
+	#     replace_grid!, an overlay's z source, its info, the grid calculator's object list) — no layer
+	#     is "displayed" there, the caller named the figure.
+	ok_fig = r"^(function (_elastic_sample_grid|_hs_restore_original|_recolor|add_curtain!|_densify_xy|_add_overlay!|_gridcalc_objects|replace_grid!)\(|_info_object\()"
 	h = filter(x -> !occursin(ok_fig, x[3]) && !startswith(x[1], joinpath("src", "savefile.jl")) &&
 	                !startswith(x[1], joinpath("src", "transplant.jl")),
 	           vcat(hits(jl, r"\bfig\.G\b"; strip = code_jl),

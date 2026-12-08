@@ -471,6 +471,10 @@ function _element_bbox(data)::NTuple{6,Float64}
 	    data isa GMTdataset ? data.bbox :
 	    (data isa AbstractVector{<:GMTdataset} && !isempty(data)) ? data[1].ds_bbox : Float64[]
 	length(r) < 4 && return _NO_BBOX
+	# An IMAGE is flat: its range[5:6] holds its PIXEL values (a tile mosaic 0..253, a Base Map tile
+	# 31..238), never a height — taken as Z they made a 253-unit-tall frame over a 1-degree map and
+	# crushed every 3-D thing on it (the Landsat Quicklook 3-D stack collapsed to a dot).
+	data isa GMTimage && return (Float64(r[1]), Float64(r[2]), Float64(r[3]), Float64(r[4]), 0.0, 0.0)
 	z0, z1 = length(r) >= 6 ? (Float64(r[5]), Float64(r[6])) : (0.0, 1.0)
 	return (Float64(r[1]), Float64(r[2]), Float64(r[3]), Float64(r[4]), z0, z1)
 end
@@ -2500,13 +2504,14 @@ end
 
 function _add_dataset_to_scene(scene::Ptr{Cvoid}, D, name; groupName::AbstractString="",
                                 color=nothing, noConvertToPoints::Bool=false, noDataTable::Bool=false,
-                                forceMode::Union{Nothing,Symbol}=nothing)
+                                forceMode::Union{Nothing,Symbol}=nothing, clip::Bool=true)
 	mode = forceMode === nothing ? _drop_overlay_kind(D) : forceMode
 	mode in (:points, :lines) || error("invalid overlay mode: $mode")
 	# EVERY table drawn on a window is in the window's system by the time it is packed: THE crossing
 	# (crs.jl), from the table's own system. A no-op when they already agree — including a table that
-	# came through `_clip_to_display`, which stamps it with the window's system.
-	D = _dataset_to_window(scene, D; kind = mode)
+	# came through `_clip_to_display`, which stamps it with the window's system. `clip = false`: lines
+	# drawn whole even past the map (a scene footprint larger than the base map, user's order 2026-12-08).
+	D = _dataset_to_window(scene, D; kind = mode, clip = clip)
 	D === nothing && return false
 	xyz, segoff, nseg, npts = _pack_dataset_flat(D)
 	modei = mode === :lines ? Cint(1) : Cint(0)

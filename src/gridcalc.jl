@@ -259,17 +259,30 @@ end
 # Can these two grids be combined node by node? Same node count, same limits, same increments and
 # same registration — "EXACT SAME LIMITS and increments", with only a floating-point epsilon of
 # slack (a grid that went through a file round-trip can differ in the last bit).
+#
+# The nodes are compared WHERE THEY ARE — the centre of the first and last node, x and y — never by the
+# registration LABEL. The same raster is labelled differently by different readers: a band of a GeoTIFF
+# cube opened as an image comes back gridline-registered (limits on the pixel centres), the index
+# computed from that cube keeps the file's pixel registration (limits on the cell edges). Same pixels at
+# the same places, yet the label test hid every computed index from the calculator.
+function _gc_centres(r, inc, reg::Integer)::NTuple{4,Float64}
+	hx = reg == 1 ? 0.5 * inc[1] : 0.0;  hy = reg == 1 ? 0.5 * inc[2] : 0.0
+	return (r[1] + hx, r[2] - hx, r[3] + hy, r[4] - hy)
+end
+function _gc_same_nodes(r, inc, reg::Integer, ref::GMTgrid)::Bool
+	tolx = abs(ref.inc[1]) * 1e-6;  toly = abs(ref.inc[2]) * 1e-6
+	(abs(inc[1] - ref.inc[1]) <= tolx && abs(inc[2] - ref.inc[2]) <= toly) || return false
+	a = _gc_centres(r, inc, reg);  b = _gc_centres(ref.range, ref.inc, ref.registration)
+	for (k, tol) in ((1, tolx), (2, tolx), (3, toly), (4, toly))
+		abs(a[k] - b[k]) <= tol || return false
+	end
+	return true
+end
 function _gc_same_geom(G::GMTgrid, ref::GMTgrid)::Bool
 	# Node counts from the COORDINATES (grid-layout law): size(z) is (ny,nx) or (nx,ny) depending on the
 	# memory layout, so two grids of one geometry read by different readers looked different.
 	_grid_dims(G) == _grid_dims(ref) || return false
-	G.registration == ref.registration || return false
-	tolx = abs(ref.inc[1]) * 1e-6;  toly = abs(ref.inc[2]) * 1e-6
-	(abs(G.inc[1] - ref.inc[1]) <= tolx && abs(G.inc[2] - ref.inc[2]) <= toly) || return false
-	for (k, tol) in ((1, tolx), (2, tolx), (3, toly), (4, toly))
-		abs(G.range[k] - ref.range[k]) <= tol || return false
-	end
-	return true
+	return _gc_same_nodes(G.range, G.inc, G.registration, ref)
 end
 
 # The same question for an IMAGE (an RGB operand of `ifelse`): its pixel count, registration,
@@ -277,13 +290,7 @@ end
 function _gc_same_geom(I::GMTimage, ref::GMTgrid)::Bool
 	nx = length(I.x) - I.registration;  ny = length(I.y) - I.registration
 	(nx, ny) == _grid_dims(ref) || return false
-	I.registration == ref.registration || return false
-	tolx = abs(ref.inc[1]) * 1e-6;  toly = abs(ref.inc[2]) * 1e-6
-	(abs(I.inc[1] - ref.inc[1]) <= tolx && abs(I.inc[2] - ref.inc[2]) <= toly) || return false
-	for (k, tol) in ((1, tolx), (2, tolx), (3, toly), (4, toly))
-		abs(I.range[k] - ref.range[k]) <= tol || return false
-	end
-	return true
+	return _gc_same_nodes(I.range, I.inc, I.registration, ref)
 end
 
 # ---- RGB images. A picture of three or four bands is not one value per node (a one-band palette image

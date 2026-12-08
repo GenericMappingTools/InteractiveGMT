@@ -73,8 +73,8 @@ Draw the lon/lat box W/E/S/N as a rectangle named `name`:
   cannot be turned into longitudes and latitudes (no known coordinate system) is refused.
 
 The rectangle is a Scene Objects element like any line, and its menu offers "Tiles Tool on this area…"
-(gmtvtk_overlay_set_tiles_box_h). Its edges are densified, so on a projected map they follow the
-parallels and meridians they really are.
+(gmtvtk_overlay_set_tiles_box_h). It is the four corners only, closed: on a projected map its edges
+are straight lines between the reprojected corners.
 """
 function _geocode_plot_box!(scene::Ptr{Cvoid}, W::Float64, E::Float64, S::Float64, N::Float64, name::String)::Ptr{Cvoid}
 	(W < E && S < N) || error("The region must have W < E and S < N.")
@@ -90,10 +90,7 @@ function _geocode_plot_box!(scene::Ptr{Cvoid}, W::Float64, E::Float64, S::Float6
 		_s1_window_box(scene) === nothing &&
 			error("This window's map has no known coordinate system: the region cannot be placed on it.")
 	end
-	k = 20                                                  # points per edge
-	xs = collect(range(W, E, length = k));  ys = collect(range(S, N, length = k))
-	M = vcat(hcat(xs, fill(S, k)), hcat(fill(E, k - 1), ys[2:end]),
-	         hcat(reverse(xs)[2:end], fill(N, k - 1)), hcat(fill(W, k - 1), reverse(ys)[2:end]))
+	M = [W S; E S; E N; W N; W S]                           # the four corners only, closed (user's order)
 	D = GMT.mat2ds(M; hdr = name)
 	D.proj4 = GMT.prj4WGS84
 	_add_dataset_to_scene(scene, D, name; noConvertToPoints = true, forceMode = :lines) ||

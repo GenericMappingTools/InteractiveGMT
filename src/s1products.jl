@@ -461,7 +461,7 @@ function _s1_plot_footprints!(scene::Ptr{Cvoid}, found::Vector{S1Product},
 			Dk.proj4 = GMT.prj4WGS84
 			push!(D, Dk)
 		end
-		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines) || continue
+		_add_dataset_to_scene(scene, D, lab; groupName = nm, noConvertToPoints = true, forceMode = :lines, clip = false) || continue
 		ccall(_fn(:gmtvtk_overlay_set_tool_pick_h), Cint, (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cstring),
 		      scene, lab, "s1", "pickscene", "Choose this scene (Sentinel-1)")
 		labels[lab] = ks

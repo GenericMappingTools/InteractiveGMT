@@ -771,7 +771,49 @@ struct TilesBgHost {
 static void openGeocoderWithSink(Scene *s, QObject *owner, const QString &forTitle,
                                  std::function<void(double, double, double, double)> sink);
 
+class TilesPicker;
+static std::map<Scene *, TilesPicker *> g_tilesDlgs;     // Tools > Tiles Tool: ONE per window, parked or open
+
 class TilesPicker : public QDialog, public TilesBgHost {
+public:
+	// PARKING (user's order, 2026-12-08), the same shape as every parkable picker (LidarPicker): the X,
+	// Esc and minimise park it as a Scene Objects handle, so the view, zoom, anchor, selection and the
+	// fetched backgrounds survive; only the parked row's "Delete" destroys it.
+	bool reallyClose = false;
+	void unpark() {
+		unparkTool(scene, this);
+		setWindowState(windowState() & ~Qt::WindowMinimized);
+		showNormal();
+		raise();
+		activateWindow();
+	}
+	std::function<void(const QPoint &)> parkedMenu() {
+		return [this](const QPoint &g) {
+			QMenu m;
+			QAction *aShow = m.addAction("Show");
+			m.addSeparator();
+			QAction *aDel  = m.addAction("Delete");
+			QAction *pick  = m.exec(g);
+			if (pick == aShow) unpark();
+			else if (pick == aDel) { reallyClose = true; unparkTool(scene, this); deleteLater(); }
+		};
+	}
+	void parkNow() {
+		if (!sceneAlive(scene)) return;
+		setWindowState(windowState() & ~Qt::WindowMinimized);
+		hide();
+		parkTool(scene, this, "Tiles Tool", IC_Rect,
+		         "Parked Tiles Tool — double-click to bring it back, click for Show / Delete",
+		         [this]() { unpark(); }, parkedMenu());
+	}
+protected:
+	void closeEvent(QCloseEvent *e) override {
+		if (reallyClose || !sceneAlive(scene)) { QDialog::closeEvent(e); return; }
+		e->ignore();
+		parkNow();
+	}
+	// Esc reaches reject(), which hides WITHOUT a close event: route it through close() so it parks.
+	void reject() override { close(); }
 public:
 	QComboBox    *cboProvider;
 	QComboBox    *cboCache;                           // editable cache-dir box + remembered MRU
@@ -786,6 +828,30 @@ public:
 	bool    bgMerc()     const override { return rMerc->isChecked(); }
 	// Append one line to the Downloads-info console (called from Julia via gmtvtk_tiles_log).
 	void logDownload(const QString &line) override { if (dlLog) dlLog->appendPlainText(line); }
+	// A background fetch BLOCKS the UI thread (the first of a session also compiles GMT.mosaic: seconds).
+	// No dead time (SACRED_LAW): a note on the map itself, where the user is looking, plus the wait
+	// cursor — never a pop-up, this runs at every zoom/pan. Opening ON a Geocoder box is exactly such a
+	// fetch, at once, at a high zoom.
+	bool firstFetchDone = false;
+	bool waitCursorUp   = false;
+	void bgFetchBegin() override {
+		if (!waitCursorUp) { QApplication::setOverrideCursor(Qt::WaitCursor);  waitCursorUp = true; }
+		map->setWaitMessage(firstFetchDone
+			? QStringLiteral("Fetching map tiles…")
+			: QStringLiteral("Preparing the map…\n\nThe first use in this session compiles the tile "
+			                 "machinery and fetches the tiles for this view.\nThis takes a few seconds."));
+	}
+	void bgFetchEnd() override {
+		if (waitCursorUp) { QApplication::restoreOverrideCursor();  waitCursorUp = false; }
+		firstFetchDone = true;
+		map->setWaitMessage(QString());
+	}
+	// Drop the registry entry by VALUE: when the viewer window is torn down the Scene may already be gone.
+	~TilesPicker() override {
+		if (waitCursorUp) QApplication::restoreOverrideCursor();
+		for (auto it = g_tilesDlgs.begin(); it != g_tilesDlgs.end(); )
+			it = (it->second == this) ? g_tilesDlgs.erase(it) : std::next(it);
+	}
 	// Cache box: the default entry shows ~/.gmt but is sent to GMT as cache="gmt" (-> ~/.gmt/cache_tileserver).
 	QString gmtCacheLabel() const { return QDir::homePath() + "/.gmt"; }
 	QString cacheSendValue() const {
@@ -809,6 +875,9 @@ public:
 	TilesPicker(QWidget *parent, Scene *s, const QPixmap &world) : QDialog(parent) {
 		scene = s;                                       // TilesBgHost's, shared with the region picker
 		setWindowTitle("Tiles Tool");
+		setWindowFlags(Qt::Window | Qt::WindowCloseButtonHint | Qt::WindowMinimizeButtonHint);
+		parkOnMinimise(this, [this]() { parkNow(); });   // the shared handler (50_scene.cpp)
+		g_tilesDlgs[s] = this;
 		auto *v = new QVBoxLayout(this);
 		// --- top toolbar: provider drop-down, anchor, GO, help ---
 		auto *top = new QHBoxLayout();
@@ -912,6 +981,10 @@ public:
 		// 350 ms) refetches the high-zoom background, so the bg tracks both zoom and pan. reframe()/panTo()
 		// drop the stale bg meanwhile, so it never lags behind the view.
 		map->onViewChanged = [this]() { lblZoom->setText(QString::number(map->zoom)); syncBars(); bgTimer->start(350); };
+		// A new provider repaints the background AT ONCE for the view on screen. The provider is part of
+		// the background key (bgRequest), so a provider already fetched for this view comes from memory.
+		QObject::connect(cboProvider, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		                 [this](int) { bgTimer->stop(); requestBg(); });
 		QObject::connect(slZoom, &QSlider::valueChanged, this, [this](int z) { map->reframe(z); });
 		QObject::connect(btnZmDn, &QToolButton::clicked, this, [this]() { slZoom->setValue(slZoom->value() - 1); });
 		QObject::connect(btnZmUp, &QToolButton::clicked, this, [this]() { slZoom->setValue(slZoom->value() + 1); });
@@ -966,9 +1039,11 @@ private:
 		// The fetch blocks the UI thread; note it in the Downloads console + paint before the blocking call
 		// (the first run also compiles), so a watcher sees it isn't hung.
 		logDownload("Building mosaic — downloading tiles…  (the first run also compiles; please wait)");
-		QApplication::processEvents();
+		// A real download that blocks the UI thread: the app's ONE busy notice (no dead time).
+		showBusyDialog("Building the tile mosaic (downloading tiles)…");
 		// The TilesBgHost*, never `this` (a QDialog*) — see the note on TilesBgHost.
 		juliaRequest(params);
+		closeBusyDialog();
 	}
 public:
 	// Open ON a lon/lat box: the view zoomed to it (the map's own zoomToBox) and the tiles covering it,
@@ -976,6 +1051,9 @@ public:
 	// is chosen from the map widget's real shape.
 	void focusBox(double W, double E, double S, double N) {
 		map->zoomToBox(W, E, S, N);                  // reframe() empties the selection: select after it
+		// The Geocoder's place: the zoom anchor goes on its centre, and stays (user's order, 2026-12-07)
+		// — zoomToBox only borrows the anchor to centre the view and then puts the old one back.
+		map->hasAnchor = true;  map->anchorLon = 0.5 * (W + E);  map->anchorLat = 0.5 * (S + N);
 		{ QSignalBlocker b(slZoom); slZoom->setValue(map->zoom); }
 		lblZoom->setText(QString::number(map->zoom));
 		const int z = map->zoom;
@@ -989,14 +1067,21 @@ public:
 };
 
 // The Tiles Tool opened on a lon/lat box (a Geocoder place rectangle's "Tiles Tool on this area…",
-// 55_lineprops.cpp): a new picker, as Tools > Tiles Tool opens one, then focused on the box.
-static void tilesToolOpenOn(Scene *s, double W, double E, double S, double N) {
-	if (!sceneAlive(s) || !s->win) return;
+// 55_lineprops.cpp): the window's picker (parked or open, else a new one — tilesToolShow), focused on the box.
+static TilesPicker *tilesToolShow(Scene *s) {
+	if (!sceneAlive(s) || !s->win) return nullptr;
+	auto it = g_tilesDlgs.find(s);
+	if (it != g_tilesDlgs.end()) { it->second->unpark(); return it->second; }   // the SAME picker, state intact
 	QPixmap world;
 	if (!g_tilesWorld.isEmpty()) world.load(g_tilesWorld);
+	// WA_DeleteOnClose deliberately NOT set: closing parks it, and the parked row brings this same one back.
 	TilesPicker *dlg = new TilesPicker(s->win, s, world);
-	dlg->setAttribute(Qt::WA_DeleteOnClose);
 	dlg->show();
+	return dlg;
+}
+static void tilesToolOpenOn(Scene *s, double W, double E, double S, double N) {
+	TilesPicker *dlg = tilesToolShow(s);
+	if (!dlg) return;
 	QPointer<TilesPicker> alive(dlg);
 	QTimer::singleShot(0, dlg, [alive, W, E, S, N]() { if (alive) alive->focusBox(W, E, S, N); });
 }
@@ -35619,14 +35704,8 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	});
 	// Tiles Tool (port of Mirone's tiles_tool.m): an interactive world map + refinable web-tile mesh.
 	// Pick two diagonal tiles, hit GO -> Julia builds the mosaic (GMT.mosaic) in a new viewer. Non-modal
-	// (stays open for repeated picks); WA_DeleteOnClose frees it (and its world pixmap) when closed.
-	mTools->addAction("Tiles Tool", [win, s]() {
-		QPixmap world;
-		if (!g_tilesWorld.isEmpty()) world.load(g_tilesWorld);
-		TilesPicker *dlg = new TilesPicker(win, s, world);
-		dlg->setAttribute(Qt::WA_DeleteOnClose);
-		dlg->show();
-	});
+	// (stays open for repeated picks); closing PARKS it in Scene Objects (tilesToolShow brings it back).
+	mTools->addAction("Tiles Tool", [s]() { tilesToolShow(s); });   // parked -> the SAME picker comes back
 	// Empilhador (port of Mirone's empilhador.m): stack a list of grids, or of MODIS/VIIRS/SeaWiFS L2
 	// scenes, into one 3-D netCDF/VTK/multi-band TIFF/VRT. Non-modal, stays open for a second stack.
 	mTools->addAction("Empilhador", [win, s]() {

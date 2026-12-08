@@ -57,7 +57,7 @@ Julia: `hls_series(; polygon = gmtread("field.geojson"), from, to)` (`s2_series`
 | SAVI, MSAVI | red, NIR | vegetation over bright soil (sparse crops) |
 | NDMI | NIR, SWIR1 | water in the leaves (crop water stress) |
 | NDWI | green, NIR | open water |
-| MNDWI | green, SWIR2 | open water, better near built areas |
+| MNDWI | green, SWIR1 | open water, better near built areas |
 | NBRI | NIR, SWIR2 | burned areas |
 | NDREI1, NDREI2 | red-edge (S30 only) | chlorophyll, late in the season |
 | RGB | red, green, blue | not an index: each clear date as a **true colour image**, auto histogram stretched (10 m with Sentinel-2 L2A) |

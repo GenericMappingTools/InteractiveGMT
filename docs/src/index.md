@@ -37,17 +37,17 @@ fig = plot([t y])
 
 ## Documentation
 
-- [Vision](00-vision.md)
-- [Getting Started](01-getting-started.md)
-- [Grid Viewer](10-grid-viewer.md)
-- [Point Clouds](20-point-clouds.md)
-- [Solids and Meshes](30-solids.md)
-- [X,Y Plot Tool](40-xyplot.md)
-- [Utilities](50-utilities.md)
-- [Geography Tools](60-geography.md)
-- [Tools](70-tools.md)
-- [User Manual](90-user-manual.md)
-- [API Reference](95-reference.md)
+The documentation has two separate parts, each ordered by the menus of the window (File, Geography,
+Geophysics, Satellite, Tools, Grid Tools, T & L):
+
+- **Manual** — what every dialog and control does. Start with [Getting Started](01-getting-started.md)
+  and the [User Manual overview](90-user-manual.md); the [API Reference](95-reference.md) is at its end.
+- **Tutorials** — step-by-step worked examples on real data, from
+  [Running NSWING](66-nswing.md) to [Landsat bands to NDVI](74g-remote-sensing-tutorial.md) and
+  [The Earth-Moon System](82-earth-moon.md).
+
+To get a region from a place name, for any tool that asks for one, see the
+[Geocoder](71c-geocoder.md) (*Tools → Geocoder…*).
 
 ## Public API
 

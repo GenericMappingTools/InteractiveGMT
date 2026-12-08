@@ -24,6 +24,13 @@ end
 	# a float-noise difference is still the SAME grid (file round-trips lose the last bit)
 	C = deepcopy(A);  C.range[2] += 1e-12
 	@test IG._gc_same_geom(C, A)
+	# The SAME pixels labelled pixel-registered (limits on the cell edges, -0.5..2.5) by one reader and
+	# gridline (limits on the centres, 0..2) by another: a cube band image vs the index computed from it.
+	P = deepcopy(A);  P.registration = 1;  P.range[1:4] .= (-0.5, 2.5, -0.5, 2.5);  P.x = collect(-0.5:1.0:2.5);  P.y = collect(-0.5:1.0:2.5)
+	@test IG._gc_same_geom(P, A) && IG._gc_same_geom(A, P)
+	# pixel-registered with its EDGES where A's centres are: half a cell off, never combinable
+	Q = deepcopy(P);  Q.range[1:4] .= (0.0, 3.0, 0.0, 3.0);  Q.x = collect(0.0:1.0:3.0);  Q.y = collect(0.0:1.0:3.0)
+	@test !IG._gc_same_geom(Q, A)
 end
 
 @testitem "gridcalc: the list offers only what can be combined" tags=[:unit, :fast] begin

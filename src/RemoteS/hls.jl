@@ -41,7 +41,7 @@ const _HLS_INDEX = Dict{String,Vector{String}}(
 	"SAVI"   => ["red", "nir"],
 	"MSAVI"  => ["red", "nir"],
 	"NDWI"   => ["green", "nir"],
-	"MNDWI"  => ["green", "swir2"],
+	"MNDWI"  => ["green", "swir1"],     # Xu 2006: MIR = TM band 5, 1.55-1.75 um
 	"NBRI"   => ["nir", "swir2"],
 	"NDMI"   => ["nir", "swir1"],
 	"NDREI1" => ["redEdge1", "redEdge2"],      # S30 only: Landsat has no red-edge bands

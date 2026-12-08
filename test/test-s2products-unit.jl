@@ -101,7 +101,7 @@ end
 		IG._s2_fill_bands!(io, d, l2, dir)
 		@test !occursin("on disk", String(take!(io)))
 		# An old cube that is not in use is replaced under the same name.
-		@test IG._scene_cube_path(IG._s2_band_dir(l2, dir), IG._s2_short(l2)) == outs[1][2] && !isfile(outs[1][2])
+		@test IG._scene_cube_path(IG._s2_band_dir(l2, dir), IG._s2_short(l2)) == outs[1][2] && IG._cube_free!(outs[1][2]) && !isfile(outs[1][2])
 		IG._s2_fill_bands!(io, d, nothing, dir)
 		@test occursin("enable:run_bands=0", String(take!(io)))
 
