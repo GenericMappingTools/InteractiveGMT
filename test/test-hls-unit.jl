@@ -89,10 +89,10 @@ end
 		pr = Int[]
 		S = R.hls_series(box; from = "2024-04-13", to = "2024-04-13", index = "NDMI", progress = (pc, m) -> push!(pr, pc))
 		@test S.tile == "T29SNB"
-		@test length(S.grids) == 1 && Date(S.time[1]) == Date(2024, 4, 13) && S.product == ["S30"]
+		@test size(S.cube.z, 3) == 1 && isempty(S.grids) && Date(S.time[1]) == Date(2024, 4, 13) && S.product == ["S30"]
 		@test S.clear[1] == 1.0
 		@test isapprox(S.mean[1], 0.1197; atol = 5e-4)          # measured 2026-11-11
-		@test !any(isnan, S.grids[1].z)
+		@test !any(isnan, S.cube.z)
 		@test issorted(pr) && first(pr) == 2 && last(pr) == 95
 	end
 end
@@ -105,12 +105,12 @@ end
 	box = [-7.98, -7.95, 37.08, 37.10]
 	V = R.s2_series(box; from = "2024-04-13", to = "2024-04-13", index = "NDVI")
 	@test V.tile == "T29SNB" && V.product == ["S2B"] && Date(V.time[1]) == Date(2024, 4, 13)
-	@test V.grids[1].inc[1] == 10.0                                  # red + NIR: the 10 m bands
+	@test V.cube.inc[1] == 10.0                                  # red + NIR: the 10 m bands
 	@test isapprox(V.mean[1], 0.5198; atol = 5e-4)                   # HLS S30 of the same take: 0.5252
 	M = R.s2_series(box; from = "2024-04-13", to = "2024-04-13", index = "NDMI")
-	@test M.grids[1].inc[1] == 20.0                                  # SWIR1 is 20 m, so NIR = B8A
+	@test M.cube.inc[1] == 20.0                                  # SWIR1 is 20 m, so NIR = B8A
 	@test isapprox(M.mean[1], 0.1091; atol = 5e-4)                   # HLS S30: 0.1197
-	@test size(M.grids[1].z) == (136, 114) && size(V.grids[1].z) == (270, 226)
+	@test size(M.cube.z)[1:2] == (136, 114) && size(V.cube.z)[1:2] == (270, 226)
 end
 
 @testitem "HLS field polygon: rings, the working region, and the pixels inside it" tags=[:unit, :remotes] begin
@@ -162,4 +162,41 @@ end
 			@test Bool.(InteractiveGMT._zmat(C)) == want
 		end
 	end
+end
+
+@testitem "HLS save: one cube, in memory or as cube.nc + series.csv / <name>.nc + <name>_series.csv" tags=[:unit, :remotes] begin
+	using InteractiveGMT
+	const R = InteractiveGMT.RemoteS
+	@test R._hls_save_paths("") == ("", "")
+	@test R._hls_save_paths("   ") == ("", "")
+	d = mktempdir()
+	@test R._hls_save_paths(d) == (joinpath(d, "cube.nc"), joinpath(d, "series.csv"))
+	@test R._hls_save_paths(d * "/") == (joinpath(d * "/", "cube.nc"), joinpath(d * "/", "series.csv"))
+	@test R._hls_save_paths(joinpath(d, "faro")) == (joinpath(d, "faro.nc"), joinpath(d, "faro_series.csv"))
+	@test R._hls_save_paths(joinpath(d, "faro.nc")) == (joinpath(d, "faro.nc"), joinpath(d, "faro_series.csv"))
+	@test R._hls_save_paths(joinpath(d, "faro.grd")) == (joinpath(d, "faro.grd"), joinpath(d, "faro_series.csv"))
+	@test_throws "does not exist" R._hls_save_paths(joinpath(d, "nope", "faro"))
+	@test_throws "does not exist" R._hls_save_paths(joinpath(d, "nope") * "/")
+end
+
+@testitem "Cube file round trip: written exact, read whole exact (no NaN spread between layers), file released" tags=[:unit] begin
+	IG = InteractiveGMT
+	GMT = IG.GMT
+	# an HLS-like cube: cloud holes (NaN) beside valid pixels in neighbouring layers, uneven dates
+	nx, ny, n = 40, 30, 5
+	z = Float32.(reshape(1:nx*ny*n, ny, nx, n)) ./ 1000
+	z[10:12, 5:8, 2] .= NaN;  z[20, 30, 4] = NaN;  z[1:3, 1:2, 3] .= 0f0
+	C = GMT.mat2grid(z, x = [0.0, 39.0], y = [0.0, 29.0], v = [2025.10, 2025.13, 2025.40, 2025.41, 2026.0])
+	ref = [collect(IG._zmat(IG._cube_layer_view(C, k))) for k in 1:n]
+	p = joinpath(mktempdir(), "cube.nc")
+	IG._write_cube_nc(p, C, C.v)
+	A = GMT.gmtread(p, layers = :all)                        # the whole cube in one read (Load all in RAM)
+	@test size(A.z, 3) == n
+	for k in 1:n
+		@test isequal(collect(IG._zmat(IG._cube_layer_view(A, k))), ref[k])     # whole read
+		@test isequal(collect(IG._zmat(IG._read_cube_layer(p, k))), ref[k])     # one layer, as the slider
+	end
+	@test IG._cube_layer_coords(p, A, n) == C.v              # the real dates
+	# every reader above has let go of the file: it can be deleted (and so overwritten) at once
+	@test (rm(p); !isfile(p))
 end

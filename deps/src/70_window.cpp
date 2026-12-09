@@ -3427,6 +3427,53 @@ static bool sceneUpdateBaseGridZ(Scene *s, const float *z, int nx, int ny,
 	return true;
 }
 
+// THE EXTRA'S TWIN OF sceneUpdateBaseGridZ: same grid, new heights, updated IN PLACE -- what a cube
+// layer switch is. Same steps, same order: the host's buffer kept where it lies, the z range and the
+// NaN flag re-read, the CPT nodes mutated in place (the LUT the surface, its tiles and the colour bar
+// share) and rebuilt, the pyramid re-meshed, the light re-applied. The actor, its Scene Objects row,
+// its visibility, its axes and its place in the pile are untouched. An extra cube used to switch layers
+// by REMOVING the grid and adding a new one: the removal undid what the adopt had done (the previous
+// raster came back on), the new grid was born hidden, and the cube vanished under whatever it had
+// replaced -- the base cube, updated here-style, never did. False = not the same grid (other size or
+// frame, a draped or mesh layer): the caller takes the full path.
+static bool refineExtraLod(Scene *s, ExtraObj &ex);
+static bool sceneUpdateExtraGridZ(Scene *s, ExtraObj &ex, const float *z, int nx, int ny,
+                                  double x0, double x1, double y0, double y1,
+                                  const double *cz, const double *crgb, int ncolor, int zlayout) {
+	if (!s || !z || ex.isImage || ex.isMesh || ex.drape || !ex.lodRoot || !ex.actor) return false;
+	if (nx != ex.gnx || ny != ex.gny)                                     return false;
+	if (ex.gx0 != x0 || ex.gx1 != x1 || ex.gy0 != y0 || ex.gy1 != y1)     return false;
+
+	ex.gridZ.set(z, nx, ny, zlayout);          // the host's buffer, read where it lies -- never a copy
+	double zmin = 1e30, zmax = -1e30;
+	bool hasNaN = false;
+	for (const float zz : ex.gridZ) {
+		if (std::isnan(zz)) { hasNaN = true; continue; }
+		if (zz < zmin) zmin = zz; if (zz > zmax) zmax = zz;
+	}
+	if (zmin > zmax) { zmin = 0.0; zmax = 1.0; }
+	ex.zmin = zmin; ex.zmax = zmax;
+	ex.gridHasNaN = hasNaN;
+	nanPlaneUpdate(s);
+
+	if (cz && crgb && ncolor > 1) {
+		if (vtkColorTransferFunction *ctf = vtkColorTransferFunction::SafeDownCast(ex.lut)) {
+			ctf->RemoveAllPoints();
+			for (int i = 0; i < ncolor; ++i) ctf->AddRGBPoint(cz[i], crgb[3*i], crgb[3*i+1], crgb[3*i+2]);
+			ctf->Build();                         // the discretized table answers MapScalars: rebuild it now
+		}
+		ex.cz.assign(cz, cz + ncolor);
+		ex.crgb.assign(crgb, crgb + (size_t)3 * ncolor);
+	}
+	extraLodFree(ex);                          // every cached tile describes the OLD heights
+	ex.lodRoot = buildQuadNode(0, nx - 1, 0, ny - 1, 0, x0, (x1 - x0) / (nx - 1), y0, (y1 - y0) / (ny - 1));
+	refineExtraLod(s, ex);
+	applyShading(s);                           // the relief moved -> so did its light
+	refreshGridColorbar(s);
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+	return true;
+}
+
 static void refineQuadtree(Scene *s) {
 	if (!s->quadRoot || !s->ren) return;
 	if (s->basePic.on) return;                   // the base is drawn as its picture: no tiles to mesh
@@ -3841,10 +3888,15 @@ static bool picUpdate(Scene *s, const PicSrc &p, int tag, PicMode mode, FlatPic 
 	else if (!P.pal || P.lutStamp != lutT || P.lo != lo || P.hi != hi || P.exact != exact || nanMoved)
 		picBuildPalette(s, p, P, lo, hi, exact);
 	bool geom = false;
-	if (!P.on || P.pix != p.pix || frameMoved || P.nx != p.nx || P.ny != p.ny) {
+	// …AND WHEN THE FLOOR MOVED. The quad lies at the layer's floor (p.zmin) and the NaN plane under it
+	// follows that floor on every z update (nanPlaneSync, a hair below it). A new cube layer has the same
+	// frame but its own minimum: the quad left at the old floor ended up UNDER the plane, and the layer
+	// was drawn as one rectangle of the NaN colour.
+	if (!P.on || P.pix != p.pix || frameMoved || P.nx != p.nx || P.ny != p.ny || !(P.floor == p.zmin)) {
 		picSetQuad(p, w, h, step, dst);
 		geom = true;
 	}
+	P.floor = p.zmin;
 	vtkShaderProperty *sp = act->GetShaderProperty();
 	if (!P.on || modeSwitch) {
 		if (modeSwitch) sp->ClearFragmentShaderReplacement("//VTK::TCoord::Impl", true);
@@ -27929,6 +27981,7 @@ static void faultUpdatePlane(Scene *s, double width, double dip, double strike, 
 	if (!pg.faultPlane) {
 		pg.faultPlane = faultMakePlaneActor(s, pg.faultPlanePD);
 		s->ren->AddActor(pg.faultPlane);
+		applyVectorStacking(s);            // the patch rides its trace's pile entry (gatherStackItems)
 		created = true;
 	}
 
@@ -29720,6 +29773,77 @@ protected:
 static void showColorPalettes(Scene *s);      // Image > Color Palettes (defined below) — the cube's
                                               // palette button opens THE tool, never a second one.
 
+// "Make movie…" from a layered element (its handle menu, or its layer slider's own button): the window's
+// Tools > Make movie, triggered — the SAME dialog the menu opens — then put on its LAYERS source. A dialog
+// opened before this window had a cube counted 0 layers at birth; its layer count is re-read here (the
+// same op=nlayers query it asks itself) so the layers source is offered now that there is one.
+static void openMakeMovie(Scene *s) {
+	if (!sceneAlive(s) || !s->win) return;
+	for (QAction *a : s->win->menuBar()->findChildren<QAction *>())
+		if (a->text() == "Make movie" && !a->menu()) { a->trigger(); break; }
+	auto it = g_movieDlgs.find(s);
+	if (it == g_movieDlgs.end()) return;
+	MovieDialog *m = it->second;
+	const int n = g_juliaMovie ? g_juliaMovie(s, "op=nlayers") : 0;
+	if (n <= 0 || !m->rbLayers) return;
+	m->nLayers = n;
+	if (m->lblLayerCount) m->lblLayerCount->setText(QString("This window's cube has %1 layers.").arg(n));
+	if (m->sbFrom) { m->sbFrom->setMaximum(n); m->sbFrom->setValue(1); }
+	if (m->sbTo)   { m->sbTo->setMaximum(n);   m->sbTo->setValue(n); }
+	m->rbLayers->setEnabled(true);
+	m->rbLayers->setChecked(true);
+}
+// The layered elements (a grid cube, an image series: cubeLayers > 1) that are ON SCREEN now, by name.
+static std::set<std::string> cubeVisibleElements(Scene *s) {
+	std::set<std::string> on;
+	if (s->cubeNLayers > 1) {
+		vtkProp3D *sp = surfProp(s);
+		if ((sp && sp->GetVisibility()) || (s->drape && s->drape->GetVisibility())) on.insert(s->surfName);
+	}
+	for (const auto &ex : s->extras)
+		if (ex.cubeLayers > 1 && extraVisible(ex)) on.insert(ex.name);
+	return on;
+}
+
+// THE LAYER SLIDER FOLLOWS THE ACTIVE LAYERED ELEMENT. With RGB dates (an image series) and an index
+// cube (NDVI) in one window, the slider drives whichever of them the user has just turned on; if the one
+// it drives is turned off and another layered element is still on screen, it drives that one. Run after
+// the user clicks a Scene Objects box (the box's own handler has already shown/hidden the element).
+// Julia retargets the slider (g_juliaCubeFollow), keeping that element's own current layer -- nothing is
+// re-read and nothing on screen changes. No slider open: nothing to follow.
+static void cubeSliderFollow(Scene *s) {
+	if (!sceneAlive(s) || !s->cubeDlg || !g_juliaCubeFollow) return;
+	const std::set<std::string> on = cubeVisibleElements(s);
+	std::string target;
+	for (const auto &n : on) if (!s->cubeVisPrev.count(n)) { target = n; break; }      // just turned on
+	if (target.empty() && !on.count(s->cubeTarget) && !on.empty()) target = *on.begin(); // its own went off
+	s->cubeVisPrev = on;
+	if (target.empty() || target == s->cubeTarget) return;
+	// Deferred: this runs inside the box's click, and the retarget calls into Julia.
+	QTimer::singleShot(0, s->widget, [s, target]() {
+		if (sceneAlive(s) && s->cubeDlg && g_juliaCubeFollow) g_juliaCubeFollow(s, target.c_str());
+	});
+}
+
+// Point the open slider at the layered element `name` (n layers) at ITS layer `cur` (1-based) and colour
+// choice, WITHOUT firing: the element is already showing that layer. Called by Julia's follow.
+static void cubeDlgRetarget(Scene *s, const QString &name, int n, int cur, bool useGlobal) {
+	if (!sceneAlive(s) || !s->cubeDlg || n <= 0) return;
+	QWidget *bar   = qobject_cast<QWidget *>(s->cubeDlg->property("layerBar").value<QObject *>());
+	QObject *ctrls = bar ? static_cast<QObject *>(bar) : static_cast<QObject *>(s->cubeDlg);
+	auto *sb  = ctrls->findChild<QScrollBar *>("layerScrollBar");
+	auto *spn = ctrls->findChild<QSpinBox  *>("layerSpin");
+	auto *chk = s->cubeDlg->findChild<QCheckBox *>("globalScaleCheck");
+	for (QWidget *w : std::initializer_list<QWidget *>{ sb, spn, chk }) if (w) w->blockSignals(true);
+	if (sb)  { sb->setRange(1, n);  sb->setValue(std::clamp(cur, 1, n)); }
+	if (spn) { spn->setRange(1, n); spn->setValue(std::clamp(cur, 1, n)); }
+	if (chk) chk->setChecked(useGlobal);
+	for (QWidget *w : std::initializer_list<QWidget *>{ sb, spn, chk }) if (w) w->blockSignals(false);
+	s->cubeDlg->setWindowTitle(QString("%1  (%2 layers)").arg(name).arg(n));
+	s->cubeTarget = name.toStdString();
+	s->cubeVisPrev = cubeVisibleElements(s);
+	if (s->win) s->win->statusBar()->showMessage(QString("Layer slider now drives %1").arg(name), 5000);
+}
 static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) {
 	if (!sceneAlive(s) || !s->win || nLayers <= 0) return;
 
@@ -29739,6 +29863,8 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 		if (lbl) lbl->setText(QString("3D Cube: %1 (%2 layers)").arg(cubeName).arg(nLayers));
 		s->cubeDlg->setWindowTitle(QString("%1  (%2 layers)").arg(cubeName).arg(nLayers));
 		unparkTool(s, s->cubeDlg);        // a re-drop brings it back on screen, so it is not parked
+		s->cubeTarget = cubeName.toStdString();
+		s->cubeVisPrev = cubeVisibleElements(s);
 		// New cube in this dock: it is NOT in RAM yet (Julia cleared _CUBE_RAM on the fresh drop),
 		// so re-enable the "Load all in RAM" button.
 		if (auto *rb = s->cubeDlg->findChild<QPushButton *>("loadRamBtn")) {
@@ -29847,9 +29973,14 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 	QObject::connect(dock, &QObject::destroyed, mw, [s, dock]{ if (sceneAlive(s)) unparkTool(s, dock); });
 
 	s->cubeDlg = dock;
+	s->cubeTarget = cubeName.toStdString();
+	s->cubeVisPrev = cubeVisibleElements(s);
 	// Clear the Scene slot when the dock is destroyed (its X, or when the window dies and takes it
 	// along). Context = mw so a dead window auto-drops the connection.
-	QObject::connect(dock, &QObject::destroyed, mw, [s]{ s->cubeDlg = nullptr; });
+	// sceneAlive FIRST, as the unpark line above: ~QWidget of `mw` deletes its children (this dock) while
+	// `mw` is still a live receiver, and by then the Scene may already be freed -- writing cubeDlg into it
+	// was the ACCESS VIOLATION at window teardown (gmtvtk.dll, this lambda, "Error in Timer").
+	QObject::connect(dock, &QObject::destroyed, mw, [s]{ if (sceneAlive(s)) s->cubeDlg = nullptr; });
 
 	// Fires the Julia callback for the current widget state, and ALWAYS tells the user -- in the
 	// window's status bar -- exactly what the action does: which layer, and whether the colour scale
@@ -29859,8 +29990,9 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 	// dock's life; the connections that call this live on the widgets themselves).
 	auto fire = [s, sb, chk]() {
 		if (s->win)
-			s->win->statusBar()->showMessage(
-				QString("Cube layer %1  —  colour scale: %2")
+			s->win->statusBar()->showMessage(chk->isHidden()          // a series of pictures: no colour scale
+				? QString("Layer %1").arg(sb->value())
+				: QString("Cube layer %1  —  colour scale: %2")
 					.arg(sb->value())
 					.arg(chk->isChecked() ? "GLOBAL cube min/max" : "this layer's range"), 5000);
 		if (g_juliaCubeLayer) g_juliaCubeLayer(s, sb->value() - 1, chk->isChecked() ? 1 : 0);
@@ -29910,6 +30042,16 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 		});
 	}
 
+	// "Make movie…": the layers of whatever this slider drives, played as frames by Tools > Make movie
+	// (openMakeMovie). Every layered element's slider carries it -- a grid cube's and an image series'.
+	if (auto *row = content->findChild<QGridLayout *>("buttonRow")) {
+		auto *movBtn = new QPushButton("Make movie…", content);
+		movBtn->setObjectName("movieBtn");
+		movBtn->setToolTip("Save the layers as a movie: opens Tools > Make movie on its layers source.");
+		movBtn->setAutoDefault(false);
+		row->addWidget(movBtn, 1, 1);
+		QObject::connect(movBtn, &QPushButton::clicked, dock, [s]() { openMakeMovie(s); });
+	}
 	// "Color Palettes…": the SAME tool the Image menu and the toolbar open (showColorPalettes), aimed
 	// at this window's active grid. What it applies lands on the cube, not on the layer that happens
 	// to be showing — gmtvtk_set_cpt_grid tells Julia (g_juliaCubeCpt), which then colours every layer
@@ -30963,7 +31105,11 @@ static void buildSceneContent(Scene *s, vtkSmartPointer<vtkPolyData> pd,
 	                                    // own — every extra keeps the set IT owns, untouched)
 	// profLine is a pile vector -> it may live in the depth-cleared overlay renderer; clear both layers.
 	if (s->profLine) { s->ren->RemoveActor(s->profLine); if (s->axesRen) s->axesRen->RemoveActor(s->profLine); }
-	if (s->profMark) { s->ren->RemoveActor(s->profMark); s->profMark = nullptr; s->profMarkPD = nullptr; }
+	if (s->profMark) {
+		s->ren->RemoveActor(s->profMark);
+		if (s->axesRen) s->axesRen->RemoveActor(s->profMark);   // it rides its track's layer (trackMarkSync)
+		s->profMark = nullptr; s->profMarkPD = nullptr;
+	}
 	if (s->bar)      s->ren->RemoveViewProp(s->bar);
 	if (s->barTicks) s->ren->RemoveViewProp(s->barTicks);
 	for (auto &ta : s->barLabels) if (ta) s->ren->RemoveViewProp(ta);
@@ -34042,7 +34188,7 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	// yet at this point. The first render's AxisLabelCB composes the zoom readout onto it.
 	s->titleBase = (title ? title : "i'GMT");
 	win->setWindowIcon(appIcon());          // per-window titlebar icon (matches the app-wide icon)
-	win->resize(1100, 800);
+	fitWindowToScreen(win, 1100, 800);       // capped to a small screen, centred on it
 	// A 2-px boundary on the display's right side, so it does not run straight into the window's edge.
 	// It is a margin, not a drawn line: the window's own background shows through it.
 	auto *displayFrame = new QFrame(win);
@@ -36277,11 +36423,11 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	mHelp->addAction("InteractiveGMT &Manual (online)", [win]() { openManualPage(win); });
 	mHelp->addSeparator();
 	mHelp->addAction("&About", actAbout);
-	// Check for Updates: `] dev`-installed checkout only (InteractiveGMT.update!(), selfupdate.jl) --
-	// git fetch+fast-forward-merge, then Pkg.build to relink the DLL. Blocking (network + a rebuild),
-	// so wrap it in the same indeterminate busy dialog every other slow g_juliaEval call uses; the
-	// eval bridge captures update!()'s own println()'d progress lines as its return text (_console_eval,
-	// console.jl), which we just show back verbatim in a message box.
+	// Check for Updates (InteractiveGMT._update_gui() -> update!(), selfupdate.jl). Blocking (network
+	// + downloads), so behind the busy dialog. The box shows the END RESULT only -- _update_gui
+	// swallows update!()'s progress lines and answers "<code>\n<text>": 0 up to date, 1 updated,
+	// 2 failed. When something was installed and this window is the only one and holds nothing, it
+	// offers to close i'GMT and start it again (only a launcher-started session can: _can_restart).
 	mHelp->addAction("Check for &Updates…", [win, s]() {
 		if (!g_juliaEval) {
 			QMessageBox::warning(win, "Check for Updates", "This needs the Julia/GMT host.");
@@ -36289,18 +36435,39 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 		}
 		showBusyDialog("Checking for updates…");
 		static std::vector<char> buf(1 << 16);
-		int n = g_juliaEval(s, "InteractiveGMT.update!()", buf.data(), (int)buf.size());
+		int n = g_juliaEval(s, "print(InteractiveGMT._update_gui()); nothing", buf.data(), (int)buf.size());
 		closeBusyDialog();
 		QString txt = QString::fromUtf8(buf.data(), n < 0 ? -n : n).trimmed();
-		if (txt.isEmpty()) txt = "No output.";
-		if (n < 0) QMessageBox::warning(win, "Check for Updates", txt);
-		else       QMessageBox::information(win, "Check for Updates", txt);
+		int code = 2;
+		if (n >= 0 && txt.size() > 1 && txt[0].isDigit() && txt[1] == '\n') {
+			code = txt[0].digitValue();
+			txt = txt.mid(2);
+		}
+		if (txt.isEmpty()) txt = "The update did not complete.";
+		if (code == 2) { QMessageBox::warning(win, "Check for Updates", txt); return; }
+		const bool empty = !((s->surf && !s->emptyStart) || !s->extras.empty());
+		if (code == 1 && empty && g_openWindows == 1) {
+			std::vector<char> rb(16);
+			const int r = g_juliaEval(s, "print(InteractiveGMT._can_restart()); nothing", rb.data(), (int)rb.size());
+			if (r > 0 && rb[0] == '1') {
+				if (QMessageBox::question(win, "Check for Updates", txt + "\n\nClose i'GMT and start it again now?",
+				                          QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) != QMessageBox::Yes)
+					return;
+				const int a = g_juliaEval(s, "print(InteractiveGMT._arm_restart()); nothing", rb.data(), (int)rb.size());
+				if (a > 0 && rb[0] == '1') win->close();
+				return;
+			}
+		}
+		QMessageBox::information(win, "Check for Updates", txt);
 	});
 	mHelp->addSeparator();
 	// Update GMT.jl (InteractiveGMT.update_gmtjl!(), selfupdate.jl): in an iGMT Windows install it
 	// fast-forwards the install's GMT.jl clone and keeps the JLLs its bundled GMT replaces out of it;
 	// anywhere else a plain Pkg.update("GMT"). Same busy dialog + captured text as above.
-	mHelp->addAction("Update &GMT.jl…", [win, s]() {
+	// SHOWN ONLY when a newer GMT.jl exists. Julia asks GitHub in a background task the first time
+	// Help opens (_gmtjl_update_available: -1 not known yet, 0 none, 1 one); while it is not known the
+	// menu, once open, polls it, so the item appears in place without the menu ever waiting.
+	QAction *actGmt = mHelp->addAction("Update &GMT.jl…", [win, s]() {
 		if (!g_juliaEval) {
 			QMessageBox::warning(win, "Update GMT.jl", "This needs the Julia/GMT host.");
 			return;
@@ -36314,6 +36481,24 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 		if (n < 0) QMessageBox::warning(win, "Update GMT.jl", txt);
 		else       QMessageBox::information(win, "Update GMT.jl", txt);
 	});
+	actGmt->setVisible(false);
+	{
+		QTimer *poll = new QTimer(mHelp);
+		poll->setInterval(250);
+		// true = the answer is known (the item is set and polling can stop)
+		auto ask = [actGmt, s]() -> bool {
+			std::vector<char> b(16);
+			const int n = g_juliaEval(s, "print(InteractiveGMT._gmtjl_update_available()); nothing", b.data(), (int)b.size());
+			const QString v = n > 0 ? QString::fromUtf8(b.data(), n).trimmed() : QString("0");
+			actGmt->setVisible(v == "1");
+			return v != "-1";
+		};
+		QObject::connect(poll, &QTimer::timeout, [poll, ask]() { if (ask()) poll->stop(); });
+		QObject::connect(mHelp, &QMenu::aboutToShow, [poll, ask]() {
+			if (g_juliaEval && !ask()) poll->start();
+		});
+		QObject::connect(mHelp, &QMenu::aboutToHide, [poll]() { poll->stop(); });
+	}
 	// Update Julia (InteractiveGMT.update_julia!(), selfupdate.jl): SHOWN ONLY in an iGMT installed by
 	// the Windows installer, and there LOCKED (greyed out) until selfupdate.jl's _JULIA_UPDATE_TO names
 	// a Julia newer than this one. Asked once per window, the first time Help opens: the answer cannot

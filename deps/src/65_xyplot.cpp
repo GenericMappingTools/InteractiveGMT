@@ -51,6 +51,7 @@ struct XYLineLink {
 	~XYLineLink() {
 		if (!dot || !sceneAlive(scene) || !scene->ren) return;
 		scene->ren->RemoveActor(dot);
+		if (scene->axesRen) scene->axesRen->RemoveActor(dot);   // it rides its line's layer (trackMarkSync)
 		if (scene->widget && scene->widget->renderWindow()) scene->widget->renderWindow()->Render();
 	}
 };
@@ -3252,7 +3253,13 @@ static void xyApplyAxes(XYPlot *s, XYPage &pg) {
 		const QString m = v.value(QString("MAP_FRAME_AXES.") + kSide[i]);
 		for (int j = 0; j < 4; ++j) if (m == kMode[j]) mode = j;
 		if (!pg.axesShown) mode = 3;
-		else if (!sidesSet) continue;                  // the chart's own choice of sides
+		else if (!sidesSet) {                          // the chart's own choice of sides…
+			// …with their annotations and ticks back on. Hiding switched them off on every side, and
+			// SetAutoAxes only gives the chart back the axis LINES: a hide + show left the axes bare.
+			ax[i]->SetLabelsVisible(true);
+			ax[i]->SetTicksVisible(true);
+			continue;
+		}
 		else if (mode < 0) mode = (i == 0 || i == 2) ? 0 : 3;   // an unset side: as the chart draws it
 		ax[i]->SetVisible(mode != 3);
 		ax[i]->SetLabelsVisible(mode == 0);
@@ -7494,7 +7501,7 @@ static XYPlot *buildXYPlot(const char *title) {
 	(void)title;                                       // the title bar is the tool's name, whatever opened it
 	s->win->setWindowTitle(QString("X,Y Plot"));
 	s->win->setWindowIcon(appIcon());
-	s->win->resize(1060, 560);                         // landscape — better for time-series plots
+	fitWindowToScreen(s->win, 1060, 560);              // landscape — better for time-series plots
 
 	// --- central VTK view (one shared scene; the current page's chart is mounted into it) ---
 	s->widget = new QVTKOpenGLNativeWidget();

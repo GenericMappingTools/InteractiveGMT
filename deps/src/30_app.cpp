@@ -1043,6 +1043,15 @@ static JuliaOpenManualFn g_juliaOpenManual = nullptr;
 typedef void (*JuliaBandRowFn)(void *scene, const char *owner, int band);
 static JuliaBandRowFn g_juliaBandRow = nullptr;
 
+// A table row's menu (Scene Objects, under the group of the element that carries it): `action` 1 = Show
+// table, 2 = Plot in the X,Y tool, 3 = Save as, on table `table` (1-based) of element `owner`.
+// Host: drop.jl `_on_table_row`.
+typedef void (*JuliaTableRowFn)(void *scene, const char *owner, int table, int action);
+static JuliaTableRowFn g_juliaTableRow = nullptr;
+// The layer slider follows the layered element made active (cubeSliderFollow): Julia retargets the slider
+// to the cube/image series named, keeping that element's own current layer. Same signature as the slider's.
+static void (*g_juliaCubeFollow)(void *scene, const char *name) = nullptr;
+
 // grdgradient (GMT menu) — directional derivative / slope / aspect of the window's grid, via GMT.jl's
 // `grdgradient` (src/grdgradient.jl). The dialog (GrdGradientDialog, 70_window.cpp, loads
 // deps/ui/grdgradient_dialog.ui) hands a NEWLINE-separated "key=value" block: azim=/azim2= (plain
@@ -2674,6 +2683,28 @@ protected:
 		return QObject::eventFilter(obj, ev);
 	}
 };
+
+// THE first size and place of a top-level window: the size it wants, CAPPED to the usable area of
+// the screen it opens on (the one under the mouse), and, when capped, centred there. A plain
+// resize(w, h) opened taller than a small screen -- 1366x768, or 1920x1080 at 150 % (~680 logical px
+// usable) -- with the bottom (status bar, Scene Objects' last rows) cut off below the taskbar. Large screens get exactly
+// the wanted size and place, as before. Called before show(); a size the window restores later wins.
+static void fitWindowToScreen(QWidget *w, int wantW, int wantH) {
+	QScreen *sc = QGuiApplication::screenAt(QCursor::pos());
+	if (!sc) sc = QGuiApplication::primaryScreen();
+	if (!sc) { w->resize(wantW, wantH); return; }
+	const QRect av = sc->availableGeometry();
+	const int frameH = 40, frameW = 16, gap = 20;          // title bar + borders sit outside resize()
+	const int ww = std::max(200, std::min(wantW, av.width()  - frameW - gap));
+	const int hh = std::max(200, std::min(wantH, av.height() - frameH - gap));
+	w->resize(ww, hh);
+	// Only a capped window is placed: the system's own cascade could start it low enough to push its
+	// bottom off screen again. One that fits keeps the system's placement, as before -- so several
+	// windows still cascade instead of all landing on the same spot.
+	if (ww < wantW || hh < wantH)
+		w->move(av.x() + std::max(0, (av.width()  - ww - frameW) / 2),
+		        av.y() + std::max(0, (av.height() - hh - frameH) / 2));
+}
 
 // Accept dropped files on a window: on a URL drop, hand each LOCAL file path + THIS window's
 // A modal "busy" dialog with an indeterminate bar, for an operation that blocks the UI thread.

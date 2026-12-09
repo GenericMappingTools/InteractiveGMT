@@ -500,6 +500,10 @@ static void trackMarkSync(Scene *s, vtkPoints *lp, const std::vector<double> &S,
 	verts->InsertNextCell(1, &id);
 	markPD->SetPoints(pts);  markPD->SetVerts(verts);  markPD->Modified();
 	mark->SetVisibility(line->GetVisibility() ? 1 : 0);   // a hidden line hides its dot
+	// …and is drawn in the layer its line is drawn in: the pile placed the LINE (applyStacking), the dot
+	// on it takes that placement, as it takes the line's scale and visibility. A fixed depth offset of
+	// its own was buried by the raster ramp under a few rasters while the line stayed on top.
+	setActorTopLayer(s, mark, s->axesRen && s->axesRen->HasViewProp(line));
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 }
 

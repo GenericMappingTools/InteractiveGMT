@@ -13,7 +13,7 @@ What you need: a free **NASA Earthdata** account. Open the dialog's **Account** 
 and the password, and press **Save login** — once, ever: the same login serves the MODIS scenes and
 SWOT dialogs too.
 
-## Example 1 — The last three months, every clear date as a grid
+## Example 1 — The last three months, every clear date as a layer of one cube
 
 1. Open *Satellite → Remote sensing → HLS time series…* on an empty window.
 2. **Region**: W −8.16, E −8.06, S 38.02, N 38.09 (about 9 × 8 km). Keep the default period (the
@@ -32,8 +32,11 @@ SWOT dialogs too.
    and Landsat (L30) — a clear look every 3 to 4 days. Each one is listed with the mean NDVI of the
    region and how much of it was clear.
 
-4. Every date is now a grid in the window, named like *NDVI 2026-11-04 S30 — HLS T29SNC*, in Scene
-   Objects; the last date is the one showing. Tick another one to see it instead.
+4. The series is now ONE cube in the window, one layer per date in time order, under one handle in
+   Scene Objects named for the index, the tile and the period. The first date is showing, and a
+   **layer slider** opens with it: step it to go from date to date — the window title names the
+   date and satellite of the layer on screen. The cube's handle offers **Cube layers…** to bring the
+   slider back if it was closed.
 
    ![NDVI on 4 November 2026](assets/hls_window.png)
 
@@ -59,7 +62,8 @@ enough (41 Sentinel-2, 32 Landsat), read in about 2.5 minutes. Their means, draw
   Example 1.
 - **The dip on 4 March (0.38)**: one Sentinel-2 date far below the dates either side of it (0.60 and
   0.61), although its cloud mask called the region 100 % clear. No crop changes that much in a week:
-  most likely thin cloud or haze the mask missed. Compare that date's grid with its neighbours'.
+  most likely thin cloud or haze the mask missed. Step the slider to that date's layer and compare it
+  with its neighbours'.
   Leaving such a date out is the analyst's call; the dialog keeps every date the mask accepts.
 
 Landsat and Sentinel-2 points fall on the same curve: that is what *harmonized* buys — the two
@@ -67,11 +71,23 @@ sensors' bands are adjusted to each other, so their dates can be mixed in one se
 
 ## Keeping the results
 
-Give a file name under **Save to files**, e.g. `D:/hls/ferreira.nc`, and run again. Its folder
-receives one GeoTIFF per date (`ferreira_20260404_S30.tiff`, …), all dates in one cube
-(`ferreira.nc`, opened in the window with a slider to step through the dates), and
-`ferreira_series.csv`: date, mean, clear share, satellite — the numbers behind the plot above, ready
-for a spreadsheet.
+The series is one cube, one layer per date, opened in the window with a slider to step through the
+dates; no file per date is ever written. With **Save files** empty, nothing goes to disk: the cube and
+the numbers (date, mean, clear share, satellite) live in memory. The numbers are the **Time series**
+row under the cube in Scene Objects; click it for:
+
+- **Show table** — the dates and their numbers in the Data Viewer;
+- **Plot in the X,Y tool** — the mean and the clear share against the date (asking again brings back
+  the same plot, never a second copy);
+- **Save as…** — the same CSV a run writes.
+
+Give a file name, e.g. `D:/hls/ferreira`, and run again: the cube is written as `ferreira.nc` (.nc is
+added when no extension is given) and beside it `ferreira_series.csv` — the numbers behind the plot
+above, ready for a spreadsheet. Give just a folder, e.g. `D:/hls`, and they are `cube.nc` and
+`series.csv`. A name without a folder makes the dialog ask where.
+
+**A movie of the dates**: the layer slider's **Make movie…** button (also in the cube handle's menu)
+opens *Tools → Make movie* on its layers source — one frame per date.
 
 The plot itself was drawn from Julia with the function the dialog runs:
 
@@ -97,6 +113,10 @@ plot!(x[.!s2], S.mean[.!s2], marker = :square, ms = 0.2, fill = :orange, label =
   **Pick in window** beside **Field polygon** and click it, and **Get the series**. Only the pivot's
   own pixels count, so its curve stays high all summer, unlike the region's. A field boundary file
   (GeoJSON, shapefile) goes in the same box through its **...** button.
+- **True colour**: set **Index** to *RGB*. The clear dates arrive as one image element, stepped by
+  the same layer slider (it shows no colour scale or palette: a picture has none), with the same
+  **Make movie…**. Run an index (NDVI) in the same window too, and the slider drives whichever of the
+  two you turn on in Scene Objects, each kept on its own date.
 - **NDMI** (water in the leaves) over the same year: it drops as soon as a crop goes short of
   water, so the watered fields should stand apart from the rest through the summer.
 - **NDWI** on the reservoirs: follow their water area through the summer as they are drawn down.

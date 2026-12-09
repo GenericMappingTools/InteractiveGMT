@@ -486,7 +486,7 @@
      </rect>
     </property>
     <property name="toolTip">
-     <string>Empty: every date is added to the window as its own grid. A name (e.g. D:/hls/faro.nc): its folder receives faro_&lt;date&gt;_&lt;L30|S30&gt;.tif per date, faro_cube.nc (one layer per date) and faro_series.csv, and the cube is opened.</string>
+     <string>Empty: nothing is written. The cube (one layer per date) and the series (date, mean, clear share) are kept in memory, the series as a row under the cube in Scene Objects. A folder (e.g. D:/hls): cube.nc and series.csv are written there. A file name (e.g. D:/hls/faro): faro.nc (.nc when no extension is given) and faro_series.csv beside it. A name with no folder: you are asked where. RGB makes no cube file, only the series. No file per date is ever written.</string>
     </property>
    </widget>
    <widget class="QToolButton" name="browse_p_save">

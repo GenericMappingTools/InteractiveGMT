@@ -13,6 +13,23 @@ using LibGit2
 # (no `import Pkg`: the binary sync runs deps/build.jl directly, see below. Pkg appears in this
 # file only as advice in the error text for a non-dev install.)
 
+# What one update did, for Help > Check for Updates (`_update_gui`): the progress lines update!()
+# prints are for a REPL user; the window shows only this. Reset at each update!().
+mutable struct _UpdOutcome
+	changed::Bool              # source files or binaries were replaced
+	notes::Vector{String}      # did not fail, but the user must know (source kept: local changes)
+	failed::Vector{String}     # a step that failed
+end
+const _UPD = _UpdOutcome(false, String[], String[])
+
+# A failed step, recorded for the window's summary; returns `msg` for the @tool_error log line a REPL
+# user has always had: `@tool_error _upd_failed("...") exception=(e,)`.
+_upd_failed(msg::String)::String = (push!(_UPD.failed, msg); msg)
+
+# (name, size, mtime) of every file in `dir`: compared before/after a step that may replace them.
+_dir_sig(dir::String) =
+	isdir(dir) ? sort([(f, filesize(joinpath(dir, f)), mtime(joinpath(dir, f))) for f in readdir(dir)]) : Tuple{String,Int,Float64}[]
+
 """
     InteractiveGMT.update!()
 
@@ -21,6 +38,7 @@ Only works for a `] dev`-installed checkout — a plain `Pkg.add` install should
 `Pkg.update("InteractiveGMT")` instead.
 """
 function update!()
+	_UPD.changed = false;  empty!(_UPD.notes);  empty!(_UPD.failed)
 	if !isdir(joinpath(_PKGROOT, ".git"))
 		# A plain `Pkg.add` install lives in the depot's content-hashed packages folder: Pkg owns it.
 		_is_pkg_add_install(_PKGROOT) && error(
@@ -48,12 +66,14 @@ function update!()
 			after = LibGit2.head_oid(repo)
 			println(before == after ? "InteractiveGMT: source already up to date." :
 			        "InteractiveGMT: source updated $(string(before)[1:8]) -> $(string(after)[1:8]).")
+			before == after || (_UPD.changed = true)
 		else
+			push!(_UPD.notes, "The source was not updated: this checkout has local changes or a diverged history.")
 			@warn "InteractiveGMT: couldn't fast-forward the source (local changes or diverged " *
 			      "history) at $_PKGROOT -- keeping the current source and syncing the binaries anyway."
 		end
 	catch e
-		@tool_error "InteractiveGMT: source update failed -- syncing the binaries anyway." exception=(e,)
+		@tool_error _upd_failed("InteractiveGMT: source update failed -- syncing the binaries anyway.") exception=(e,)
 	finally
 		close(repo)
 	end
@@ -78,14 +98,18 @@ function update!()
 	println("InteractiveGMT: syncing gmtvtk binaries...")
 	let script = joinpath(_PKGROOT, "deps", "build.jl")
 		if isfile(script)
+			# build.jl reports nothing back: what it replaced is read off the two folders it may write.
+			bins = (_BIN_DIR, joinpath(first(DEPOT_PATH), "gmtvtk_runtime", "deps", "build"))
+			sig0 = map(_dir_sig, bins)
 			try
 				run(`$(Base.julia_cmd()) --startup-file=no --color=no $script`)
+				map(_dir_sig, bins) == sig0 || (_UPD.changed = true)
 			catch e
-				@tool_error "InteractiveGMT: the binary sync failed -- the source is updated, the \
-				       binaries are unchanged." exception=(e,)
+				@tool_error _upd_failed("InteractiveGMT: the binary sync failed -- the source is updated, \
+				       the binaries are unchanged.") exception=(e,)
 			end
 		else
-			@tool_error "InteractiveGMT: deps/build.jl not found at $script -- binaries not synced."
+			@tool_error _upd_failed("InteractiveGMT: deps/build.jl not found at $script -- binaries not synced.")
 		end
 	end
 	println("InteractiveGMT: update complete. Restart i'GMT to use the new version.")
@@ -166,8 +190,9 @@ function _update_bundle_source!(root::String, stamp::String)
 			mv(f * ".new-$stamp", f; force = true)
 		end
 		println("InteractiveGMT: source updated, $(length(todo)) file(s) replaced in $root.")
+		_UPD.changed = true
 	catch e
-		@tool_error "InteractiveGMT: source update failed -- syncing the binaries anyway." exception=(e,)
+		@tool_error _upd_failed("InteractiveGMT: source update failed -- syncing the binaries anyway.") exception=(e,)
 	end
 	return nothing
 end
@@ -183,6 +208,7 @@ end
 # mapped cannot be overwritten but can be renamed: those are moved aside first (swept next time).
 function _bundle_fetch!(root::String, tag::String, asset::String, stamp::String)
 	println("InteractiveGMT: downloading $asset ($tag)...")
+	_UPD.changed = true
 	arch = ".igmt-update-$stamp-" * asset          # inside root: bsdtar is handed a relative name
 	GMT.Downloads.download("https://github.com/$_GH_REPO/releases/download/$tag/$asset", joinpath(root, arch))
 	try
@@ -264,9 +290,99 @@ function _update_bundle_binaries!(root::String, stamp::String, oldpin::String)
 			_bundle_fetch!(root, "dll-latest", _BUNDLE_LIB_ASSET, stamp)   # the bundle's own dll is older
 		end
 	catch e
-		@tool_error "InteractiveGMT: the binary update failed." exception=(e,)
+		@tool_error _upd_failed("InteractiveGMT: the binary update failed.") exception=(e,)
 	end
 	return nothing
+end
+
+# ------------------------------------------------------------ Help > Check for Updates, the window
+# The window shows the END RESULT only, never update!()'s progress lines (those stay for a REPL user):
+# first line a code the viewer reads -- 0 up to date, 1 updated, 2 failed -- then the text to show.
+function _update_gui()::String
+	err = ""
+	try
+		Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+			redirect_stderr(() -> redirect_stdout(update!, devnull), devnull)
+		end
+	catch e
+		err = sprint(showerror, e)
+	end
+	clean(m) = replace(m, r"^InteractiveGMT: " => "")
+	if !isempty(err) || !isempty(_UPD.failed)
+		lines = isempty(err) ? clean.(_UPD.failed) : [clean(err)]
+		_UPD.changed && pushfirst!(lines, "Part of the update was installed.")
+		return "2\nThe update did not complete.\n\n" * join(lines, "\n")
+	end
+	notes = isempty(_UPD.notes) ? "" : "\n\n" * join(_UPD.notes, "\n")
+	_UPD.changed && return "1\ni'GMT was updated. The new version is used from the next start of i'GMT." * notes
+	return "0\ni'GMT is up to date." * notes
+end
+
+# The launcher that started this session, "" when it was not started by one (a REPL session, which
+# cannot be restarted from a window). iview_app.jl is the script the launcher runs (launcher.c); an
+# installer bundle keeps igmt.exe beside igmt_bundle.ini, anything else in _BIN_DIR.
+function _restart_launcher()::String
+	basename(PROGRAM_FILE) == "iview_app.jl" || return ""
+	exe = Sys.iswindows() ? "igmt.exe" : "igmt"
+	r = Sys.iswindows() ? _julia_update_root() : ""
+	for d in (r, _BIN_DIR)
+		isempty(d) || !isfile(joinpath(d, exe)) || return joinpath(d, exe)
+	end
+	return ""
+end
+
+_can_restart()::Int = isempty(_restart_launcher()) ? 0 : 1
+
+# Arm the restart: the launcher is started when this Julia EXITS, which it does once the viewer closes
+# its last window (iview_app.jl's wait_windows returns). Started then, not now, so the new session
+# never overlaps this one. Detached: it outlives this process.
+function _arm_restart()::Int
+	exe = _restart_launcher()
+	isempty(exe) && return 0
+	atexit(() -> try run(detach(Cmd([exe])); wait = false) catch end)
+	return 1
+end
+
+# ------------------------------------------------------------ Help > Update GMT.jl: is there one?
+# The item is shown only when a newer GMT.jl exists. Asked of GitHub in a background TASK the first
+# time the Help menu opens (the viewer polls `_gmtjl_update_available` while the menu is up), so
+# opening the menu never waits on the network. -1 = not known yet, 0 = none, 1 = there is one.
+const _GMTJL_REPO  = "GenericMappingTools/GMT.jl"
+const _GMTJL_NEWER = Ref{Int}(-1)
+const _GMTJL_CHECK = Ref{Union{Nothing,Task}}(nothing)
+
+function _gmtjl_update_available()::Int
+	if _GMTJL_CHECK[] === nothing
+		_GMTJL_CHECK[] = @async (_GMTJL_NEWER[] = try _gmtjl_newer() ? 1 : 0 catch; 0 end)
+	end
+	return _GMTJL_NEWER[]
+end
+
+function _gmtjl_newer()::Bool
+	marker = joinpath(first(DEPOT_PATH), _GMTJL_MARKER)
+	if isfile(marker)                        # an iGMT Windows install: its own GMT.jl clone
+		dir = String(strip(read(marker, String)))
+		isdir(joinpath(dir, ".git")) || return false
+		repo = LibGit2.GitRepo(dir)
+		local head, branch
+		try
+			head   = string(LibGit2.head_oid(repo))
+			branch = LibGit2.headname(repo)
+		finally
+			close(repo)
+		end
+		m = match(r"\"sha\"\s*:\s*\"([0-9a-f]{40})\"", _gh_get("https://api.github.com/repos/$_GMTJL_REPO/git/ref/heads/$branch"))
+		return m !== nothing && m[1] != head
+	end
+	# Anywhere else update_gmtjl! is Pkg.update("GMT"): only a registry install, never a `] dev` one.
+	f = Base.locate_package(Base.PkgId(Base.UUID("5752ebe1-31b9-557e-87aa-f909b540aa54"), "GMT"))
+	(f === nothing || !_is_pkg_add_install(dirname(dirname(f)))) && return false
+	v = pkgversion(GMT)
+	v === nothing && return false
+	m = match(r"\"tag_name\"\s*:\s*\"v?([^\"]+)\"", _gh_get("https://api.github.com/repos/$_GMTJL_REPO/releases/latest"))
+	m === nothing && return false
+	latest = tryparse(VersionNumber, m[1])
+	return latest !== nothing && latest > v
 end
 
 """
@@ -302,6 +418,7 @@ function update_gmtjl!()
 			return nothing
 		end
 	end
+	_GMTJL_NEWER[] = 0      # this session has done it: the menu item goes until the next start
 	println("Restart i'GMT to use an updated GMT.jl.")
 	return nothing
 end

@@ -131,8 +131,14 @@ end
 	om(t, w) = ccall(tf(:gmtvtk_xyplot_objmgr_test), Cint, (Ptr{Cvoid}, Cstring, Cint), p.h, t, w)
 	st() = IG._xy_session_state(p.h)
 	try
+		dir = mktempdir()
+		png(nm) = (f = joinpath(dir, nm); ccall(IG._fn(:gmtvtk_xyplot_save_png), Cint, (Ptr{Cvoid}, Cstring), p.h, f); read(f))
+		before = png("before.png")
 		@test om("Axes", 2) == 1 && occursin("axesshown=0", st())          # its checkbox hides them
+		@test png("hidden.png") != before
 		@test om("Axes", 1) == 1 && occursin("axesshown=1", st())          # ... and draws them again
+		# AS THEY WERE: annotations and ticks included (a hide + show used to leave bare axis lines)
+		@test png("shown.png") == before
 		# a click on its LABEL opens the Axes properties: the same .ui as the 3-D viewer's
 		@test om("Axes", 0) == 1
 		IG._pump_once()

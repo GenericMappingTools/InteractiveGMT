@@ -100,6 +100,12 @@ end
 	try
 		IG._ce_write_netcdf(nc, lon, lat, ang, resid)
 		@test isfile(nc)
+		# read back: each angle's layer exact, at its own angle
+		@test IG._cube_probe(nc)[1] == 2
+		for k in 1:2
+			@test collect(IG._zmat(IG._read_cube_layer(nc, k))) == Float32.(resid[:, :, k])
+		end
+		@test IG._cube_layer_coords(nc, IG._read_cube_layer(nc, 1), 2) == ang
 	finally
 		isfile(nc) && rm(nc, force = true)
 	end

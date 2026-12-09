@@ -1369,6 +1369,12 @@ static bool photoCraftChosen(QAction *c, const PhotoCraftActs &a, Scene *s, cons
 static void sceneRemoveSurface(Scene *s);   // below: the base image's Remove / Move
 static void applyStacking(Scene *s);                          // the one raster/vector pile (below)
 static void restackStack(Scene *s, int *stackPtr, int op);
+// "Make movie…" on a layered element's handle (a cube, an image series): the window's own Tools >
+// Make movie, triggered — the SAME dialog (unparked with its settings when it exists), set on its
+// layer source, which steps the very slider this element is on. Never a second movie door.
+static void openMakeMovie(Scene *s);   // 70_window.cpp, after MovieDialog
+static void cubeSliderFollow(Scene *s);   // 70_window.cpp, beside the slider it retargets
+
 static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 	const bool base = idx < 0;
 	if (!base && idx >= (int)s->extras.size()) return;
@@ -1422,6 +1428,11 @@ static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 	// A MASK (two states, 0/1 — a tsunami file's inundation footprint, a beach) can be DIGITIZED: the
 	// outline of its whites, as vector geometry. Offered only for a handle Julia flagged as a mask.
 	QAction *aDigit = flagged(s->maskNames) ? m.addAction("Digitize whites") : nullptr;
+	// A SERIES OF IMAGES held as one element (an HLS true-colour time series): the SAME "Cube layers…" a
+	// grid cube offers, through the same callback -- one layer slider, one movie source, for both kinds.
+	const int imgLayers = base ? s->cubeNLayers : s->extras[idx].cubeLayers;
+	QAction *aCube = (imgLayers > 1 && g_juliaCubeSlider) ? m.addAction("Cube layers…") : nullptr;
+	QAction *aMovie = imgLayers > 1 ? m.addAction("Make movie…") : nullptr;
 	m.addSeparator();
 	const PhotoCraftActs pc = photoCraftItems(m);
 	QAction *aSave = m.addAction("Save image…");
@@ -1434,6 +1445,8 @@ static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 	if (!c) return;
 	if (photoCraftChosen(c, pc, s, "image", QString::fromStdString(cname))) return;
 	if (aDigit && c == aDigit) { digitizeWhitesUI(s, cname); return; }
+	if (aCube && c == aCube) { g_juliaCubeSlider(s, key.c_str()); return; }
+	if (aMovie && c == aMovie) { openMakeMovie(s); return; }
 	if (aHisto && c == aHisto) { g_showImageHisto(s, cname.c_str()); return; }
 	if (aEnhance && c == aEnhance) { g_enhanceReopen(s, cname.c_str()); return; }
 	if (aCalib && c == aCalib) { g_rsCalibrateImage(s, cname.c_str()); return; }
@@ -1527,7 +1540,7 @@ static void imageObjectMenu(Scene *s, vtkProp3D *actor, const QPoint &g) {
 // `realZ`: this vector's vertices carry a real elevation (a line CLAMPED to the surface), so terrain
 // in front of it must hide it — the same treatment solid3D gets, for the same reason.
 struct StackItem { std::vector<vtkActor*> actors; int *stack; bool vec; bool solid3D = false;
-                   bool realZ = false; };
+                   bool realZ = false; bool filled = false; };   // filled: its triangles take the rank too
 
 static std::vector<StackItem> gatherStackItems(Scene *s) {
 	std::vector<StackItem> v;
@@ -1556,7 +1569,26 @@ static std::vector<StackItem> gatherStackItems(Scene *s) {
 		v.push_back({ { s->profLine.Get() }, &s->profStack, true, false });
 	for (auto &o  : s->overlays) if (o.actor) v.push_back({ { o.actor.Get()  }, &o.stack,  true, false, o.realZ });
 	for (auto &sl : s->symbols)  if (sl.actor) v.push_back({ { sl.actor.Get() }, &sl.stack, true, sl.solid3D });
-	for (auto &pg : s->polys)    if (pg.line && !pg.isMeca) v.push_back({ { pg.line.Get()  }, &pg.stack, true, false });
+	// A drawn shape's own pieces — its filled face (an arrow's heads) and a fault's surface patch — lie
+	// where its outline lies: they ride the outline's entry, never a fixed depth offset of their own,
+	// which the raster ramp buries under a few rasters while the outline stays on top. The "Copy me"
+	// clone in flight is a drawn shape too.
+	auto shape = [&v](Polygon &pg) {
+		std::vector<vtkActor*> a = { pg.line.Get() };
+		if (pg.fill)       a.push_back(pg.fill.Get());
+		if (pg.faultPlane) a.push_back(pg.faultPlane.Get());
+		v.push_back({ a, &pg.stack, true, false, false, true });
+	};
+	for (auto &pg : s->polys) if (pg.line && !pg.isMeca) shape(pg);
+	if (s->copyGhost.line) shape(s->copyGhost);
+	// The draw tool's own lines — the shape being drawn, the edit handles, the ruler tracks and the
+	// ruler's circle — are vectors like the shapes they make: the SAME pile places them, exactly as it
+	// places a finished drawn line. On a fixed depth offset of their own they were buried by the raster
+	// ramp (20000 per rank) as soon as a few rasters stood above the base (an HLS series window).
+	if (s->polyPreview) v.push_back({ { s->polyPreview.Get() }, &s->polyPreviewStack, true, false });
+	if (s->polyHandles) v.push_back({ { s->polyHandles.Get() }, &s->polyHandlesStack, true, false });
+	for (auto &r : s->rulers) if (r.line) v.push_back({ { r.line.Get() }, &r.stack, true, false });
+	if (s->rulerCircle) v.push_back({ { s->rulerCircle.Get() }, &s->rulerCircleStack, true, false });
 	// The GRATICULE — the globe's axes — is a LINE FORM, so it joins the SAME pile: the rasters-below-
 	// vectors sort is what keeps it visible over an image drawn on the sphere. It used to sit outside
 	// the pile with the mapper's default (0,0) coincident offset, which loses the tie to a flat image
@@ -2113,13 +2145,13 @@ static void applyStacking(Scene *s) {
 				mp->SetRelativeCoincidentTopologyPointOffsetParameter(nudge);
 				// A FILLED overlay's triangles lie where its lines lie: same nudge, or its area
 				// z-fights the surface its outline was just lifted off.
-				if (overlayActorFilled(s, a)) mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, nudge);
+				if (it[ord[k]].filled || overlayActorFilled(s, a)) mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, nudge);
 			} else if (vec) {
 				mp->SetRelativeCoincidentTopologyLineOffsetParameters(0.0, u);
 				mp->SetRelativeCoincidentTopologyPointOffsetParameter(u);
 				// ...and the same rank value, so two coplanar filled layers (a traced picture's
 				// colours) are ordered by the pile exactly like their outlines.
-				if (overlayActorFilled(s, a)) mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, u);
+				if (it[ord[k]].filled || overlayActorFilled(s, a)) mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, u);
 			} else {
 				mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, u);
 			}
@@ -2219,7 +2251,11 @@ static void sceneRemoveSurface(Scene *s) {
 		if (s->axesRen) s->axesRen->RemoveActor(s->profLine);
 		s->profLine = nullptr;
 	}
-	if (s->profMark) { s->ren->RemoveActor(s->profMark); s->profMark = nullptr; s->profMarkPD = nullptr; }
+	if (s->profMark) {
+		s->ren->RemoveActor(s->profMark);
+		if (s->axesRen) s->axesRen->RemoveActor(s->profMark);   // it rides its track's layer (trackMarkSync)
+		s->profMark = nullptr; s->profMarkPD = nullptr;
+	}
 	// Full-res z data buffer + active-grid pointer
 	s->gridZ.clear(); s->gnx = 0; s->gny = 0; s->gdx = 0.0; s->gdy = 0.0; s->actZ = nullptr;
 	s->viewBoundsOverride = false;   // no content left to keep a derived variable's frame pinned to
@@ -2486,6 +2522,7 @@ static void surfaceObjectMenu(Scene *s, const QPoint &gp) {
 	QAction *aCube = nullptr;                                // present iff this base grid is a 3-D cube variable
 	if (s->cubeNLayers > 1 && g_juliaCubeSlider)
 		aCube = m.addAction("Cube layers…");
+	QAction *aMovie = s->cubeNLayers > 1 ? m.addAction("Make movie…") : nullptr;
 	QAction *aAqua = nullptr;                                // present iff this surface is an Aquamoto layer
 	if (g_aquamotoReopen && g_aquamotoHasWindow && g_aquamotoHasWindow(s))
 		aAqua = m.addAction("Aquamoto viewer…");             // re-show the hidden Aquamoto control window
@@ -2503,6 +2540,7 @@ static void surfaceObjectMenu(Scene *s, const QPoint &gp) {
 	if (c == aInfo) { runGridInfo(s, nm); return; }
 	if (aTransplant && c == aTransplant) { runNestedTransplant(s, nm); return; }
 	if (aCube && c == aCube) { g_juliaCubeSlider(s, nm.toUtf8().constData()); return; }
+	if (aMovie && c == aMovie) { openMakeMovie(s); return; }
 	if (aAqua && c == aAqua) { g_aquamotoReopen(s); return; }
 	if (c == aMove) { if (moveObjectToNewWindow(s, "grid", nm)) sceneRemoveSurface(s); return; }
 	if (c == aRem) sceneRemoveSurface(s);
@@ -2580,6 +2618,7 @@ static void gridObjectMenu(Scene *s, vtkProp3D *actor, const QPoint &g) {
 	QAction *aCube = nullptr;                             // present iff this extra grid is a 3-D cube variable
 	if (s->extras[idx].cubeLayers > 1 && g_juliaCubeSlider)
 		aCube = m.addAction("Cube layers…");
+	QAction *aMovie = s->extras[idx].cubeLayers > 1 ? m.addAction("Make movie…") : nullptr;
 	m.addSeparator();
 	addGridStackActions(s, m, &s->extras[idx].gstack);   // grid-pile draw order (base relief + grids)
 	m.addSeparator();
@@ -2591,6 +2630,7 @@ static void gridObjectMenu(Scene *s, vtkProp3D *actor, const QPoint &g) {
 	if (c == aInfo) { runGridInfo(s, nm); return; }
 	if (aTransplant && c == aTransplant) { runNestedTransplant(s, nm); return; }  // fill blank nested grid
 	if (aCube && c == aCube) { g_juliaCubeSlider(s, nm.toUtf8().constData()); return; }
+	if (aMovie && c == aMovie) { openMakeMovie(s); return; }
 	if (c == aMove || c == aDel) {
 		// Move = open this grid in a new window, then delete it from here; a failed move keeps it.
 		if (c == aMove && !moveObjectToNewWindow(s, "grid", nm)) return;
@@ -3156,7 +3196,7 @@ static void rasterRenamePrompt(Scene *s, const std::string &oldName, bool base) 
 	}
 	for (std::set<std::string> *st : { &s->imgHasOrig, &s->specCubeNames, &s->imgRGB, &s->maskNames })
 		if (st->erase(oldName)) st->insert(nw);
-	for (auto *mp : { &s->srcFiles, &s->srcBands }) {
+	for (auto *mp : { &s->srcFiles, &s->srcBands, &s->srcTables }) {
 		auto it = mp->find(oldName);
 		if (it != mp->end()) { auto v = it->second; mp->erase(it); (*mp)[nw] = v; }
 	}
@@ -3319,7 +3359,7 @@ static void rebuildSceneObjects(Scene *s) {
 		// its tsunami file row unchecked. On `clicked`, the user's act, NEVER on `toggled`: code sets
 		// boxes too (a slice, a sync, a group's cascade). In place — objRowsAboveFollow — never a rebuild.
 		QTreeWidget *t = tree;
-		QObject::connect(cb, &QCheckBox::clicked, [s, t, item](bool) { objRowsAboveFollow(s, t, item); });
+		QObject::connect(cb, &QCheckBox::clicked, [s, t, item](bool) { objRowsAboveFollow(s, t, item); cubeSliderFollow(s); });
 	};
 
 	// beginGroupHandle / endGroup: a collapsible PARENT node that is ITSELF a full handle — its header
@@ -3385,7 +3425,7 @@ static void rebuildSceneObjects(Scene *s) {
 		});
 		// the groups above follow — on the USER's click only, in place (see makeRow)
 		QTreeWidget *t = tree;
-		QObject::connect(cb, &QCheckBox::clicked, [s, t, grp](bool) { objRowsAboveFollow(s, t, grp); });
+		QObject::connect(cb, &QCheckBox::clicked, [s, t, grp](bool) { objRowsAboveFollow(s, t, grp); cubeSliderFollow(s); });
 
 		QLabel *icon = new QLabel(row); icon->setPixmap(makeObjectIcon(iconKind));
 		icon->setProperty("iconKind", iconKind);          // which glyph this row wears (test hook gmtvtk_objicon_test)
@@ -3813,6 +3853,32 @@ static void rebuildSceneObjects(Scene *s) {
 				                "<br>(not in memory: Load band reads it from that file)") +
 				               "<br>Click for Load band</qt>");
 			}
+		std::vector<int> icons(rows.size(), (int)IC_Image);
+		// The TABLES the element carries (s->srcTables: an HLS cube's time series), in memory in the host.
+		// Same row kind, a curve icon: Show table / Plot / Save as, each handed to the host (g_juliaTableRow).
+		auto ti = s->srcTables.find(owner);
+		if (ti != s->srcTables.end())
+			for (size_t k = 0; k < ti->second.size(); ++k) {
+				const QString label = QString::fromStdString(ti->second[k]);
+				const int tbl = (int)k + 1;
+				rows.push_back({label, [s, owner, tbl, label, ctx](const QPoint &g) {
+					QMenu m;
+					QAction *show = m.addAction("Show table");
+					QAction *plot = m.addAction("Plot in the X,Y tool");
+					QAction *save = m.addAction("Save as…");
+					QAction *got = m.exec(g);
+					const int action = got == show ? 1 : got == plot ? 2 : got == save ? 3 : 0;
+					if (!action || !ctx || !g_juliaTableRow) return;
+					QTimer::singleShot(0, ctx, [s, owner, tbl, action]() {
+						if (!sceneAlive(s) || !g_juliaTableRow) return;
+						g_juliaTableRow(s, owner.c_str(), tbl, action);
+					});
+				}});
+				icons.push_back((int)IC_Profile);
+				tips.push_back("<qt><nobr><b>" + label.toHtmlEscaped() + "</b></nobr>" +
+				               "<br>Kept in memory with this element" +
+				               "<br>Click for Show table / Plot in the X,Y tool / Save as</qt>");
+			}
 		for (size_t r = 0; r < rows.size(); ++r) {
 			std::function<void(const QPoint&)> menu = rows[r].second;
 			QWidget *row = new QWidget(tree);
@@ -3820,8 +3886,8 @@ static void rebuildSceneObjects(Scene *s) {
 			h->setContentsMargins(0, 1, 0, 1);
 			h->setSpacing(5);
 			QLabel *icon = new QLabel(row);
-			icon->setPixmap(makeObjectIcon(IC_Image));
-			icon->setProperty("iconKind", (int)IC_Image);
+			icon->setPixmap(makeObjectIcon(icons[r]));
+			icon->setProperty("iconKind", icons[r]);
 			ClickableLabel *text = new ClickableLabel(rows[r].first, row);
 			icon->setToolTip(tips[r]);
 			text->setToolTip(tips[r]);

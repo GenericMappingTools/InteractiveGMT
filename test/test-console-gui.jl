@@ -122,19 +122,23 @@ end
 	               GC.@preserve buf cmd IG._console_eval(h, Base.unsafe_convert(Cstring, Base.cconvert(Cstring, cmd)), pointer(buf), Cint(length(buf)));
 	               pump())
 	rasters(h) = [t[2] for t in get(IG._SCENE_OBJS, h, []) if t[1] in (:grid, :image)]
-	before = Set(keys(IG._SCENE_OBJS))
 	h = ccall(IG._fn(:gmtvtk_open_empty), Ptr{Cvoid}, (Cstring,), "console iview");  pump()
-	others() = [k for k in keys(IG._SCENE_OBJS) if k != h && !(k in before)]
+	# The OTHER windows holding the grid the console bound to `sym`. Found by the grid itself, never by
+	# diffing window addresses against a snapshot: a window closed by the previous item is destroyed
+	# LATER (deferred delete), so its address can still be in a snapshot -- and the allocator hands
+	# that same address to the next window opened, which a snapshot diff then never sees.
+	elsewhere(sym) = Base.invokelatest(isdefined, Main, sym) ?
+		[k for (k, v) in IG._SCENE_OBJS if k != h && any(t -> t[3] === Base.invokelatest(getfield, Main, sym), v)] : Ptr{Cvoid}[]
 	try
 		con(h, "G = InteractiveGMT.GMT.mat2grid(rand(Float32, 50, 60); x=[-112.0, -100.0], y=[30.0, 40.0], proj4=\"+proj=longlat +datum=WGS84\"); iview(G)")
 		@test IG._scene_state(h)["has_surface"] == 1 && rasters(h) == ["Grid"]   # the empty window took it
-		@test isempty(others())                                                  # no second window
+		@test isempty(elsewhere(:G))                                             # no second window
 		con(h, "G2 = InteractiveGMT.GMT.mat2grid(rand(Float32, 30, 30); x=[-108.0, -104.0], y=[33.0, 37.0], proj4=\"+proj=longlat +datum=WGS84\"); iview(G2)")
-		@test rasters(h) == ["Grid", "Grid 2"] && isempty(others())             # same system: a new layer here
+		@test rasters(h) == ["Grid", "Grid 2"] && isempty(elsewhere(:G2))       # same system: a new layer here
 		con(h, "G3 = InteractiveGMT.GMT.mat2grid(rand(Float32, 30, 30); x=[500000.0, 600000.0], y=[4.0e6, 4.1e6], proj4=\"+proj=utm +zone=12 +datum=WGS84\"); iview(G3)")
-		@test rasters(h) == ["Grid", "Grid 2"] && length(others()) == 1         # another system: its own window
+		@test rasters(h) == ["Grid", "Grid 2"] && length(elsewhere(:G3)) == 1   # another system: its own window
 	finally
-		for k in others(); ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), k); end
+		for s in (:G, :G2, :G3), k in elsewhere(s); ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), k); end
 		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), h)
 	end
 end

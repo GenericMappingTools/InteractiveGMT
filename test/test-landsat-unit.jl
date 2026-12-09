@@ -62,12 +62,17 @@ end
 		@test IG._scene_cube_path(bd, IG._ls_short(s)) == c1
 		@test IG._cube_free!(c1) && !isfile(c1)
 		if Sys.iswindows()
-			# Held open by GMT's reader (it never closes a GeoTIFF): it cannot be deleted, yet the new cube
+			# Held open by a reader (a GDAL dataset still open on it): it cannot be deleted, yet the new cube
 			# still lands under the SAME name, rewritten in place -- one file, no _cube_2, no leftover.
+			# (gmtread itself no longer leaks its GeoTIFF handle, so the test holds one explicitly.)
 			IG.GMT.gmtwrite(c1, IG.GMT.mat2grid(rand(Float32, 8, 6); x = collect(1.0:6), y = collect(1.0:8)))
-			G = IG.GMT.gmtread(c1)
-			@test !IG._cube_free!(c1)
-			IG._cube_write!(tmp -> IG.GMT.gmtwrite(tmp, IG.GMT.mat2grid(fill(7f0, 8, 6); x = collect(1.0:6), y = collect(1.0:8))), c1)
+			ds = IG.GMT.Gdal.unsafe_read(c1)
+			try
+				@test !IG._cube_free!(c1)
+				IG._cube_write!(tmp -> IG.GMT.gmtwrite(tmp, IG.GMT.mat2grid(fill(7f0, 8, 6); x = collect(1.0:6), y = collect(1.0:8))), c1)
+			finally
+				IG.GMT.Gdal.destroy(ds)
+			end
 			@test filter(f -> occursin("_cube", f), readdir(bd)) == [basename(c1)]
 			@test all(==(7f0), IG.GMT.gmtread(c1).z)
 		end

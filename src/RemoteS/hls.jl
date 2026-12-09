@@ -286,16 +286,23 @@ end
 
 # Most of a read's time is waiting on the network (the URS redirect, then the ranges), so the reads run
 # concurrently: one Julia thread task each, at most this many at once. Serial on a 1-thread session.
-# `tick()` runs after each read, on the calling thread (asyncmap's tasks), so it may report progress.
+# `tick()` runs after each read IN THE CALLING TASK, and only there. In the viewer that task is the one
+# inside the dialog's button handler, and `tick` reports progress, which runs Qt's event loop. Ticking
+# from asyncmap's own tasks (as this did) had up to eight tasks entering Qt's event loop on their own
+# stacks while the button handler's task sat suspended in the middle of Qt's dispatch: the nested-loop
+# crash `gmtvtk_process_events` guards against, through a door it does not guard (a Qt abort, "Cannot
+# make QOpenGLContext current in a different thread", seen on the year-long series of the HLS tutorial).
 const _HLS_NTASKS = 8
 function _hls_pmap(f::F, xs::Vector{String}, tick::T = () -> nothing) where {F,T}
 	Threads.nthreads() == 1 && return [(r = f(x); tick(); r) for x in xs]
-	return asyncmap(x -> (r = fetch(Threads.@spawn f(x)); tick(); r), xs; ntasks = _HLS_NTASKS)
+	sem = Base.Semaphore(_HLS_NTASKS)
+	tasks = [Threads.@spawn(Base.acquire(() -> f(x), sem)) for x in xs]
+	return map(t -> (r = fetch(t); tick(); r), tasks)
 end
 
 """
     S = hls_series(region; from, to, index="NDVI", products=["L30","S30"], maxcloud=80,
-                   minclear=0.8, tile="", outdir="", prefix="hls", polygon=nothing)
+                   minclear=0.8, tile="", save="", polygon=nothing)
     S = hls_series(; polygon, from, to, ...)
 
 Time series of a spectral index from NASA HLS v2.0 over `region = [W, E, S, N]` (degrees), between the
@@ -314,19 +321,25 @@ dates `from` and `to`. Only the region's pixels are read (COG windows), never wh
   (not cirrus, cloud, cloud-adjacent, shadow or snow).
 - `tile`: MGRS tile to use (e.g. "T29SNB"). Empty: the tile most items over the region share, so every
   date is on the same pixel grid.
-- `outdir`: when given, each date is written there as `<prefix>_<yyyymmdd>_<L30|S30>.tiff`, the stack as
-  `<prefix>.nc` and the region means as `<prefix>_series.csv`.
+- `save`: where the results go. The series is ONE cube (one layer per date) and never one file per date.
+  - empty (default): nothing is written; the cube and the series are returned in memory.
+  - a folder: the cube is written there as `cube.nc` and the series as `series.csv`.
+  - a file name: the cube is written under that name (`.nc` when it has no extension) and the series
+    beside it as `<name>_series.csv`.
 - `progress`: a function `(percent::Int, message::String)` called as the work advances.
 
 Needs a NASA Earthdata login in the .netrc file (`urs.earthdata.nasa.gov` entry), the one the Account
 tab of the HLS time series dialog (and of MODIS scenes) saves.
 
-Returns a NamedTuple `(time, product, grids, mean, clear, tile)`: the dates, "L30"/"S30" of each, the
-index grids (masked pixels NaN), the region mean of each, the clear fraction of each, and the MGRS tile.
+Returns a NamedTuple `(time, product, cube, grids, mean, clear, tile, series)`: the dates, "L30"/"S30" of
+each, the index cube (a 3-D `GMTgrid`, one layer per date, masked pixels NaN, `v` = the dates in decimal
+years, `names` = index, product and date of each layer), `grids` (empty: the dates are the cube's
+layers), the region mean of each date, the clear fraction of each, the MGRS tile, and the series as a
+`GMTdataset` (decimal year, mean, clear fraction; the product as text).
 """
 function hls_series(region::Vector{Float64}=Float64[]; from::Union{String,DateTime}, to::Union{String,DateTime},
                     index::String="NDVI", products::Vector{String}=["L30", "S30"], maxcloud::Float64=80.0,
-                    minclear::Float64=0.8, tile::String="", outdir::String="", prefix::String="hls",
+                    minclear::Float64=0.8, tile::String="", save::String="",
                     polygon = nothing, progress = (p, m) -> nothing)
 	rings = _hls_rings(polygon)
 	region = _hls_work_region(region, rings)
@@ -339,17 +352,17 @@ function hls_series(region::Vector{Float64}=Float64[]; from::Union{String,DateTi
 	(isempty(u) || isempty(p)) &&
 		error("HLS data need a NASA Earthdata login: save it in the Account tab of the HLS time series dialog " *
 		      "(or add a 'machine urs.earthdata.nasa.gov' entry to $(InteractiveGMT._rs_netrc_path())).")
-	isempty(outdir) || isdir(outdir) || error("output directory \"$outdir\" does not exist")
+	files = _hls_save_paths(save)
 	progress(2, "Searching NASA's CMR-STAC for HLS $(join(prods, " + ")) items over the region…")
 	items = hls_search(region; from = from, to = to, products = prods, maxcloud = maxcloud)
 	isempty(items) && error("no HLS item over that region and period (with whole-tile cloud <= $(maxcloud) %)")
 	key(it::HLSItem, r::String)::String = _HLS_BANDS[it.product][r]
-	return _index_series(items, region, rings, idx, roles, key, "Fmask", _fmask_bad, minclear, tile, outdir, prefix, progress)
+	return _index_series(items, region, rings, idx, roles, key, "Fmask", _fmask_bad, minclear, tile, files, progress)
 end
 
 """
-    S = s2_series(region; from, to, index="NDVI", maxcloud=80, minclear=0.8, tile="", outdir="",
-                  prefix="s2", polygon=nothing, progress)
+    S = s2_series(region; from, to, index="NDVI", maxcloud=80, minclear=0.8, tile="", save="",
+                  polygon=nothing, progress)
 
 The same time series as `hls_series`, from Sentinel-2 L2A at its own resolution (Element84's Earth
 Search, AWS, no account): **10 m** for the indices made of blue, green, red and NIR (NDVI, EVI, SAVI,
@@ -357,25 +370,44 @@ MSAVI, NDWI; NIR = B08), **20 m** for those that need a red-edge or SWIR band (N
 NDREI1, NDREI2; NIR = B8A). Clouds come from the scene classification (SCL: no data, saturated, cloud
 shadow, cloud, cirrus and snow are masked). Landsat is not mixed in: its grid and bands differ.
 
-`polygon`: a field as the working area, exactly as in `hls_series`.
+`polygon` and `save`: exactly as in `hls_series` (one cube, in memory or written; never one file per date).
 
 Returns the same NamedTuple as `hls_series`; `product` is "S2A", "S2B" or "S2C".
 """
 function s2_series(region::Vector{Float64}=Float64[]; from::Union{String,DateTime}, to::Union{String,DateTime},
                    index::String="NDVI", maxcloud::Float64=80.0, minclear::Float64=0.8, tile::String="",
-                   outdir::String="", prefix::String="s2", polygon = nothing, progress = (p, m) -> nothing)
+                   save::String="", polygon = nothing, progress = (p, m) -> nothing)
 	rings = _hls_rings(polygon)
 	region = _hls_work_region(region, rings)
 	idx = uppercase(index)
 	haskey(_HLS_INDEX, idx) || error("unknown index \"$index\": use one of $(join(sort!(collect(keys(_HLS_INDEX))), ", "))")
 	roles = _HLS_INDEX[idx]
 	bands = all(r -> haskey(_ES_BANDS10, r), roles) ? _ES_BANDS10 : _ES_BANDS20
-	isempty(outdir) || isdir(outdir) || error("output directory \"$outdir\" does not exist")
+	files = _hls_save_paths(save)
 	progress(2, "Searching Earth Search for Sentinel-2 L2A scenes over the region…")
 	items = s2_search(region; from = from, to = to, maxcloud = maxcloud)
 	isempty(items) && error("no Sentinel-2 scene over that region and period (with whole-tile cloud <= $(maxcloud) %)")
 	key(it::HLSItem, r::String)::String = bands[r]
-	return _index_series(items, region, rings, idx, roles, key, "scl", _scl_bad, minclear, tile, outdir, prefix, progress)
+	return _index_series(items, region, rings, idx, roles, key, "scl", _scl_bad, minclear, tile, files, progress)
+end
+
+# `save` -> (cube file, series file); ("", "") = everything stays in memory. A folder (an existing one,
+# or a name ending in a separator) gets `cube.nc` + `series.csv`; a file name is the cube's (.nc when it
+# has no extension) and the series goes beside it as `<name>_series.csv`. Checked BEFORE anything is
+# downloaded: a folder that does not exist is said at once, not after minutes of reads.
+function _hls_save_paths(save::String)::Tuple{String,String}
+	s = strip(save)
+	isempty(s) && return ("", "")
+	s = String(s)
+	if isdir(s) || endswith(s, '/') || endswith(s, '\\')
+		isdir(s) || error("the folder \"$s\" does not exist")
+		return (joinpath(s, "cube.nc"), joinpath(s, "series.csv"))
+	end
+	stem, ext = splitext(s)
+	isempty(ext) && (s *= ".nc")
+	d = dirname(abspath(s))
+	isdir(d) || error("the folder \"$d\" does not exist")
+	return (s, joinpath(dirname(s), basename(stem) * "_series.csv"))
 end
 
 # --- the field polygon ---------------------------------------------------------------------------
@@ -452,8 +484,8 @@ _scl_bad(v::Float32)::Bool = !(v >= 0 && v <= 255) || (round(Int, v) in _ES_SCL_
 # the asset holding that band role; `maskkey` the mask asset; `isbad` reads a mask value.
 function _index_series(items::Vector{HLSItem}, region::Vector{Float64}, rings::Vector{Matrix{Float64}},
                        idx::String, roles::Vector{String},
-                       key::FK, maskkey::String, isbad::FB, minclear::Float64, tile::String, outdir::String,
-                       prefix::String, progress) where {FK,FB}
+                       key::FK, maskkey::String, isbad::FB, minclear::Float64, tile::String,
+                       files::Tuple{String,String}, progress) where {FK,FB}
 	if isempty(tile)
 		cnt = Dict{String,Int}()
 		for it in items  cnt[it.tile] = get(cnt, it.tile, 0) + 1  end
@@ -501,6 +533,10 @@ function _index_series(items::Vector{HLSItem}, region::Vector{Float64}, rings::V
 	isempty(keep) || progress(35, "$(length(keep)) of $(n1) dates clear enough: reading their $(join(roles, ", ")) bands…")
 	bandv = _hls_pmap(rd, hrefs,
 	                  () -> (d2[] += 1; progress(35 + 60 * d2[] ÷ n2, "Band $(d2[]) of $(n2) read ($(length(keep)) dates)")))
+	# THE CUBE, one layer per date, filled in place as each date's index is made: the dates are never
+	# separate grids (nor separate files). Trimmed at the end only if a date came out all NaN.
+	z3 = rgb ? Array{Float32,3}(undef, 0, 0, 0) : Array{Float32,3}(undef, size(R.z)..., length(keep))
+	g1 = nothing;  lnames = String[];  nl = 0
 	for (i, k) in enumerate(keep)
 		it, bad, clear = items[k], bads[i], clr[i]
 		bands = GMTgrid[bandv[(i - 1) * nb + j] for j in 1:nb]
@@ -535,38 +571,61 @@ function _index_series(items::Vector{HLSItem}, region::Vector{Float64}, rings::V
 		for b in bands[2:end]
 			@inbounds for q in eachindex(z)  isnan(b.z[q]) && (z[q] = NaN32)  end
 		end
-		ok = filter(!isnan, vec(z))
-		isempty(ok) && continue
-		G.range[5], G.range[6] = minimum(ok), maximum(ok)
-		G.names = ["$idx $(it.product) $(Date(it.time))"]
-		push!(times, it.time);  push!(prodv, it.product);  push!(grids, G)
-		push!(means, sum(Float64, ok) / length(ok));  push!(clears, clear)
+		s = 0.0;  c = 0
+		@inbounds for q in eachindex(z)
+			isnan(z[q]) || (s += z[q];  c += 1)
+		end
+		c == 0 && continue
+		nl += 1
+		copyto!(view(z3, :, :, nl), z)
+		g1 === nothing && (g1 = G)
+		push!(lnames, "$idx $(it.product) $(Date(it.time))")
+		push!(times, it.time);  push!(prodv, it.product)
+		push!(means, s / c);  push!(clears, clear)
 	end
-	isempty(grids) && error("no date over that region is at least $(round(Int, 100 * minclear)) % clear")
+	(rgb ? isempty(grids) : nl == 0) && error("no date over that region is at least $(round(Int, 100 * minclear)) % clear")
 
-	if !isempty(outdir)
-		progress(96, rgb ? "Writing the images and the list to $(outdir)…" :
-		                   "Writing the grids, the cube and the series to $(outdir)…")
-		files = String[]
-		for (t, p, G) in zip(times, prodv, grids)
-			f = joinpath(outdir, "$(prefix)_$(GMT.Dates.format(t, "yyyymmdd"))_$(p).tiff")
-			InteractiveGMT._gmtwrite(f, G)
-			push!(files, f)
-		end
-		# A cube is ONE quantity per layer; three colour bands per date are not one, so true colour
-		# writes the images and the list of dates, and no cube.
-		rgb || stackgrids(files, times; z_unit = "decimalyear", save = joinpath(outdir, "$(prefix).nc"))
-		open(joinpath(outdir, "$(prefix)_series.csv"), "w") do io
-			println(io, rgb ? "date,clear_fraction,product" : "date,$(lowercase(idx))_mean,clear_fraction,product")
-			for (t, p, m, c) in zip(times, prodv, means, clears)
-				rgb ? println(io, Date(t), ",", @sprintf("%.3f", c), ",", p) :
-				      println(io, Date(t), ",", @sprintf("%.4f", m), ",", @sprintf("%.3f", c), ",", p)
-			end
-		end
+	cube = nothing
+	dy = Float64[GMT.yeardecimal(t) for t in times]
+	if !rgb
+		nl < size(z3, 3) && (z3 = z3[:, :, 1:nl])
+		# THE in-RAM cube builder (drop.jl): it carries the layout and the CRS the slabs were read with.
+		cube = InteractiveGMT._cube_from_slabs(z3, g1)
+		lo, hi = InteractiveGMT._finite_extrema(z3)
+		cube.v = dy;  cube.names = lnames;  cube.z_unit = "Decimal year"
+		cube.range[5], cube.range[6] = lo, hi
+		length(cube.range) >= 8 && ((cube.range[7], cube.range[8]) = (dy[1], dy[end]))
+		# The layer step GMT checks the dates against (they are not evenly spaced; `v` holds each one).
+		length(cube.inc) >= 3 && nl > 1 && (cube.inc[3] = (dy[end] - dy[1]) / (nl - 1))
 	end
-	return (time = times, product = prodv, grids = grids, mean = means, clear = clears, tile = tile)
+	series = rgb ? GMT.mat2ds(hcat(dy, clears); colnames = ["time", "clear_fraction"], text = prodv) :
+	               GMT.mat2ds(hcat(dy, means, clears); colnames = ["time", "$(lowercase(idx))_mean", "clear_fraction"], text = prodv)
+
+	cubef, csvf = files
+	if !isempty(csvf)
+		progress(96, rgb ? "Writing the series to $(csvf)…" : "Writing the cube to $(cubef) and the series to $(csvf)…")
+		# THE cube writer (drop.jl `_write_cube_nc`), the dates as the time coordinate (not evenly spaced).
+		rgb || InteractiveGMT._write_cube_nc(cubef, cube, cube.v; dim_name = "time", dim_units = "Decimal year")
+		_hls_write_series_csv(csvf, times, prodv, means, clears, idx)
+	end
+	return (time = times, product = prodv, cube = cube, grids = grids, mean = means, clear = clears, tile = tile,
+	        series = series)
 end
 
+# THE series writer: one line per date (date, the index's mean, clear fraction, product). The run's own
+# save and Scene Objects' "Save as" on the in-memory series (drop.jl `_on_table_row`) both write with it.
+# `idx` "RGB" has no mean column.
+function _hls_write_series_csv(path::String, times, prodv, means, clears, idx::String)::String
+	rgb = idx == "RGB"
+	open(path, "w") do io
+		println(io, rgb ? "date,clear_fraction,product" : "date,$(lowercase(idx))_mean,clear_fraction,product")
+		for (t, p, m, c) in zip(times, prodv, means, clears)
+			rgb ? println(io, Date(t), ",", @sprintf("%.3f", c), ",", p) :
+			      println(io, Date(t), ",", @sprintf("%.4f", m), ",", @sprintf("%.3f", c), ",", p)
+		end
+	end
+	return path
+end
 # One date's TRUE COLOUR image from its red, green and blue reflectance grids (masked pixels NaN):
 # reflectance back to the 16-bit numbers the product stores (x 10000; NaN and negatives 0), then the
 # AUTOMATIC HISTOGRAM STRETCH iGMT already gives a 16-bit image — `GMT.mat2img(I; stretch=true)`, the

@@ -1046,22 +1046,24 @@ _rs_prog_close() = ccall(_fn(:gmtvtk_progress_close), Cvoid, ())
 # ticking in the message so a slow answer never looks like a hang.
 function _rs_scene_links(names::Vector{String}, p0::Int = -1)::Tuple{String,Int,Int}
 	rows = String[];  nmiss = 0;  nunread = 0
-	n = length(names);  done = Ref(0);  t0 = time();  finished = Ref(false)
+	n = length(names);  done = Ref(0);  t0 = time()
 	msg() = "Asking OB.DAAC for the file names: $(done[]) of $(n) answered ($(round(Int, time() - t0)) s)"
+	one(x) = (r = _rs_resolve_scene(x); done[] += 1; r)
+	# All granules asked at once: the wait is the slowest answer, not the sum of them. The bar is moved
+	# by THIS task only (the one inside the dialog's button handler), polling the count: a progress call
+	# runs Qt's event loop, and from the request tasks or an @async ticker it entered that loop on other
+	# task stacks while this one sat suspended inside Qt's dispatch (see _hls_pmap, RemoteS/hls.jl).
+	jobs = @async asyncmap(one, names; ntasks = 8)
 	if p0 >= 0 && n > 0
-		_rs_prog(p0, msg())
-		@async while !finished[]
+		while !istaskdone(jobs)
+			_rs_prog(p0 + round(Int, (100 - p0) * done[] / n), msg())
 			sleep(0.25)
-			finished[] || _rs_prog(-1, msg())
 		end
 	end
-	one(x) = (r = _rs_resolve_scene(x); done[] += 1;
-	          p0 >= 0 && _rs_prog(p0 + round(Int, (100 - p0) * done[] / n), msg()); r)
-	# All granules asked at once: the wait is the slowest answer, not the sum of them.
 	res = try
-		asyncmap(one, names; ntasks = 8)
-	finally
-		finished[] = true
+		fetch(jobs)
+	catch e
+		e isa TaskFailedException ? throw(e.task.exception) : rethrow()
 	end
 	for (r, how) in res
 		if how === :found
@@ -1686,9 +1688,16 @@ function _rs_hls_compute(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer
 	(-180 <= W && E <= 180 && -90 <= S && N <= 90) || error("The region must be in longitudes -180..180 and latitudes -90..90.")
 	_rs_hls_save_region(W, E, S, N)				# what the dialog opens on next time, over an empty window
 	from, to = first(_rs_get(d, "p_from"), 10), first(_rs_get(d, "p_to"), 10)
-	save = _rs_get(d, "p_save")
-	outdir, prefix = isempty(save) ? ("", "") : (dirname(save), splitext(basename(save))[1])
-	(!isempty(save) && isempty(prefix)) && error("Give a file name for the results (its name is the prefix of every file).")
+	# Empty: the cube and the series stay in memory. A folder: cube.nc + series.csv in it. A file name: the
+	# cube (.nc when no extension) + <name>_series.csv. A name without a folder is NEVER written relative to
+	# the session's current folder: the user is asked WHERE (askdir:), and the series runs again from there.
+	save = String(strip(_rs_get(d, "p_save")))
+	if !isempty(save) && !isabspath(save)
+		println(io, "askdir:p_save=compute\t", save)
+		_rs_status(io, "Choose the folder where $(save) is saved.")
+		return true
+	end
+	cubef, csvf = RS._hls_save_paths(save)
 	s2 = _rs_hls_s2(d)
 	src = s2 ? "Sentinel-2" : "HLS"				# names the grids, the cube and the recipe
 	fn  = s2 ? "s2_series" : "hls_series"
@@ -1698,53 +1707,70 @@ function _rs_hls_compute(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer
 		pr = (pc, m) -> _rs_prog(pc, m)
 		pg = isempty(rings) ? nothing : rings
 		s2 ? RS.s2_series([W, E, S, N]; from = from, to = to, index = ix, maxcloud = mc, minclear = mn, polygon = pg,
-		                  outdir = outdir, prefix = isempty(prefix) ? "s2" : prefix, progress = pr) :
+		                  save = save, progress = pr) :
 		     RS.hls_series([W, E, S, N]; from = from, to = to, index = ix, products = prods, maxcloud = mc,
-		                   minclear = mn, polygon = pg, outdir = outdir, prefix = isempty(prefix) ? "hls" : prefix, progress = pr)
-	finally
+		                   minclear = mn, polygon = pg, save = save, progress = pr)
+	catch
 		_rs_prog_close()
+		rethrow()
 	end
-	# The series as text: one line per date (tabs = new lines on the wire).
-	rgb = (ix == "RGB")							# true colour: one image per date, no index mean
-	rows = [rgb ? "date        product  clear" : "date        product  mean $(ix)  clear"]
-	for (t, p, m, c) in zip(r.time, r.product, r.mean, r.clear)
-		push!(rows, rgb ? "$(GMT.Dates.Date(t))  $(p)      $(round(Int, 100 * c)) %" :
-		      "$(GMT.Dates.Date(t))  $(p)      $(lpad(rpad(string(round(m, digits = 4)), m < 0 ? 7 : 6, '0'), 8))  $(round(Int, 100 * c)) %")
-	end
-	_rs_set(io, "p_series", join(rows, '\t'))
-	series = "$(ix) $(src) $(r.tile) $(GMT.Dates.Date(first(r.time)))…$(GMT.Dates.Date(last(r.time)))"
-	if isempty(outdir) || rgb					# true colour has no cube: its images always land here
-		# Each date its own grid (true colour: its own image), in time order: the last date is the one left showing. ONE run = ONE
-		# master handle (SACRED_LAW.md, Scene Objects registration law): every date's grid hangs under
-		# `series`, whose menu sets one colour palette on all of them and removes them all. Declared
-		# BEFORE the grid lands, so its row is born inside the master.
-		for (t, p, G) in zip(r.time, r.product, r.grids)
-			nm = "$(ix) $(GMT.Dates.Date(t)) $(p) — $(src) $(r.tile)"
-			ccall(_fn(:gmtvtk_set_grid_group_h), Cint, (Ptr{Cvoid}, Cstring, Cstring), scene, nm, series)
+	# The bar stays up until the last date is in the window (SACRED_LAW.md, No-dead-time law): adding 73
+	# grids takes tens of seconds, and a window frozen with no notice after the bar closed looks dead.
+	try
+		# The series as text: one line per date (tabs = new lines on the wire).
+		rgb = (ix == "RGB")							# true colour: one image per date, no index mean
+		rows = [rgb ? "date        product  clear" : "date        product  mean $(ix)  clear"]
+		for (t, p, m, c) in zip(r.time, r.product, r.mean, r.clear)
+			push!(rows, rgb ? "$(GMT.Dates.Date(t))  $(p)      $(round(Int, 100 * c)) %" :
+			      "$(GMT.Dates.Date(t))  $(p)      $(lpad(rpad(string(round(m, digits = 4)), m < 0 ? 7 : 6, '0'), 8))  $(round(Int, 100 * c)) %")
+		end
+		_rs_set(io, "p_series", join(rows, '\t'))
+		series = "$(ix) $(src) $(r.tile) $(GMT.Dates.Date(first(r.time)))…$(GMT.Dates.Date(last(r.time)))"
+		where = isempty(csvf) ? "kept in memory" :
+		        rgb ? "series written to $(csvf)" : "written to $(cubef), series to $(csvf)"
+		if rgb
+			# THE DATES AS ONE ELEMENT stepped by the cube layer slider, like an index cube: one image (the
+			# first date) on screen, each slider step uploads the next date's pixels into it in place
+			# (`_open_ram_image_series!`). The same slider is Make movie's layer source, so the series can be
+			# saved as a movie. Its handle offers "Cube layers…" to reopen the slider.
+			ng = length(r.grids)
+			imgs = GMTimage[G for G in r.grids]
+			labels = ["$(GMT.Dates.Date(t)) $(p)" for (t, p) in zip(r.time, r.product)]
+			_rs_prog(99, "Opening the series ($(ng) dates)…")
 			pcall = isempty(rings) ? "" : isfile(psrc) ? ", polygon=gmtread(\"$(psrc)\")" : ", polygon=<the window's polygon \"$(psrc)\">"
-			_rs_deliver(scene, G, nm, "RemoteS.$(fn)([$W, $E, $S, $N]; from=\"$from\", to=\"$to\", index=\"$ix\"$(pcall))"; flat = true)
+			_rs_deliver(scene, imgs[1], series, "RemoteS.$(fn)([$W, $E, $S, $N]; from=\"$from\", to=\"$to\", index=\"$ix\"$(pcall))")
+			_open_ram_image_series!(scene, imgs, labels, series)
+			GC.@preserve series _on_cube_slider(scene, Base.unsafe_convert(Cstring, series))
+			# …and its series (the clear share per date) travels with it, as with an index cube
+			ts, pv, mv, cv = r.time, r.product, r.mean, r.clear
+			_set_src_table!(scene, series, _SrcTable("Time series ($(ng) dates)", r.series,
+			                Float64.(GMT.Dates.datetime2unix.(ts)), [2],
+			                path -> RS._hls_write_series_csv(path, ts, pv, mv, cv, "RGB")))
+			_rs_status(io, "$(ng) clear date(s) on tile $(r.tile) in \"$(series)\", one date per layer of its slider; $(where).")		else
+			nl = size(r.cube.z, 3)
+			_rs_prog(99, "Opening the cube ($(nl) dates)…")
+			# THE CUBE, one layer per date, straight from memory (nothing is read back from a file): into an
+			# empty window as its base, else an extra cube element made what the window shows. Its slider
+			# opens now — the cube was made to be stepped through.
+			if _rs_empty(scene)
+				_open_ram_cube!(scene, r.cube, series, true)
+				_unshade_grid!(scene, "")				# "" = the window's base: the cube just opened
+			else
+				_open_ram_cube!(scene, r.cube, series, false)
+				_adopt_derived!(scene, series, _cube_layer_view(r.cube, 1))
+				_unshade_grid!(scene, series)
+				# Through the cube's own "Cube layers…" door (`_on_cube_slider`), as its Scene Objects menu.
+				GC.@preserve series _on_cube_slider(scene, Base.unsafe_convert(Cstring, series))
+			end
+			# THE SERIES TRAVELS WITH THE CUBE: a row of its own under the cube's group in Scene Objects, held in
+			# memory (Show table / Plot in the X,Y tool / Save as) — the only copy when nothing went to disk.
+			ts, pv, mv, cv = r.time, r.product, r.mean, r.clear
+			_set_src_table!(scene, series, _SrcTable("Time series ($(nl) dates)", r.series, Float64.(GMT.Dates.datetime2unix.(ts)), [2, 3],
+			                path -> RS._hls_write_series_csv(path, ts, pv, mv, cv, String(ix))))
+			_rs_status(io, "$(nl) clear date(s) on tile $(r.tile) in the cube \"$(series)\", $(where); the cube is open.")
 		end
-		_rs_status(io, "$(length(r.grids)) clear date(s) on tile $(r.tile), each added as its own $(rgb ? "image" : "grid") under \"$(series)\"." *
-		               (isempty(outdir) ? "" : " $(prefix)_*.tiff and $(prefix)_series.csv written to $(outdir)."))
-	else
-		cube = joinpath(outdir, "$(prefix).nc")
-		# A derived cube, one layer per date: into an empty window the open-a-file path, else an extra
-		# cube element (as Compute Euler shows its residues), read whole (prescan: the header has no
-		# z range) and then made what the window shows. Its slider is its "Cube layers…" item.
-		if _rs_empty(scene)
-			_on_drop(scene, cube)
-			_unshade_grid!(scene, "")				# "" = the window's base: the cube just opened
-		else
-			cname = series
-			_load_cube_element(scene, cube, cname, true)
-			_adopt_derived!(scene, cname, r.grids[1])
-			_unshade_grid!(scene, cname)
-			# ITS SLIDER, opened now: the cube was made to be stepped through. Through the cube's own
-			# "Cube layers…" door (`_on_cube_slider`), the same one its Scene Objects menu opens.
-			GC.@preserve cname _on_cube_slider(scene, Base.unsafe_convert(Cstring, cname))
-		end
-		_rs_status(io, "$(length(r.grids)) clear date(s) on tile $(r.tile): $(prefix)_*.tiff, $(basename(cube)) " *
-		               "and $(prefix)_series.csv written to $(outdir); the cube is open.")
+	finally
+		_rs_prog_close()						# the ONE close: the bar stayed up while the dates were added
 	end
 	return true
 end

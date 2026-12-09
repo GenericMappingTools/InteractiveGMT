@@ -291,3 +291,290 @@ end
 		try rm(dir; recursive = true, force = true) catch end
 	end
 end
+
+@testitem "HLS time series: ONE cube, in memory, into an empty window and beside a cube; a folder gets cube.nc + series.csv" tags=[:gui, :net, :remotes] setup=[RemoteSGui] begin
+	IG = InteractiveGMT
+	u, p = IG._rs_netrc_get(IG._rs_netrc_path(), IG._RS_URS)
+	if isempty(u) || isempty(p)
+		@info "HLS: no urs.earthdata.nasa.gov entry in .netrc, skipped"
+	else
+		# Every run stores its region as the dialog's next default (iGMT.ini remotes/hls_region): the user's
+		# own value is put back afterwards, byte for byte. Two dates per run, a 3x2 km box: small reads.
+		buf = Vector{UInt8}(undef, 256)
+		nk = ccall(IG._fn(:gmtvtk_setting_get), Cint, (Cstring, Ptr{UInt8}, Cint), IG._RS_HLS_REGION_KEY, buf, Cint(256))
+		prev = nk > 0 ? String(buf[1:nk]) : ""
+		h = RemoteSGui.open_empty("hls cube")
+		dir = mktempdir()
+		try
+			run(from, to, save) = RemoteSGui.rs(h, ["tool=hls", "what=compute", "p_index_idx=0", "p_products_idx=0",
+				"p_rg_w=-7.98", "p_rg_e=-7.95", "p_rg_s=37.08", "p_rg_n=37.10", "p_from=$from", "p_to=$to",
+				"p_maxcloud=80", "p_minclear=80", "p_poly=", "p_save=$save"])
+			# Empty Save: nothing written, the cube is the window's base, held in memory.
+			ok, r = run("2024-04-13", "2024-04-16", "")
+			@test ok == 1 && occursin("kept in memory", r)
+			reg = IG._CUBES[h]
+			@test length(reg) == 1
+			n1 = only(keys(reg));  e1 = reg[n1]
+			@test e1.info.isbase && isempty(e1.info.path) && e1.info.n_layers == 2
+			@test e1.ram isa IG.GMTgrid && size(e1.ram.z, 3) == 2 && length(e1.ram.v) == 2
+			@test e1.info.zmin < e1.info.zmax
+			@test isempty(readdir(dir))
+			# A second series in the same window: an extra cube element, its own name, also in memory.
+			ok, r = run("2024-04-23", "2024-04-24", "")
+			@test ok == 1
+			@test length(IG._CUBES[h]) == 2
+			n2 = only(setdiff(keys(IG._CUBES[h]), [n1]));  e2 = IG._CUBES[h][n2]
+			@test !e2.info.isbase && isempty(e2.info.path) && e2.ram isa IG.GMTgrid
+			@test IG._CUBE_ACTIVE[h] == n2
+			# A folder: cube.nc + series.csv, nothing per date.
+			ok, r = run("2024-04-13", "2024-04-16", dir)
+			@test ok == 1
+			@test sort(readdir(dir)) == ["cube.nc", "series.csv"]
+			# A relative name is never written in the current folder: the dialog is told to ask where.
+			ok, r = run("2024-04-13", "2024-04-16", "faro")
+			@test ok == 1 && occursin("askdir:p_save=compute\tfaro", r)
+		finally
+			RemoteSGui.close_win(h)
+			ccall(IG._fn(:gmtvtk_setting_set), Cvoid, (Cstring, Cstring), IG._RS_HLS_REGION_KEY, prev)
+		end
+	end
+end
+
+@testitem "HLS: the in-memory series is a row under its cube (Show table / Plot / Save as; follows a rename)" tags=[:gui, :remotes] setup=[RemoteSGui, GmtvtkTest] begin
+	IG = InteractiveGMT
+	GMT = IG.GMT
+	_test_fn = GmtvtkTest._test_fn
+	h = RemoteSGui.open_empty("hls series row")
+	try
+		G = GMT.mat2grid(rand(Float32, 12, 15))
+		z3 = Array{Float32,3}(undef, size(G.z)..., 3)
+		for k in 1:3; z3[:, :, k] .= G.z .+ k; end
+		C = IG._cube_from_slabs(z3, G)
+		C.v = [2025.1, 2025.2, 2025.3]
+		nm = "NDVI S30 row test"
+		IG._open_ram_cube!(h, C, nm, true)
+		ts = [GMT.Dates.DateTime(2025, 2, 1), GMT.Dates.DateTime(2025, 3, 15), GMT.Dates.DateTime(2025, 4, 20)]
+		pv = ["S30", "L30", "S30"];  mv = [0.2, 0.4, 0.6];  cv = [0.9, 0.85, 1.0]
+		D = GMT.mat2ds(hcat(C.v, mv, cv); colnames = ["time", "ndvi_mean", "clear_fraction"], text = pv)
+		IG._set_src_table!(h, nm, IG._SrcTable("Time series (3 dates)", D, Float64.(GMT.Dates.datetime2unix.(ts)), [2, 3],
+		                   path -> IG.RemoteS._hls_write_series_csv(path, ts, pv, mv, cv, "NDVI")))
+		tree() = (for _ in 1:10; IG._pump_once(); sleep(0.02); end;
+		          unsafe_string(ccall(_test_fn(:gmtvtk_objtree_test), Cstring, (Ptr{Cvoid},), h)))
+		t = tree()
+		@test occursin("Time series (3 dates)", t)
+		# under the cube's own group, not a loose top-level row
+		@test any(l -> startswith(l, "  ") && strip(l) == "Time series (3 dates)", split(t, '\n'))
+		GC.@preserve nm IG._on_table_row(h, Base.unsafe_convert(Cstring, nm), Cint(1), Cint(2))   # Plot
+		p = IG._XY_CURRENT[]
+		@test p != C_NULL && ccall(IG._fn(:gmtvtk_xyplot_series_count), Cint, (Ptr{Cvoid},), p) == 2
+		@test ccall(IG._fn(:gmtvtk_xyplot_get_xtime), Cint, (Ptr{Cvoid},), p) == 1            # X reads as dates
+		xs = zeros(3);  ys = zeros(3)
+		@test ccall(IG._fn(:gmtvtk_xyplot_get_series), Cint, (Ptr{Cvoid}, Cint, Ptr{Cdouble}, Ptr{Cdouble}, Cint), p, 0, xs, ys, 3) == 3
+		@test xs == Float64.(GMT.Dates.datetime2unix.(ts))                                   # each date, exactly
+		# Plotted ONCE: a second Plot, even from another page, comes back to that page -- no duplicate
+		npg = ccall(IG._fn(:gmtvtk_xyplot_page_count), Cint, (Ptr{Cvoid},), p)
+		pid = ccall(IG._fn(:gmtvtk_xyplot_page_id), Int64, (Ptr{Cvoid},), p)
+		ccall(IG._fn(:gmtvtk_xyplot_add_page), Cint, (Ptr{Cvoid}, Cstring), p, "other")
+		@test ccall(IG._fn(:gmtvtk_xyplot_page_id), Int64, (Ptr{Cvoid},), p) != pid
+		GC.@preserve nm IG._on_table_row(h, Base.unsafe_convert(Cstring, nm), Cint(1), Cint(2))
+		@test ccall(IG._fn(:gmtvtk_xyplot_page_count), Cint, (Ptr{Cvoid},), p) == npg + 1     # only "other" was added
+		@test ccall(IG._fn(:gmtvtk_xyplot_page_id), Int64, (Ptr{Cvoid},), p) == pid
+		@test ccall(IG._fn(:gmtvtk_xyplot_series_count), Cint, (Ptr{Cvoid},), p) == 2
+		f = joinpath(mktempdir(), "s.csv")
+		IG._SRC_TABLES[(h, nm)][1].write(f)
+		@test readlines(f) == ["date,ndvi_mean,clear_fraction,product", "2025-02-01,0.2000,0.900,S30",
+		                       "2025-03-15,0.4000,0.850,L30", "2025-04-20,0.6000,1.000,S30"]
+		IG._rename_object!(h, nm, "renamed cube")
+		@test haskey(IG._SRC_TABLES, (h, "renamed cube")) && !haskey(IG._SRC_TABLES, (h, nm))
+	finally
+		RemoteSGui.close_win(h)
+	end
+end
+
+@testitem "HLS: an index cube opened over RGB dates stays on screen through every layer (extra cube = in-place layer switch)" tags=[:gui, :remotes] setup=[RemoteSGui, GmtvtkTest] begin
+	IG = InteractiveGMT
+	GMT = IG.GMT
+	_test_fn = GmtvtkTest._test_fn
+	h = RemoteSGui.open_empty("rgb then index")
+	try
+		G = GMT.mat2grid(rand(Float32, 12, 15); x = [0.0, 14.0], y = [0.0, 11.0])
+		for k in 1:2                                   # the RGB run: one image per date under one master
+			A = zeros(UInt8, 12, 15, 3);  A[:, :, 1] .= 255
+			Im = GMT.mat2img(A; x = [0.0, 14.0], y = [0.0, 11.0])
+			nm = "RGB date $k"
+			ccall(IG._fn(:gmtvtk_set_grid_group_h), Cint, (Ptr{Cvoid}, Cstring, Cstring), h, nm, "RGB series")
+			IG._rs_deliver(h, Im, nm, "test")
+		end
+		z3 = Array{Float32,3}(undef, size(G.z)..., 3)
+		for k in 1:3; z3[:, :, k] .= G.z .* k; end
+		C = IG._cube_from_slabs(z3, G)
+		C.v = [2025.1, 2025.2, 2025.3]
+		series = "NDVI cube over RGB"
+		IG._open_ram_cube!(h, C, series, false)        # the GUI's non-empty branch, verbatim
+		IG._adopt_derived!(h, series, IG._cube_layer_view(C, 1))
+		IG._unshade_grid!(h, series)
+		GC.@preserve series IG._on_cube_slider(h, Base.unsafe_convert(Cstring, series))
+		checks() = (for _ in 1:10; IG._pump_once(); sleep(0.02); end;
+		            unsafe_string(ccall(_test_fn(:gmtvtk_objtree_checks_test), Cstring, (Ptr{Cvoid},), h)))
+		function cube_on_rgb_off(t)
+			L = split(t, '\n')
+			i = findfirst(l -> strip(l) == "[x] $series", L)
+			i === nothing && return false
+			surf = findnext(l -> occursin("Surface", l), L, i)
+			surf !== nothing && occursin("[x]", L[surf]) && !any(l -> occursin("[x] RGB date", l), L)
+		end
+		@test cube_on_rgb_off(checks())
+		for k in (1, 2, 0)                             # the slider: layers 2, 3, back to 1
+			IG._on_load_cube_layer(h, Cint(k), Cint(0))
+			@test cube_on_rgb_off(checks())
+			@test IG._CUBE_CUR[h].layer == k + 1
+		end
+	finally
+		RemoteSGui.close_win(h)
+	end
+end
+
+@testitem "HLS true colour: the dates are ONE element stepped by the cube layer slider and by Make movie's set_layer!" tags=[:gui, :remotes] setup=[RemoteSGui] begin
+	IG = InteractiveGMT
+	GMT = IG.GMT
+	h = RemoteSGui.open_empty("rgb series")
+	try
+		cols = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+		imgs = GMT.GMTimage[]
+		for c in cols
+			A = zeros(UInt8, 20, 30, 3)
+			for b in 1:3; A[:, :, b] .= c[b]; end
+			push!(imgs, GMT.mat2img(A; x = [0.0, 29.0], y = [0.0, 19.0]))
+		end
+		name = "RGB series test"
+		IG._rs_deliver(h, imgs[1], name, "test")
+		IG._open_ram_image_series!(h, imgs, ["2025-01-01 S30", "2025-01-11 L30", "2025-01-21 S30"], name)
+		GC.@preserve name IG._on_cube_slider(h, Base.unsafe_convert(Cstring, name))
+		fig = IG._FIGREG[h]
+		dir = mktempdir()
+		function centre(k)
+			for _ in 1:10; IG._pump_once(); sleep(0.02); end
+			f = joinpath(dir, "c$k.png");  IG.save_png(fig, f)
+			img = GMT.gdalread(f);  A = img isa AbstractArray ? img : img.image
+			A3 = reshape(A, size(A, 1), size(A, 2), :)
+			Tuple(Int.(A3[size(A3, 1) ÷ 2, size(A3, 2) ÷ 2, 1:3]))
+		end
+		@test centre(0) == cols[1]
+		IG._on_load_cube_layer(h, Cint(1), Cint(0))           # the slider, layer 2
+		@test centre(1) == cols[2]
+		@test IG.nlayers(fig) == 3                             # Make movie's layer source sees the series
+		IG.set_layer!(fig, 3)
+		@test centre(2) == cols[3]
+		@test IG._CUBE_CUR[h].layer == 3
+		# ONE element: no per-date rows, the series' own image is still the one in the registry
+		objs = [o[2] for o in IG._SCENE_OBJS[h] if o[1] === :image]
+		@test objs == [name]
+		@test only(o[3] for o in IG._SCENE_OBJS[h] if o[1] === :image) === imgs[3]
+		# Pictures have no palette and no value range: the slider offers neither (nor RAM / netCDF save) ...
+		using Libdl
+		tl = Libdl.dlopen(joinpath(pkgdir(IG), "deps", "build", "gmtvtk_test.dll"))
+		w(f, nm) = ccall(Libdl.dlsym(tl, f), Cint, (Cstring,), nm)
+		for nm in ("globalScaleCheck", "paletteBtn", "loadRamBtn", "saveCubeBtn")
+			@test w(:gmtvtk_widget_hidden_test, nm) == 1
+		end
+		# ... and it carries "Make movie…", which opens Tools > Make movie on its LAYERS source.
+		@test w(:gmtvtk_widget_hidden_test, "movieBtn") == 0
+		@test w(:gmtvtk_widget_click_test, "movieBtn") == 1
+		for _ in 1:10; IG._pump_once(); sleep(0.02); end
+		@test w(:gmtvtk_widget_checked_test, "rbLayers") == 1	finally
+		RemoteSGui.close_win(h)
+	end
+end
+
+@testitem "HLS: RGB dates + an index cube -- the layer slider follows the element turned on in Scene Objects" tags=[:gui, :remotes] setup=[RemoteSGui] begin
+	IG = InteractiveGMT
+	GMT = IG.GMT
+	using Libdl
+	tl = Libdl.dlopen(joinpath(pkgdir(IG), "deps", "build", "gmtvtk_test.dll"))
+	w(f, nm) = ccall(Libdl.dlsym(tl, f), Cint, (Cstring,), nm)
+	pump() = for _ in 1:15; IG._pump_once(); sleep(0.02); end
+	# the user's click on a Scene Objects box (QCheckBox::click): returns the box's state after it
+	click(path) = (r = ccall(Libdl.dlsym(tl, :gmtvtk_objrow_click_test), Cint, (Ptr{Cvoid}, Cstring), h, path); pump(); r)
+	step(k) = (ccall(Libdl.dlsym(tl, :gmtvtk_widget_set_value_test), Cint, (Cstring, Cint), "layerSpin", Cint(k)); pump())
+	h = RemoteSGui.open_empty("rgb + ndvi follow")
+	try
+		# the RGB run: ONE image element, 3 dates on the slider; left on its date 2
+		imgs = GMT.GMTimage[]
+		for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))
+			A = zeros(UInt8, 12, 15, 3);  for b in 1:3; A[:, :, b] .= c[b]; end
+			push!(imgs, GMT.mat2img(A; x = [0.0, 14.0], y = [0.0, 11.0]))
+		end
+		rgb = "RGB S30 test"
+		IG._rs_deliver(h, imgs[1], rgb, "test")
+		IG._open_ram_image_series!(h, imgs, ["d1", "d2", "d3"], rgb)
+		GC.@preserve rgb IG._on_cube_slider(h, Base.unsafe_convert(Cstring, rgb))
+		step(2)
+		# the NDVI run over it: the GUI's non-empty branch, verbatim; left on its layer 3
+		G = GMT.mat2grid(rand(Float32, 12, 15); x = [0.0, 14.0], y = [0.0, 11.0])
+		z3 = Array{Float32,3}(undef, size(G.z)..., 4)
+		for k in 1:4; z3[:, :, k] .= G.z .* k; end
+		C = IG._cube_from_slabs(z3, G);  C.v = [2025.1, 2025.2, 2025.3, 2025.4]
+		ndvi = "NDVI S30 test"
+		IG._open_ram_cube!(h, C, ndvi, false)
+		IG._adopt_derived!(h, ndvi, IG._cube_layer_view(C, 1))
+		IG._unshade_grid!(h, ndvi)
+		GC.@preserve ndvi IG._on_cube_slider(h, Base.unsafe_convert(Cstring, ndvi))
+		step(3)
+		@test IG._CUBE_ACTIVE[h] == ndvi && w(:gmtvtk_widget_value_test, "layerSpin") == 3
+		@test w(:gmtvtk_widget_hidden_test, "globalScaleCheck") == 0
+		# the user turns the RGB dates on: the slider drives THEM, on their own date 2, picture controls
+		@test click(rgb) == 1
+		@test IG._CUBE_ACTIVE[h] == rgb
+		@test w(:gmtvtk_widget_value_test, "layerSpin") == 2
+		@test w(:gmtvtk_widget_hidden_test, "globalScaleCheck") == 1
+		step(3)                                                         # a slider step lands on the RGB
+		@test only(o[3] for o in IG._SCENE_OBJS[h] if o[1] === :image && o[2] == rgb) === imgs[3]
+		@test IG._CUBES[h][ndvi].cur.layer == 3                         # the NDVI kept its own layer
+		# both on screen; the NDVI turned off and on again: the slider drives it, on its layer 3, value controls
+		@test click(ndvi) == 0
+		@test IG._CUBE_ACTIVE[h] == rgb
+		@test click(ndvi) == 1
+		@test IG._CUBE_ACTIVE[h] == ndvi && w(:gmtvtk_widget_value_test, "layerSpin") == 3
+		@test w(:gmtvtk_widget_hidden_test, "globalScaleCheck") == 0
+		# the RGB off, then the NDVI off: the slider stays on the NDVI (nothing else on screen) ...
+		@test click(rgb) == 0
+		@test IG._CUBE_ACTIVE[h] == ndvi
+		# ... the RGB on again: back to it, on its date 3
+		@test click(rgb) == 1
+		@test IG._CUBE_ACTIVE[h] == rgb && w(:gmtvtk_widget_value_test, "layerSpin") == 3
+		# and the slider driving the RGB while the NDVI goes off leaves it there
+		@test click(ndvi) == 0
+		@test IG._CUBE_ACTIVE[h] == rgb
+	finally
+		RemoteSGui.close_win(h)
+	end
+end
+
+@testitem "Cube dock 'Save as 3-D netCDF': a row-major cube kept in memory is written exact, dates kept, and left untouched" tags=[:gui, :remotes] setup=[RemoteSGui] begin
+	IG = InteractiveGMT
+	GMT = IG.GMT
+	h = RemoteSGui.open_empty("cube save")
+	try
+		# row-major (TRB), uneven dates: what an HLS cube kept in memory is
+		nx, ny, n = 15, 12, 3
+		z = Float32.(reshape(1:nx*ny*n, nx, ny, n))          # x fastest, rows from the north
+		G = GMT.mat2grid(rand(Float32, ny, nx); x = [0.0, 14.0], y = [0.0, 11.0])
+		C = IG._cube_from_slabs(Array{Float32,3}(undef, ny, nx, n), G)
+		C.z = z;  C.layout = "TRB";  C.v = [2025.10, 2025.13, 2025.40]
+		ref = [copy(collect(IG._zmat(IG._cube_layer_view(C, k)))) for k in 1:n]
+		z0 = copy(C.z)
+		name = "row-major cube"
+		IG._open_ram_cube!(h, C, name, true)
+		GC.@preserve name IG._on_cube_slider(h, Base.unsafe_convert(Cstring, name))
+		p = joinpath(mktempdir(), "saved.nc")
+		@test GC.@preserve p IG._on_cube_save(h, Base.unsafe_convert(Cstring, p)) == 0
+		@test isequal(C.z, z0) && C.layout == "TRB"              # the cube on screen is untouched
+		@test IG._cube_probe(p)[1] == n
+		for k in 1:n
+			@test isequal(collect(IG._zmat(IG._read_cube_layer(p, k))), ref[k])
+		end
+		@test IG._cube_layer_coords(p, IG._read_cube_layer(p, 1), n) ≈ C.v      # the real dates, not 1..n
+	finally
+		RemoteSGui.close_win(h)
+	end
+end

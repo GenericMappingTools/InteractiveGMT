@@ -442,6 +442,79 @@ function _on_band_row(scene::Ptr{Cvoid}, cowner::Cstring, k::Cint)::Cvoid
 	return nothing
 end
 
+# A TABLE an element carries with it, kept IN MEMORY: an HLS cube's time series (date, mean, clear
+# fraction per layer) when nothing was written to disk. Scene Objects lists it under the element's group
+# (gmtvtk_set_source_tables_h), and its row offers Show table / Plot in the X,Y tool / Save as
+# (_on_table_row). `x` is the time axis the plot uses (epoch seconds, shown as dates), `cols` the plotted columns,
+# `write` writes the table to a path (the same writer the run's own save uses).
+struct _SrcTable
+	label::String
+	D::GMTdataset
+	x::Vector{Float64}                                 # the plot's X: each row's time, Unix epoch seconds
+	cols::Vector{Int}
+	write::Function
+	plotted::Base.RefValue{Tuple{Ptr{Cvoid},Int64}}   # (X,Y window, page id) it was last plotted on
+end
+_SrcTable(label::String, D::GMTdataset, x::Vector{Float64}, cols::Vector{Int}, write::Function) =
+	_SrcTable(label, D, x, cols, write, Ref((C_NULL, Int64(0))))
+const _SRC_TABLES = Dict{Tuple{Ptr{Cvoid},String},Vector{_SrcTable}}()   # (scene, element) -> its tables
+
+function _set_src_table!(scene::Ptr{Cvoid}, owner::String, t::_SrcTable)::Nothing
+	v = get!(_SRC_TABLES, (scene, owner), _SrcTable[])
+	filter!(x -> x.label != t.label, v)
+	push!(v, t)
+	ccall(_fn(:gmtvtk_set_source_tables_h), Cvoid, (Ptr{Cvoid}, Cstring, Cstring),
+	      scene, owner, join((x.label for x in v), '\n'))
+	return nothing
+end
+
+# C callback, a table row's menu: 1 = Show table (the Data Viewer), 2 = Plot in the X,Y tool (each
+# column against the time, one series each), 3 = Save as (asks where).
+function _on_table_row(scene::Ptr{Cvoid}, cowner::Cstring, k::Cint, action::Cint)::Cvoid
+	try
+		owner = unsafe_string(cowner)
+		v = get(_SRC_TABLES, (scene, owner), nothing)
+		(v === nothing || !(1 <= k <= length(v))) && error("no table $k for \"$owner\"")
+		t = v[k]
+		if action == 1
+			show_table(scene, t.D; name = t.label)
+		elseif action == 2
+			# PLOTTED ONCE: a second Plot brings back the page it was drawn on, never a duplicate. Only when
+			# that page is gone (closed, or its window) is it drawn again.
+			ph, pid = t.plotted[]
+			if ph != C_NULL && ccall(_fn(:gmtvtk_xyplot_is_alive), Cint, (Ptr{Cvoid},), ph) != 0 &&
+			   ccall(_fn(:gmtvtk_xyplot_show_page_id), Cint, (Ptr{Cvoid}, Int64), ph, pid) == 1
+				ccall(_fn(:gmtvtk_xyplot_bring_front), Cvoid, (Ptr{Cvoid},), ph)
+				return nothing
+			end
+			cn = t.D.colnames
+			x = t.x                                       # epoch seconds: the X axis reads as dates
+			p = nothing
+			for c in t.cols
+				y = Float64.(t.D.data[:, c])
+				nm = c <= length(cn) ? cn[c] : "column $c"
+				p === nothing ? (p = _xyplot(x, y; name = nm, title = t.label, xlabel = "Date", ylabel = nm, xtime = :date)) :
+				                _xyadd!(p, x, y; name = nm)
+			end
+			if p !== nothing
+				t.plotted[] = (p.h, ccall(_fn(:gmtvtk_xyplot_page_id), Int64, (Ptr{Cvoid},), p.h))
+				ccall(_fn(:gmtvtk_xyplot_bring_front), Cvoid, (Ptr{Cvoid},), p.h)
+			end
+		elseif action == 3
+			buf = Vector{UInt8}(undef, 32768)
+			n = ccall(_fn(:gmtvtk_ask_save_path_h), Cint, (Ptr{Cvoid}, Cstring, Cstring, Cstring, Ptr{UInt8}, Cint),
+			          scene, "Save $(t.label)", "series.csv", "CSV table (*.csv)", buf, length(buf))
+			n > 0 || return nothing
+			path = String(buf[1:n])
+			isempty(splitext(path)[2]) && (path *= ".csv")
+			t.write(path)
+			_viewer_log_info(scene, "$(t.label) written to $(path)")
+		end
+	catch e
+		@tool_error "Table row failed" exception = (e, catch_backtrace())
+	end
+	return nothing
+end
 # A newly OPENED FILE is what the window shows: it is made visible, everything previously displayed
 # is hidden (its Scene Objects rows go unchecked with it), and the axes cube + camera re-frame onto
 # THIS element's own X/Y/Z extent -- a new file is a new quantity in its own units and never wears
@@ -1034,9 +1107,77 @@ function _load_cube_element(scene::Ptr{Cvoid}, spec::String, name::String, presc
 	return true
 end
 
+# A cube that exists ONLY IN MEMORY (a computed one: the HLS / Sentinel-2 index series with no file
+# asked for). It goes through the same doors a cube FILE does — `_cube_load_common!`, the slider dock,
+# `_on_load_cube_layer`, `_finish_cube_element!` — with no path: the cube itself is the RAM cache every
+# layer is sliced from (`_cube_layer_view`), and its per-layer range is scanned here as the prescan would.
+# `isbase`: an empty window (the cube becomes its base and the slider opens), else an extra element.
+function _open_ram_cube!(scene::Ptr{Cvoid}, C::GMTgrid, name::String, isbase::Bool)
+	n = size(C.z, 3)
+	mins = fill(Inf, n);  maxs = fill(-Inf, n)
+	Threads.@threads for k in 1:n
+		mins[k], maxs[k] = _finite_extrema(@view C.z[:, :, k])
+	end
+	_cube_load_common!(scene, "", name, isbase, isbase, n, minimum(mins), maximum(maxs), false)
+	_CUBE_RAM[scene] = C
+	_CUBE_LAYER_MINMAX[scene] = collect(zip(mins, maxs))
+	if isbase
+		ccall(_fn(:gmtvtk_show_cube_layer_dialog), Cvoid, (Ptr{Cvoid}, Cstring, Cint), scene, name, n)
+		_cube_dock_saveable!(scene, "")            # not a netCDF yet: "Save as 3-D netCDF…" is offered
+	else
+		_on_load_cube_layer(scene, Cint(0), Cint(0))
+	end
+	_finish_cube_element!(scene, name, n)
+	return
+end
+
 # Shared setup for a cube (base or extra): point the ACTIVE per-scene dicts at it, then optionally
 # prescan (every layer once for the true per-layer + global min/max -- fixes the axis pin + "global
 # min/max" for cubes whose header omits the z-range, e.g. subdataset "?var" specs).
+# A SERIES OF IMAGES as ONE layered element (an HLS true-colour time series: one picture per date). It
+# goes through the SAME doors a grid cube does -- `_cube_load_common!`, the one layer slider ("Cube
+# layers…" on its handle), `_on_load_cube_layer`, and therefore Make movie's layer source (`set_layer!`
+# drives that callback). What differs is only what a layer IS: a picture, so a layer switch uploads its
+# pixels into the SAME image in place (gmtvtk_image_set_pixels_h, the upload Image > Flip uses) -- the
+# element, its row, its visibility, its axes and its place in the pile never change. `name` must already
+# be on screen showing `imgs[1]`; `labels[k]` names layer k (its date) in the window title.
+const _CUBE_IMAGES = Dict{Tuple{Ptr{Cvoid},String},NamedTuple{(:images, :labels),Tuple{Vector{GMTimage},Vector{String}}}}()
+_cube_images(scene::Ptr{Cvoid}, info) = get(_CUBE_IMAGES, (scene, info.name), nothing)   # nothing = a grid cube
+
+function _open_ram_image_series!(scene::Ptr{Cvoid}, imgs::Vector{<:GMTimage}, labels::Vector{String}, name::String)
+	n = length(imgs)
+	n == length(labels) || error("image series: $n images but $(length(labels)) labels")
+	_cube_load_common!(scene, "", name, false, false, n, 0.0, 1.0, false)
+	_CUBE_IMAGES[(scene, name)] = (images = Vector{GMTimage}(imgs), labels = labels)
+	_CUBE_LOADED[scene] = true
+	_finish_cube_element!(scene, name, n)
+	_cube_show_image_layer!(scene, _CUBE_INFO[scene], 1, Cint(0), Cint(0))
+	return nothing
+end
+
+# Layer `k` of an image series on screen: its pixels into the series' image, IN PLACE.
+function _cube_show_image_layer!(scene::Ptr{Cvoid}, info, k::Int, layer_index::Cint, use_global::Cint)::Nothing
+	ser  = _CUBE_IMAGES[(scene, info.name)]
+	imgs = ser.images
+	(1 <= k <= length(imgs)) || error("image series: layer $k out of range (1..$(length(imgs)))")
+	I  = imgs[k]
+	ir = I.range
+	img, iw, ih, ibands = _drape_to_bbox(I, ir[1], ir[2], ir[3], ir[4]; outside = :transparent)
+	ok = ccall(_fn(:gmtvtk_image_set_pixels_h), Cint, (Ptr{Cvoid}, Cstring, Ptr{Cuchar}, Cint, Cint, Cint),
+	           scene, info.name, img, Cint(iw), Cint(ih), Cint(ibands))
+	ok == 0 && error("image series: the window has no image named \"$(info.name)\"")
+	v = get(_SCENE_OBJS, scene, nothing)                 # Save / the readout hand out the picture on screen
+	v === nothing || for i in eachindex(v)
+		(v[i][1] === :image && v[i][2] == info.name) && (v[i] = (:image, v[i][2], I); break)
+	end
+	_CUBE_CUR[scene] = (layer = k, G = nothing, cmap = "", loc = nothing, glob = nothing, flat = true,
+	                    useglob = (use_global != 0))
+	_mark_cube(scene, layer_index, use_global)
+	ccall(_fn(:gmtvtk_set_title_extra_h), Cvoid, (Ptr{Cvoid}, Cstring), scene,
+	      "layer $k/$(length(imgs)): $(ser.labels[k])")
+	_snapshot_cube!(scene)
+	return nothing
+end
 function _cube_load_common!(scene::Ptr{Cvoid}, path::String, name::String, isbase::Bool, promote::Bool,
                             n_layers::Int, zmin::Float64, zmax::Float64, prescan::Bool)
 	_CUBE_INFO[scene] = (path=path, name=name, promote=promote, isbase=isbase, source=path,
@@ -1062,6 +1203,34 @@ end
 
 # C callback: the "Cube layers…" item on a cube element's Scene Objects menu. Retarget the single
 # slider dock to THAT cube (activate its snapshot, re-pin the axis, reopen/re-point the dock).
+# THE LAYER SLIDER FOLLOWS THE ACTIVE LAYERED ELEMENT (cubeSliderFollow, 70_window.cpp): the user turned
+# `name` on in Scene Objects (or turned off the one the slider drove), so the open slider now drives it --
+# its cube state made the active one (the same _snapshot_cube!/_activate_cube! the "Cube layers…" menu
+# uses, so Make movie's layer source follows too), and the slider set to ITS current layer and colour
+# choice, with its own controls (a picture series has no palette). Nothing is re-read: the element is
+# already showing that layer.
+function _on_cube_follow(scene::Ptr{Cvoid}, cname::Cstring)::Cvoid
+	try
+		name = unsafe_string(cname)
+		reg = get(_CUBES, scene, nothing)
+		(reg === nothing || !haskey(reg, name)) && return
+		_snapshot_cube!(scene)
+		_activate_cube!(scene, name)
+		info = _CUBE_INFO[scene]
+		cur  = get(_CUBE_CUR, scene, nothing)
+		k    = cur === nothing ? 1 : Int(cur.layer)
+		ug   = cur === nothing ? false : Bool(cur.useglob)
+		ccall(_fn(:gmtvtk_cube_dock_retarget_h), Cvoid, (Ptr{Cvoid}, Cstring, Cint, Cint, Cint),
+		      scene, name, Cint(info.n_layers), Cint(k), Cint(ug))
+		_mark_cube(scene, Cint(k - 1), Cint(ug))
+		isimg = _cube_images(scene, info) !== nothing
+		ccall(_fn(:gmtvtk_cube_dock_images_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(isimg))
+		isimg || _cube_dock_saveable!(scene, info.path)
+	catch e
+		@error "Layer slider: could not follow the active element" exception=(e, catch_backtrace())
+	end
+	return
+end
 function _on_cube_slider(scene::Ptr{Cvoid}, cname::Cstring)::Cvoid
 	try
 		name = unsafe_string(cname)
@@ -1072,7 +1241,10 @@ function _on_cube_slider(scene::Ptr{Cvoid}, cname::Cstring)::Cvoid
 		info = _CUBE_INFO[scene]
 		ccall(_fn(:gmtvtk_show_cube_layer_dialog), Cvoid,
 			(Ptr{Cvoid}, Cstring, Cint), scene, name, info.n_layers)
-		_cube_dock_saveable!(scene, info.path)
+		# an image series is not a netCDF cube: its dock offers no "Save as 3-D netCDF"
+		isimg = _cube_images(scene, info) !== nothing
+		ccall(_fn(:gmtvtk_cube_dock_images_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(isimg))
+		isimg || _cube_dock_saveable!(scene, info.path)
 	catch e
 		@error "Cube layers menu failed" exception=(e, catch_backtrace())
 	end
@@ -1180,8 +1352,13 @@ function _cube_write_surface!(scene::Ptr{Cvoid}, info, name::String, G::GMTgrid,
 			_apply_host_grid!(scene, G, name; zrange=zr)
 		end
 	else
-		first || ccall(_fn(:gmtvtk_remove_grid_h), Cint, (Ptr{Cvoid}, Cstring), scene, name)
-		_add_grid_to_scene(scene, G, name; promote=false, source=info.source, zrange=zr, record=first)
+		# A layer switch is NEW HEIGHTS ON THE SAME GRID, base or extra alike: in place, like the base's
+		# `_apply_host_grid!` above. Removing and re-adding the grid made the removal undo the adopt (the
+		# raster the cube had replaced came back on) and the new grid was born hidden (SACRED_LAW.md).
+		if first || !_apply_host_extra_grid!(scene, G, name; zrange=zr)
+			first || ccall(_fn(:gmtvtk_remove_grid_h), Cint, (Ptr{Cvoid}, Cstring), scene, name)
+			_add_grid_to_scene(scene, G, name; promote=false, source=info.source, zrange=zr, record=first)
+		end
 	end
 	# Pin THIS cube's axes to the WHOLE cube's z-range, so the box + Z labels stay put as the user
 	# switches layers (each layer's own min/max differs). Applied HERE, after every layer is mounted,
@@ -1196,6 +1373,8 @@ function _on_load_cube_layer(scene::Ptr{Cvoid}, layer_index::Cint, use_global::C
 	try
 		info = get(_CUBE_INFO, scene, nothing)
 		info === nothing && (@warn "No cube info stored for scene"; return)
+		# A series of IMAGES: a layer is a picture, uploaded into the same image (_cube_show_image_layer!).
+		_cube_images(scene, info) === nothing || return _cube_show_image_layer!(scene, info, Int(layer_index) + 1, layer_index, use_global)
 
 		layer_i = Int(layer_index) + 1                     # 0-based (C/UI) -> 1-based (Julia)
 		layer_name = info.name                             # stable name so the base grid updates in place
@@ -1256,7 +1435,8 @@ function _on_load_cube_layer(scene::Ptr{Cvoid}, layer_index::Cint, use_global::C
 			# which is EVERY band stack (a .vrt has no z-range in its header, so it is always scanned)
 			# — opened without ever reaching File > Recent Files. Whether the bytes are cached is not a
 			# property of the file the user opened.
-			info.isbase && _record_recent(info.path, Gk)
+			# A cube held only in memory (`_open_ram_cube!`) has no file: nothing to recall.
+			info.isbase && !isempty(info.path) && _record_recent(info.path, Gk)
 		end
 		# `useglob` records WHICH of the two CPTs this render used -- the dialog's "global min/max"
 		# checkbox. It is remembered for the same reason `_AquaState` remembers its display options: a
@@ -1389,6 +1569,7 @@ function _on_cube_load_all(scene::Ptr{Cvoid})::Cint
 	try
 		info = get(_CUBE_INFO, scene, nothing)
 		info === nothing && return Cint(2)
+		_cube_images(scene, info) === nothing || return Cint(0)   # an image series lives in memory already
 		haskey(_CUBE_RAM, scene) && return Cint(0)          # already resident
 
 		# Bytes per layer from the currently shown slice (already in hand) or a one-layer probe.
@@ -1438,10 +1619,24 @@ function _on_cube_cpt(scene::Ptr{Cvoid}, cz::Ptr{Float64}, crgb::Ptr{Float64}, n
 	return
 end
 
+# THE cube writer: a 3-D GMTgrid to netCDF through GDAL's multidimensional writer, each layer at its own
+# coordinate `v` (dates are not evenly spaced). Every cube save goes through it -- the cube dock's "Save as
+# 3-D netCDF…" and HLS's own save. NEVER `gmtwrite` for a cube: on a row-major (TRB) cube GMT.jl flips and
+# relabels the buffer IN PLACE -- the cube the window is showing -- writes the layers wrong, and writes the
+# layer coordinate as an even step, losing the dates (measured 2026-12-09 on an HLS cube kept in memory:
+# gmtwrite = cube on screen corrupted, wrong data, dates lost; this = exact data, exact dates, cube untouched).
+function _write_cube_nc(path::AbstractString, C::GMTgrid, v::AbstractVector{<:Real} = C.v;
+                        dim_name::String = "time", dim_units::String = "")
+	length(v) == size(C.z, 3) || error("cube: $(size(C.z, 3)) layers but $(length(v)) layer coordinates")
+	GMT.gdalwrite(C, _gmt_safe_path(path; quoted = false), Float64.(v); dim_name, dim_units)
+	return nothing
+end
+
 function _on_cube_save(scene::Ptr{Cvoid}, cpath::Cstring)::Cint
 	try
 		info = get(_CUBE_INFO, scene, nothing)
 		info === nothing && return Cint(2)
+		_cube_images(scene, info) === nothing || return Cint(2)   # an image series is not a netCDF cube
 		path = String(unsafe_string(cpath))
 		isempty(path) && return Cint(2)
 		C = get(_CUBE_RAM, scene, nothing)
@@ -1453,17 +1648,9 @@ function _on_cube_save(scene::Ptr{Cvoid}, cpath::Cstring)::Cint
 			_CUBE_RAM[scene] = C            # it is in memory now: the slider may as well use it
 			_snapshot_cube!(scene)
 		end
-		# The layer NAMES travel with the cube when the source has them (a band stack's are its
-		# sources' file names), so the saved file says what each layer is — the same names the window
-		# title shows while scrubbing.
-		ns = get(_CUBE_BAND_NAMES, info.path, nothing)
-		if ns !== nothing && length(ns) == size(C.z, 3)
-			try
-				C = deepcopy(C);  C.names = copy(ns)      # best effort: a name is not worth losing the file
-			catch
-			end
-		end
-		_gmtwrite(path, C)
+		# THE cube writer (_write_cube_nc), each layer at its real coordinate (a date, a depth): the one
+		# the source file's header carries, else the cube's own.
+		_write_cube_nc(path, C, _cube_layer_coords(info.path, C, size(C.z, 3)))
 		isfile(path) || return Cint(2)
 		return Cint(0)
 	catch e
@@ -1506,7 +1693,9 @@ function _cube_point_series(scene::Ptr{Cvoid}, pts::String, symname::String)
 	reg = get(_CUBES, scene, nothing)
 	(reg === nothing || isempty(reg)) && error("This window holds no 3-D cube.")
 	act = get(_CUBE_ACTIVE, scene, "")
-	names = sort!(collect(keys(reg)), by = k -> k == act ? 0 : 1)
+	# an image series (true-colour dates) holds pictures, not values: nothing to interpolate
+	names = sort!(filter(k -> !haskey(_CUBE_IMAGES, (scene, k)), collect(keys(reg))), by = k -> k == act ? 0 : 1)
+	isempty(names) && error("This window holds no 3-D cube of values.")
 	xy = NTuple{2,Float64}[]
 	for p in split(pts, ';'; keepempty = false)
 		v = tryparse.(Float64, split(p))
@@ -1618,6 +1807,8 @@ function _register_cube_callback()
 		(Ptr{Cvoid},), @cfunction((s,p)->Base.invokelatest(_on_cube_save,s,p), Cint, (Ptr{Cvoid}, Cstring)))
 	ccall(_fn(:gmtvtk_set_cube_slider_callback), Cvoid,
 		(Ptr{Cvoid},), @cfunction((s,c)->Base.invokelatest(_on_cube_slider,s,c), Cvoid, (Ptr{Cvoid}, Cstring)))
+	ccall(_fn(:gmtvtk_set_cube_follow_callback), Cvoid,
+		(Ptr{Cvoid},), @cfunction((s,c)->Base.invokelatest(_on_cube_follow,s,c), Cvoid, (Ptr{Cvoid}, Cstring)))
 end
 _drop_into(scene::Ptr{Cvoid}, I::GMTimage, name; promote=false, source="") = _add_image_to_scene(scene, I, name; promote, source)
 function _drop_into(scene::Ptr{Cvoid}, D::GMTdataset, name; promote=false, source="")
@@ -2764,6 +2955,9 @@ function _register_drop_callback()
 	# the "Load band" of a cube's band rows (_list_parts!) -- same door, a band instead of a file
 	bptr = @cfunction((s, o, k) -> Base.invokelatest(_on_band_row, s, o, k), Cvoid, (Ptr{Cvoid}, Cstring, Cint))
 	ccall(_fn(:gmtvtk_set_band_row_callback), Cvoid, (Ptr{Cvoid},), bptr)
+	# Show table / Plot / Save as of a table an element carries (_set_src_table!)
+	tptr = @cfunction((s, o, k, a) -> Base.invokelatest(_on_table_row, s, o, k, a), Cvoid, (Ptr{Cvoid}, Cstring, Cint, Cint))
+	ccall(_fn(:gmtvtk_set_table_row_callback), Cvoid, (Ptr{Cvoid},), tptr)
 	return
 end
 

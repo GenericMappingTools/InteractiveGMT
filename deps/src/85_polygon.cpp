@@ -984,6 +984,7 @@ static void polyRebuildFill(Scene *s, Polygon &pg) {
 		pg.fill->GetProperty()->BackfaceCullingOff();
 		pg.fill->PickableOff();
 		s->ren->AddActor(pg.fill);
+		applyVectorStacking(s);            // a face added to a shape already in the pile: placed with its outline
 	}
 	pg.fill->SetScale(s->xfac, 1.0, layerZScale(s, pg.veOwner));
 	if (pg.isArrow && pg.line) {                       // the heads: the pen's own property, or a fill colour
@@ -1234,11 +1235,18 @@ static void polyRebuildPreview(Scene *s, const double *cursor) {
 	polyDrapeCorners(s, verts, draped);
 	polyFillLine(s->polyPreviewPD, draped, false);   // already a draped ring/chain
 	if (midline) polyAppendLine(s, s->polyPreviewPD, ma, mb);
+	const bool wasShown = s->polyPreview && s->polyPreview->GetVisibility();
 	if (!s->polyPreview) {
 		s->polyPreview = polyMakeLineActor(s, s->polyPreviewPD, 1.0, 0.85, 0.2);   // drawing: yellow
 		s->ren->AddActor(s->polyPreview);
 	}
 	s->polyPreview->SetVisibility(verts.size() >= 2 ? 1 : 0);
+	// A shape starting to show JOINS the shared vector pile on top, and applyStacking places it like the
+	// line it will become (60_profile.cpp's track, same pattern): once per shape, never per mouse move.
+	if (!wasShown && s->polyPreview->GetVisibility()) {
+		s->polyPreviewStack = s->vecSeq++;
+		applyVectorStacking(s);
+	}
 }
 
 // ONE editable-vertex view over EITHER a drawn Polygon (Scene::polyEdit) or one segment of an
@@ -1364,6 +1372,7 @@ static void polyRebuildHandles(Scene *s) {
 	s->polyHandlePD->SetPoints(pts);
 	s->polyHandlePD->SetVerts(verts);
 	s->polyHandlePD->Modified();
+	const bool wasShown = s->polyHandles && s->polyHandles->GetVisibility();
 	if (!s->polyHandles) {
 		vtkNew<vtkPolyDataMapper> map; map->SetInputData(s->polyHandlePD); map->ScalarVisibilityOff();
 		vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
@@ -1379,6 +1388,10 @@ static void polyRebuildHandles(Scene *s) {
 		s->ren->AddActor(s->polyHandles);
 	}
 	s->polyHandles->SetVisibility(polyEditing(s) ? 1 : 0);
+	if (!wasShown && s->polyHandles->GetVisibility()) {          // joins the shared pile on top, once per edit
+		s->polyHandlesStack = s->vecSeq++;
+		applyVectorStacking(s);
+	}
 }
 
 static void polyEnterEdit(Scene *s, int idx, bool mid = false) {
@@ -1647,8 +1660,11 @@ static void showArrowProperties(Scene *s, vtkActor *lineActor) {
 
 // Tear down the "Copy me" floating clone (commit or abandon) and reset the drag state.
 static void copyMeEnd(Scene *s) {
-	if (s->copyGhost.fill) s->ren->RemoveActor(s->copyGhost.fill);
-	if (s->copyGhost.line) s->ren->RemoveActor(s->copyGhost.line);
+	for (vtkRenderer *r : { s->ren.Get(), s->axesRen.Get() }) {   // the pile may have put it on either layer
+		if (!r) continue;
+		if (s->copyGhost.fill) r->RemoveActor(s->copyGhost.fill);
+		if (s->copyGhost.line) r->RemoveActor(s->copyGhost.line);
+	}
 	s->copyGhost = Polygon{};
 	s->copyDragging = false;
 }
@@ -1688,6 +1704,8 @@ static void copyMeStart(Scene *s, const Polygon &src) {
 		s->copyGhost.line->GetProperty()->SetColor(col[0], col[1], col[2]);
 		s->copyGhost.line->GetProperty()->SetLineWidth(src.line->GetProperty()->GetLineWidth());
 	}
+	s->copyGhost.stack = s->vecSeq++;   // the clone joins the shared vector pile on top (gatherStackItems)
+	applyVectorStacking(s);
 	s->copyDragging = true;
 	if (s->widget->renderWindow()) s->widget->renderWindow()->Render();
 }
@@ -1837,6 +1855,7 @@ static void polygonEraseOne(Scene *s, vtkActor *lineActor) {
 		if (s->ren && s->polys[i].fill) s->ren->RemoveActor(s->polys[i].fill);
 		if (s->axesRen && s->polys[i].fill) s->axesRen->RemoveActor(s->polys[i].fill);  // meca fills live here, not s->ren
 		if (s->ren && s->polys[i].faultPlane)   s->ren->RemoveActor(s->polys[i].faultPlane);
+		if (s->axesRen && s->polys[i].faultPlane) s->axesRen->RemoveActor(s->polys[i].faultPlane);   // rides its outline's layer
 		if (s->ren && s->polys[i].faultPlane3D) s->ren->RemoveActor(s->polys[i].faultPlane3D);
 		if (s->polyEdit == i)      polyExitEdit(s);      // was being edited -> drop the handles
 		else if (s->polyEdit > i)  s->polyEdit--;        // keep the edit index valid past the erase
@@ -2032,6 +2051,7 @@ static void rulerRemove(Scene *s, int idx) {
 	if (idx < 0 || idx >= (int)s->rulers.size()) return;
 	Ruler &r = s->rulers[idx];
 	if (r.line && s->ren) s->ren->RemoveActor(r.line);
+	if (r.line && s->axesRen) s->axesRen->RemoveActor(r.line);   // its track may be on the overlay layer
 	rulerDropTexts(s, r.id);
 	if (s->rulerActive == idx) {                       // it was the one being drawn
 		s->rulerActive = -1;
@@ -2169,7 +2189,11 @@ static void rulerRebuild(Scene *s,const double *cursor=nullptr) {
 	if (cursor) v.push_back({cursor[0],cursor[1],cursor[2]});
 	if (!r.pd) r.pd=vtkSmartPointer<vtkPolyData>::New();
 	std::vector<std::array<double,3>> draped; polyDrapeCorners(s,v,draped); polyFillLine(r.pd,draped,false);
-	if (!r.line) { r.line=polyMakeLineActor(s,r.pd,0,0.9,1); r.line->GetProperty()->SetLineWidth(3); s->ren->AddActor(r.line); }
+	if (!r.line) {                                     // a new track joins the shared vector pile on top
+		r.line=polyMakeLineActor(s,r.pd,0,0.9,1); r.line->GetProperty()->SetLineWidth(3); s->ren->AddActor(r.line);
+		r.stack=s->vecSeq++;
+		applyVectorStacking(s);
+	}
 
 	// Preferences changed since the cached legs were measured? Throw them away and re-measure under
 	// the new setting — a leg is a number AND the unit it was measured in, never one relabelled with
@@ -2204,7 +2228,7 @@ static void rulerRebuild(Scene *s,const double *cursor=nullptr) {
 	if(setChanged) rebuildSceneObjects(s);
 	if(!s->rulerCirclePD)s->rulerCirclePD=vtkSmartPointer<vtkPolyData>::New(); std::vector<std::array<double,3>> ring;
 	if(rawRadius>0){for(int k=0;k<=96;++k){double th=2*vtkMath::Pi()*k/96.0,x=center[0]+rawRadius*std::cos(th)/std::max(std::abs(s->xfac),1e-12),y=center[1]+rawRadius*std::sin(th),z=center[2];if(!s->gridZ.empty()){double h=sampleZ(s,x,y);if(!std::isnan(h))z=h;}ring.push_back({x,y,z});}}
-	polyFillLine(s->rulerCirclePD,ring,false); if(!s->rulerCircle){s->rulerCircle=polyMakeLineActor(s,s->rulerCirclePD,0,0.9,1);s->rulerCircle->GetProperty()->SetLineWidth(2.5);s->ren->AddActor(s->rulerCircle);} s->rulerCircle->SetVisibility(ring.empty()?0:1);
+	polyFillLine(s->rulerCirclePD,ring,false); if(!s->rulerCircle){s->rulerCircle=polyMakeLineActor(s,s->rulerCirclePD,0,0.9,1);s->rulerCircle->GetProperty()->SetLineWidth(2.5);s->ren->AddActor(s->rulerCircle);s->rulerCircleStack=s->vecSeq++;applyVectorStacking(s);} s->rulerCircle->SetVisibility(ring.empty()?0:1);
 }
 
 // Freeze the ruler: rebuild the committed legs with NO cursor endpoint (so the live label and the

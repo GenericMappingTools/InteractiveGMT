@@ -1183,7 +1183,7 @@ static NodeGraph *nodeGraphWindow(void *key, QWidget *parent) {
 	split->setStretchFactor(1, 1);
 	split->setSizes({ 160, 840 });
 	lay->addWidget(split, 1);
-	g->win->resize(1000, 700);
+	fitWindowToScreen(g->win, 1000, 700);
 	// a moved box drags its wires along: re-route whenever a box is not where it was routed from
 	QObject::connect(g->scene, &QGraphicsScene::changed, g->win, [g]() {
 		for (const auto &b : g->boxes)

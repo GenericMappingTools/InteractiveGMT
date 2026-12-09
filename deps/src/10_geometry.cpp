@@ -1028,6 +1028,7 @@ struct FlatPic {
 	const float *z = nullptr;
 	int    nx = 0, ny = 0;
 	double lo = 0.0, hi = 0.0, frame[4] = { 0, 0, 0, 0 };
+	double floor = NAN;                      // the z the quad was laid at (picSetQuad: the layer's floor)
 	bool   pix = false;
 	long   styleGen = -1;                    // Scene::styleGen (every shading input bumps it)
 	vtkMTimeType lutStamp = 0;
@@ -1378,6 +1379,7 @@ struct Ruler {
 	                                                    // under; a change re-measures instead of relabelling
 	vtkSmartPointer<vtkActor>    line;
 	vtkSmartPointer<vtkPolyData> pd;
+	int stack = 0;                                     // its track's rank in the SHARED vector pile
 };
 
 // A handle to one line-like scene object for the shared Line Properties tool (55_lineprops.cpp).
@@ -1855,6 +1857,10 @@ struct Scene {
 	// The BANDS a multi-band element holds (a cube), keyed the same way (gmtvtk_set_source_bands_h):
 	// one row each under its group, with a "Load band" menu (g_juliaBandRow).
 	std::map<std::string, std::vector<std::string>> srcBands;
+	// The TABLES an element carries with it (an HLS cube's time series: date, mean, clear fraction), keyed
+	// the same way (gmtvtk_set_source_tables_h). The table lives in the host, in memory; its row (under
+	// the element's group) offers Show table / Plot in the X,Y tool / Save as (g_juliaTableRow).
+	std::map<std::string, std::vector<std::string>> srcTables;
 	// The SEGMENT of a line overlay that a right-click in the VIEW landed on, while that click's menu is
 	// open (-1 otherwise, e.g. a menu opened from the Scene Objects row = the whole element). A traced
 	// mask outline is one overlay of many polygons: its Area / Delete act on the polygon clicked.
@@ -1911,6 +1917,8 @@ struct Scene {
 	// Hillshade Lambert / grdimage) in the Shading dock, as a real 3-D surface with that look. The dock
 	// re-renders the CURRENT layer through g_juliaCubeLayer when the choice changes.
 	bool   isCube = false;      // this window is showing a 3-D-cube layer (cube layer switches read cubeFlatImg)
+	std::string cubeTarget;           // the layered element the cube layer slider drives now (cubeSliderFollow)
+	std::set<std::string> cubeVisPrev; // layered elements on screen at the last follow (which one was just turned on)
 	int    cubeNLayers = 0;     // >1 iff the BASE surface is a 3-D-cube variable (its menu offers "Cube layers…")
 	// A CUBE LAYER IS A GRID AND OPENS LIKE EVERY OTHER GRID -- a real 3-D surface, coloured through
 	// its own CTF, with the Surface / Color Bar / Axes rows a grid has and no draped texture. This
@@ -2315,6 +2323,7 @@ struct Scene {
 	std::vector<std::array<double,3>> polyCur;         // in-progress vertices (TRUE coords)
 	vtkSmartPointer<vtkActor>    polyPreview;          // rubber preview: placed verts + segment to cursor
 	vtkSmartPointer<vtkPolyData> polyPreviewPD;
+	int    polyPreviewStack = 0;                       // the preview's rank in the SHARED vector pile
 	int    polyEdit     = -1;                          // index into polys being edited (-1 = none)
 	bool   polyEditMid  = false;                       // polyEdit is a line area edited by its CENTRAL LINE: two
 	                                                    // handles at its ends (length + orientation), box follows
@@ -2348,6 +2357,7 @@ struct Scene {
 	std::array<double,3> copyAnchorW{ 0, 0, 0 };        // last picked world (x,y) — incremental drag delta, same convention as polyDragLastW
 	vtkSmartPointer<vtkActor>    polyHandles;          // square vertex handles for the edited polygon
 	vtkSmartPointer<vtkPolyData> polyHandlePD;
+	int    polyHandlesStack = 0;                       // the edit handles' rank in the SHARED vector pile
 	vtkSmartPointer<vtkActor>    symHandle;            // yellow handle on the armed symbol (symArmed) —
 	vtkSmartPointer<vtkPolyData> symHandlePD;          // visible "selected" feedback + a comfortable drag target
 	qint64 polyLastClickMs = -10000;                   // last left-press time (double-click detect)
@@ -2365,6 +2375,7 @@ struct Scene {
 	// one of it for the window and it is hidden the moment a ruler is finished.
 	vtkSmartPointer<vtkActor> rulerCircle;
 	vtkSmartPointer<vtkPolyData> rulerCirclePD;
+	int rulerCircleStack = 0;                          // its rank in the SHARED vector pile
 	std::array<double,3> rulerLiveEnd{};               // live (rubber-band) leg cache — see rulerLiveLeg:
 	double  rulerLiveVal = 0.0;                        // the SAME measuring function serves the moving
 	QString rulerLiveUnit;                             // label, it is just asked less often than the

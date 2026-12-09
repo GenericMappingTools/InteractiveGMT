@@ -97,6 +97,7 @@ function _rename_object!(scene::Ptr{Cvoid}, old::AbstractString, new::AbstractSt
 		r.name == o && (r.name = n)
 	end
 	haskey(_SRC_BANDS, (scene, o)) && (_SRC_BANDS[(scene, n)] = pop!(_SRC_BANDS, (scene, o)))
+	haskey(_SRC_TABLES, (scene, o)) && (_SRC_TABLES[(scene, n)] = pop!(_SRC_TABLES, (scene, o)))
 	for (k, e) in _OPEN_FILES
 		(e[1] == scene && o in e[2]) && (delete!(e[2], o); push!(e[2], n))
 	end

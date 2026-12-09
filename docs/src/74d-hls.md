@@ -9,7 +9,7 @@ HLS (NASA, LP DAAC) is Landsat 8/9 and Sentinel-2 put on ONE grid: 30 m pixels o
 MGRS tiles, atmospherically corrected, with the view-angle effects removed and the Sentinel-2 bands
 adjusted to Landsat's. So the two satellites mix in one series, with a clear look at a field every
 2 to 3 days instead of every 5 to 16. This dialog computes a spectral index (NDVI, NDMI, …) for every
-clear date over a region and puts each date in the window.
+clear date over a region and puts the dates in the window as one cube, one layer per date.
 
 Only the region is read, never the whole 110 km tiles: HLS files are Cloud-Optimized GeoTIFFs, and
 GDAL fetches just the bytes of the region's pixels.
@@ -62,10 +62,12 @@ Julia: `hls_series(; polygon = gmtread("field.geojson"), from, to)` (`s2_series`
 | NDREI1, NDREI2 | red-edge (S30 only) | chlorophyll, late in the season |
 | RGB | red, green, blue | not an index: each clear date as a **true colour image**, auto histogram stretched (10 m with Sentinel-2 L2A) |
 
-With **RGB**, each date arrives as an image (cloud-masked pixels in the Preferences NaN colour), all under the series' master
-handle. With **Save to files** the images are written as `<name>_<yyyymmdd>_<product>.tiff` with the
-list of dates (`<name>_series.csv`: date, clear share, product) — no cube: three colour bands per date
-are not one quantity.
+With **RGB**, the dates arrive as ONE image element (cloud-masked pixels in the Preferences NaN colour)
+whose **layer slider** steps through them, one date per layer, the date in the window title — the same
+slider an index cube has (its handle's **Cube layers…** brings it back). The handle's **Make movie…**
+opens Tools > Make movie, whose layer source plays the dates as frames. Three colour bands per date are
+not one quantity, so RGB writes no cube file; **Save files** writes only the list of dates (date, clear
+share, product).
 
 **Sensor** — both products (the default and the densest series), Landsat only, Sentinel-2 only, or
 **Sentinel-2 L2A, 10 m (Earth Search, no login)**: Sentinel-2 at its own resolution, not HLS (see
@@ -78,17 +80,26 @@ anything is read. Keep it high: a 110 km tile half covered in cloud can still be
 region first, and a date is kept only if at least this share of the region's pixels is free of
 cirrus, cloud, cloud edges, cloud shadow and snow. The masked pixels of a kept date are NaN.
 
-**Save to files (optional)** — empty: every date is added to the window as its own grid, all of them
-under one master handle in **Scene Objects** named for the series (index, sensor, tile, first…last
-date). Click that handle for **Color palette for all grids** (one common range — the global min/max of
-the series, so equal values wear equal colours on every date — or each grid its own range) and
-**Remove all**. A file name
-(e.g. `D:/hls/field.nc`): its folder receives
+**Save files (optional)** — the series is always ONE cube, one layer per date (UTM, masked pixels NaN,
+each layer named for its index, satellite and date), opened in the window with its layer slider and
+named in **Scene Objects** for the series (index, sensor, tile, first…last date). Never one file per
+date.
 
-- `field_<yyyymmdd>_<L30|S30>.tiff` — each date's index grid (GeoTIFF, UTM);
-- `field.nc` (the name given) — all dates in one cube, one layer per date (time in decimal years), opened in the
-  window with its layer slider;
-- `field_series.csv` — date, region mean of the index, clear share, product.
+- empty: nothing is written. The cube and the series are kept in memory (the cube's slider dock still
+  offers **Save as 3-D netCDF…**).
+- a folder (e.g. `D:/hls`): it receives `cube.nc` (the cube, time in decimal years — the real dates)
+  and `series.csv` (date, region mean of the index, clear share, product).
+- a file name (e.g. `D:/hls/field.nc`): the cube under that name — `.nc` is added when the name has
+  no extension — and `field_series.csv` beside it.
+- a name with no folder (e.g. `field`): never written in the session's current folder — the dialog asks
+  where.
+
+A name without a folder is never written in the program's folder: the dialog asks where it goes.
+
+Whatever the choice, the series also travels with the cube: in **Scene Objects** the cube's group has a
+row **Time series (N dates)**. Click it for **Show table** (the Data Viewer), **Plot in the X,Y tool**
+(the index mean and the clear share against the date; plotting it again brings back the same page) or **Save as…** (the same CSV
+the run writes). When nothing was written to disk, that row is where the series lives.
 
 **The series at one place.** Over any window that holds a cube (this one, or any 3-D netCDF), plot a
 symbol where you want it and click it: **3D interpolation** interpolates every layer of the cube at
@@ -117,7 +128,7 @@ works the same way; what changes:
 The 20 m cloud mask is laid on the 10 m pixels cell by cell. Over the same field on the same day
 (Faro, 13 April 2024) the two agree: NDVI 0.520 from Sentinel-2 at 10 m, 0.525 from HLS at 30 m.
 Choose Sentinel-2 when the fields are small; choose HLS when you want the densest series (Landsat
-dates added) or a series back to 2013. Grids are named like *NDVI 2024-04-13 S2B — Sentinel-2 T29SNB*.
+dates added) or a series back to 2013. Layers are named like *NDVI S2B 2024-04-13*.
 
 ## The Account tab
 
@@ -136,8 +147,12 @@ The dialog runs `InteractiveGMT.RemoteS.hls_series`:
 using InteractiveGMT.RemoteS
 S = hls_series([-8.16, -8.06, 38.02, 38.09]; from = "2026-08-13", to = "2026-11-11", index = "NDVI")
 S.time, S.product, S.mean, S.clear     # one entry per clear date
-S.grids                                # the index grids (GMTgrid, UTM, masked pixels NaN)
+S.cube                                 # the index cube (GMTgrid, UTM, one layer per date, masked pixels NaN)
+S.series                               # the series as a GMTdataset (decimal year, mean, clear share; product)
 ```
+
+`save = "D:/hls"` writes `cube.nc` + `series.csv` there; `save = "D:/hls/field"` writes `field.nc` +
+`field_series.csv`. Without `save`, nothing is written.
 
 `hls_search` alone lists the dates (no login needed to search). The Sentinel-2 entry runs
 `s2_series` (and `s2_search`), with the same arguments minus `products`:

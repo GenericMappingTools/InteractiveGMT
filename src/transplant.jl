@@ -294,6 +294,26 @@ function _apply_host_grid!(scene::Ptr{Cvoid}, G::GMTgrid, name::String; zrange=n
 	return ok
 end
 
+# The EXTRA's twin of `_apply_host_grid!`: the grid called `name` (not the window's base) gets new
+# heights IN PLACE (gmtvtk_replace_extra_grid_h), with the same CPT build. Its row, visibility, axes and
+# place in the pile stay as they are. Returns false when the viewer cannot do it in place (another size
+# or frame): the caller then rebuilds the grid.
+function _apply_host_extra_grid!(scene::Ptr{Cvoid}, G::GMTgrid, name::String; zrange=nothing)::Bool
+	cmap             = _default_cmap(G)
+	cz, crgb, ncolor = zrange !== nothing ? _cpt_nodes_range(zrange[1], zrange[2], cmap) : _cpt_nodes(G, cmap)
+	z, nx, ny, zlay = _grid_zbuf(G)
+	r  = G.range
+	ok = ccall(_fn(:gmtvtk_replace_extra_grid_h), Cint,
+		(Ptr{Cvoid}, Ptr{Cfloat}, Cint, Cint, Cdouble, Cdouble, Cdouble, Cdouble,
+		 Ptr{Cdouble}, Ptr{Cdouble}, Cint, Cstring, Cint),
+		scene, z, nx, ny, r[1], r[2], r[3], r[4], cz, crgb, Cint(ncolor), name, zlay)
+	ok == 0 && return false
+	v = get(_SCENE_OBJS, scene, nothing)                 # the object the readout / Save hand out is this layer
+	v === nothing || for i in eachindex(v)
+		(v[i][1] === :grid && v[i][2] == name) && (v[i] = (:grid, v[i][2], G); break)
+	end
+	return true
+end
 # g_juliaEval entry point. `scene` = the window; `implant_path` = grid to implant; `res` = 1 keep
 # host resolution / 0 adopt implant resolution; `rectstr` = "W/E/S/N" from a rectangle context menu
 # (empty for the menu path) that clips the implant before implanting; `gname` = the Scene Objects

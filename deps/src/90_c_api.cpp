@@ -5695,6 +5695,31 @@ GMTVTK_API void gmtvtk_set_band_row_callback(JuliaBandRowFn fn) {
 	g_juliaBandRow = fn;
 }
 
+// The tables element `name` carries (an HLS cube's time series), '\n'-separated labels in table order.
+// Scene Objects lists them under that element's group, each with Show table / Plot / Save as. Empty
+// `tables` clears the list.
+GMTVTK_API void gmtvtk_set_source_tables_h(void *handle, const char *name, const char *tables) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return;
+	std::vector<std::string> v;
+	const std::string all = tables ? tables : "";
+	size_t a = 0;
+	while (a < all.size()) {
+		size_t b = all.find('\n', a);
+		if (b == std::string::npos) b = all.size();
+		if (b > a) v.push_back(all.substr(a, b - a));
+		a = b + 1;
+	}
+	if (v.empty()) s->srcTables.erase(name);
+	else s->srcTables[name] = v;
+	sceneQueueRebuildObjects(s);
+}
+
+// Register the table-row callback (JuliaTableRowFn); nullptr detaches.
+GMTVTK_API void gmtvtk_set_table_row_callback(JuliaTableRowFn fn) {
+	g_juliaTableRow = fn;
+}
+
 // Replace the PIXELS of an existing image IN PLACE, keeping everything else about it: the same
 // actor, the same plane, the same z position in the stack, the same Scene Objects row, the same
 // georeference. `img` is the packed RGB(A) texture buffer the host already builds for every image
@@ -7715,6 +7740,27 @@ GMTVTK_API int gmtvtk_set_grid_group_h(void *handle, const char *child, const ch
 
 // The cube dock's "Save as 3-D netCDF…" button: offered only when the cube the dock drives is NOT
 // already a 3-D netCDF (a band stack, a multi-band GeoTIFF). The host decides, from the cube's source.
+// What the layer slider drives: values (a grid cube, 0) or PICTURES (an image series, 1 -- HLS true colour
+// dates). Pictures have no colour palette and no value range, so "Scale color to global min/max" and
+// "Color Palettes…" do not exist for them; nor do "Load all in RAM" (already in memory) and "Save as 3-D
+// netCDF" (not a cube of values). Shown again when the slider drives a grid cube.
+// The layer slider follows the active layered element: Julia's callback (retargets its cube state), and
+// the C half that points the open slider at that element without firing a layer load.
+GMTVTK_API void gmtvtk_set_cube_follow_callback(void (*fn)(void *, const char *)) {
+	g_juliaCubeFollow = fn;
+}
+GMTVTK_API void gmtvtk_cube_dock_retarget_h(void *handle, const char *name, int nLayers, int cur, int useGlobal) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return;
+	cubeDlgRetarget(s, QString::fromUtf8(name), nLayers, cur, useGlobal != 0);
+}
+GMTVTK_API void gmtvtk_cube_dock_images_h(void *handle, int images) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !s->cubeDlg) return;
+	for (const char *nm : { "globalScaleCheck", "paletteBtn", "loadRamBtn", "saveCubeBtn" })
+		if (auto *w = s->cubeDlg->findChild<QWidget *>(nm)) w->setVisible(images == 0);
+	if (images) if (auto *c = s->cubeDlg->findChild<QCheckBox *>("globalScaleCheck")) c->setChecked(false);
+}
 GMTVTK_API void gmtvtk_cube_dock_saveable_h(void *handle, int saveable) {
 	Scene *s = static_cast<Scene*>(handle);
 	if (!sceneAlive(s) || !s->cubeDlg) return;
@@ -8328,21 +8374,39 @@ GMTVTK_API int gmtvtk_dblclick_test(void *scene, double x, double y, double z, i
 // A draw tool, the real gesture: trigger the toolbar entry named `tool` ("Arrow", "Line", …) — the very
 // QAction the user clicks — then a left press at each of the `npts` (x,y,z) TRUE points and a
 // double-click on the last. Returns the number of drawn shapes afterwards, -1 when there is no such tool.
-GMTVTK_API int gmtvtk_draw_tool_test(void *scene, const char *tool, const double *xyz, int npts) {
-	Scene *s = static_cast<Scene*>(scene);
-	if (!sceneAlive(s) || !s->widget || !tool || !xyz || npts <= 0) return -1;
+// THE draw gesture of both hooks below: the toolbar entry, then a left press at each point. `d` is left
+// at the last press, in display px. False when there is no such tool.
+static bool test_draw_presses(Scene *s, const char *tool, const double *xyz, int npts, double d[2]) {
+	if (!sceneAlive(s) || !s->widget || !tool || !xyz || npts <= 0) return false;
 	QAction *act = nullptr;
 	for (QAction *a : s->shapeActs)
 		if (a->text() == QString::fromUtf8(tool)) act = a;
-	if (!act) return -1;
+	if (!act) return false;
 	act->trigger();
-	double d[2];
 	for (int i = 0; i < npts; ++i) {
 		polyToDisplay(s, { xyz[3*i], xyz[3*i+1], xyz[3*i+2] }, d);
 		polygonHandlePress(s, 0, (int)std::lround(d[0]), (int)std::lround(d[1]), false);
 	}
+	return true;
+}
+
+GMTVTK_API int gmtvtk_draw_tool_test(void *scene, const char *tool, const double *xyz, int npts) {
+	Scene *s = static_cast<Scene*>(scene);
+	double d[2];
+	if (!test_draw_presses(s, tool, xyz, npts, d)) return -1;
 	polygonHandleDblClick(s, (int)std::lround(d[0]), (int)std::lround(d[1]));
 	return (int)s->polys.size();
+}
+
+// A draw tool HALF-WAY: the same gesture, NO double-click, so the shape is still being drawn. Answers
+// where its yellow preview is drawn: 1 = the depth-cleared overlay layer (over every raster), 0 = the
+// 3-D layer, where the raster pile's depth ramp can bury it, -1 = no visible preview, -2 = no such tool.
+GMTVTK_API int gmtvtk_draw_preview_layer_test(void *scene, const char *tool, const double *xyz, int npts) {
+	Scene *s = static_cast<Scene*>(scene);
+	double d[2];
+	if (!test_draw_presses(s, tool, xyz, npts, d)) return -2;
+	if (!s->polyPreview || !s->polyPreview->GetVisibility()) return -1;
+	return (s->axesRen && s->axesRen->HasViewProp(s->polyPreview)) ? 1 : 0;
 }
 
 // Set drawn arrow `idx`'s GMT vector attributes, as Arrow properties… does, then rebuild it through THE
@@ -13395,6 +13459,46 @@ GMTVTK_API int gmtvtk_widget_enabled_test(const char *name) {
 	return -1;
 }
 
+// test hooks by object name, over the shared QApplication's top-level list (same search as above):
+//  - explicitly HIDDEN? (setVisible(false), whatever its window's state) 1/0, -1 = no such widget
+//  - a check/radio box CHECKED? 1/0, -1 = no such button
+//  - CLICK a button the way the user does (its clicked() runs whatever the app connected), 1 = clicked
+static QWidget *testFindWidget(const char *name) {
+	if (!name || !*name) return nullptr;
+	const QString n = QString::fromUtf8(name);
+	for (QWidget *tl : QApplication::topLevelWidgets())
+		if (QWidget *w = tl->findChild<QWidget *>(n)) return w;
+	return nullptr;
+}
+GMTVTK_API int gmtvtk_widget_hidden_test(const char *name) {
+	QWidget *w = testFindWidget(name);
+	return w ? (w->isHidden() ? 1 : 0) : -1;
+}
+GMTVTK_API int gmtvtk_widget_checked_test(const char *name) {
+	auto *b = qobject_cast<QAbstractButton *>(testFindWidget(name));
+	return b ? (b->isChecked() ? 1 : 0) : -1;
+}
+// - the VALUE of a spin box / slider / scroll bar, -1 = no such widget
+GMTVTK_API int gmtvtk_widget_value_test(const char *name) {
+	QWidget *w = testFindWidget(name);
+	if (auto *sp = qobject_cast<QSpinBox *>(w)) return sp->value();
+	if (auto *sl = qobject_cast<QAbstractSlider *>(w)) return sl->value();
+	return -1;
+}
+// - SET a spin box / slider the way the user's typing or dragging does (its valueChanged runs), 1 = set
+GMTVTK_API int gmtvtk_widget_set_value_test(const char *name, int v) {
+	QWidget *w = testFindWidget(name);
+	if (auto *sp = qobject_cast<QSpinBox *>(w)) { sp->setValue(v); QApplication::processEvents(); return 1; }
+	if (auto *sl = qobject_cast<QAbstractSlider *>(w)) { sl->setValue(v); QApplication::processEvents(); return 1; }
+	return 0;
+}
+GMTVTK_API int gmtvtk_widget_click_test(const char *name) {
+	auto *b = qobject_cast<QAbstractButton *>(testFindWidget(name));
+	if (!b) return 0;
+	b->click();
+	QApplication::processEvents();
+	return 1;
+}
 // test hooks: WHERE ON THE SCREEN things are, for tests that press the REAL OS mouse (the user's
 // gesture, through whichever viewer library owns the window). Each returns 1 and the global pixel
 // centre in *x, *y; 0/-1 when not found.
@@ -15449,6 +15553,79 @@ GMTVTK_API int gmtvtk_remotes_close_test(void *handle, const char *objName) {
 	for (auto &pt : s->parkedTools)
 		if (pt.win == d.data()) return 2;
 	return 0;
+}
+
+// test hook: WHO calls Qt from the wrong thread. Chains a Qt message handler in front of the one in
+// place; on a fatal message, or any "different thread" message, it prints to stderr the OS thread it
+// arrived on, the Qt GUI thread's id, the native stack (module+offset, symbol from the PDBs) and then
+// calls `jl_bt` (the host's own backtrace printer, may be null) ON THAT SAME THREAD, before passing
+// the message on (a fatal one then aborts as before). Call once, from the Qt thread.
+extern "C" {
+	__declspec(dllimport) unsigned short __stdcall RtlCaptureStackBackTrace(unsigned long skip, unsigned long n, void **frames,
+	                                                                        unsigned long *hash);
+	__declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
+	__declspec(dllimport) void *__stdcall GetCurrentProcess(void);
+	__declspec(dllimport) void *__stdcall LoadLibraryA(const char *name);
+	__declspec(dllimport) void *__stdcall GetProcAddress(void *mod, const char *name);
+}
+struct ig_sym_info {                 // dbghelp's SYMBOL_INFO, same layout (windows.h is not includable here)
+	unsigned long SizeOfStruct, TypeIndex;
+	unsigned long long Reserved[2];
+	unsigned long Index, Size;
+	unsigned long long ModBase;
+	unsigned long Flags;
+	unsigned long long Value, Address;
+	unsigned long Register, Scope, Tag, NameLen, MaxNameLen;
+	char Name[256];
+};
+static QtMessageHandler g_wrongThreadPrev = nullptr;
+static unsigned long    g_wrongThreadGui  = 0;
+static void           (*g_wrongThreadJl)(void) = nullptr;
+static void wrong_thread_handler(QtMsgType t, const QMessageLogContext &ctx, const QString &msg) {
+	if (t == QtFatalMsg || msg.contains("different thread")) {
+		std::fprintf(stderr, "\n=== Qt %s on OS thread %lu (Qt GUI thread %lu): %s\n", t == QtFatalMsg ? "FATAL" : "message",
+		             GetCurrentThreadId(), g_wrongThreadGui, msg.toUtf8().constData());
+		using sym_init_fn = int(__stdcall *)(void *, const char *, int);
+		using sym_opt_fn  = unsigned long(__stdcall *)(unsigned long);
+		using sym_addr_fn = int(__stdcall *)(void *, unsigned long long, unsigned long long *, ig_sym_info *);
+		static void *dh = LoadLibraryA("dbghelp.dll");
+		auto sym_init = dh ? reinterpret_cast<sym_init_fn>(GetProcAddress(dh, "SymInitialize")) : nullptr;
+		auto sym_opt  = dh ? reinterpret_cast<sym_opt_fn>(GetProcAddress(dh, "SymSetOptions")) : nullptr;
+		auto sym_addr = dh ? reinterpret_cast<sym_addr_fn>(GetProcAddress(dh, "SymFromAddr")) : nullptr;
+		static bool inited = false;
+		if (!inited && sym_init && sym_opt) {
+			sym_opt(0x2 | 0x4 | 0x200 | 0x80000);  // UNDNAME | DEFERRED_LOADS | FAIL_CRITICAL_ERRORS | NO_PROMPTS
+			inited = sym_init(GetCurrentProcess(), nullptr, 1) != 0;
+		}
+		void *fr[62];
+		const unsigned short n = RtlCaptureStackBackTrace(0, 62, fr, nullptr);
+		for (unsigned short i = 0; i < n; ++i) {
+			void *mod = nullptr;
+			char path[260] = "?";
+			if (GetModuleHandleExA(0x4 | 0x2, static_cast<const char *>(fr[i]), &mod) && mod)
+				GetModuleFileNameA(mod, path, sizeof(path));
+			const char *base = std::strrchr(path, '\\');
+			ig_sym_info si = {};
+			si.SizeOfStruct = 88;
+			si.MaxNameLen = 255;
+			unsigned long long disp = 0;
+			const bool named = inited && sym_addr &&
+			                   sym_addr(GetCurrentProcess(), reinterpret_cast<unsigned long long>(fr[i]), &disp, &si);
+			std::fprintf(stderr, "  #%02u %s+0x%llx  %s\n", (unsigned)i, mod ? (base ? base + 1 : path) : "(JIT)",
+			             reinterpret_cast<unsigned long long>(fr[i]) - reinterpret_cast<unsigned long long>(mod),
+			             named ? si.Name : "");
+		}
+		std::fflush(stderr);
+		if (g_wrongThreadJl) g_wrongThreadJl();
+		std::fflush(stderr);
+	}
+	if (g_wrongThreadPrev) g_wrongThreadPrev(t, ctx, msg);
+}
+GMTVTK_API int gmtvtk_wrong_thread_trace_test(void (*jl_bt)(void)) {
+	g_wrongThreadJl  = jl_bt;
+	g_wrongThreadGui = GetCurrentThreadId();
+	g_wrongThreadPrev = qInstallMessageHandler(wrong_thread_handler);
+	return 1;
 }
 #endif // GMTVTK_TEST_API
 
@@ -18102,6 +18279,21 @@ GMTVTK_API int gmtvtk_open_vtk_h(void *handle, const char *path, const char *nam
 	return 1;
 }
 
+// New heights for the EXTRA grid `name`, IN PLACE (sceneUpdateExtraGridZ, 70_window.cpp): the extra's
+// twin of gmtvtk_replace_base_grid_h's in-place branch -- a cube layer switch on a cube that is not the
+// window's base. 1 = updated; 0 = no such grid, or not the same size/frame (the caller rebuilds it).
+GMTVTK_API int gmtvtk_replace_extra_grid_h(void *handle, const float *z, int nx, int ny,
+                                           double x0, double x1, double y0, double y1,
+                                           const double *cz, const double *crgb, int ncolor,
+                                           const char *name, int zlayout) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !z || !name || !name[0]) return 0;
+	for (auto &ex : s->extras)
+		if (!ex.isImage && ex.name == name)
+			return sceneUpdateExtraGridZ(s, ex, z, nx, ny, x0, x1, y0, y1, cz, crgb, ncolor, zlayout) ? 1 : 0;
+	return 0;
+}
+
 // Remove an EXTRA grid (a dropped/added grid surface, addressed by its Scene Objects name) IN PLACE,
 // same teardown as the grid row's "Remove" menu item. Used by the "layerN" transplant path:
 // Julia removes the blank grid, then re-adds a FILLED grid under the SAME name. Returns 1 if removed,
@@ -18918,6 +19110,27 @@ GMTVTK_API int gmtvtk_xyplot_add_page(void *handle, const char *name) {
 	if (!xyAlive(p))
 		return -1;
 	return xyNewPage(p, name, true);
+}
+
+// The CURRENT page's identity (its chart's address; 0 on a dead handle). A page index shifts when an
+// earlier page is deleted; this does not. Lets a caller come back to the page it drew (gmtvtk_xyplot_show_page_id).
+GMTVTK_API int64_t gmtvtk_xyplot_page_id(void *handle) {
+	XYPlot *p = static_cast<XYPlot*>(handle);
+	if (!xyAlive(p) || p->pages.empty()) return 0;
+	return (int64_t)reinterpret_cast<uintptr_t>(xyCur(p).chart.Get());
+}
+
+// Make the page with identity `id` (gmtvtk_xyplot_page_id) the current one and bring the window to the
+// front. 1 = shown, 0 = no such page any more (closed, or the window is gone).
+GMTVTK_API int gmtvtk_xyplot_show_page_id(void *handle, int64_t id) {
+	XYPlot *p = static_cast<XYPlot*>(handle);
+	if (!xyAlive(p) || id == 0) return 0;
+	for (int i = 0; i < (int)p->pages.size(); ++i)
+		if ((int64_t)reinterpret_cast<uintptr_t>(p->pages[i].chart.Get()) == id) {
+			xySwitchPage(p, i);
+			return 1;
+		}
+	return 0;
 }
 
 // Number of series on the CURRENT page (-1 on a dead handle). Lets Julia iterate the page for Save.

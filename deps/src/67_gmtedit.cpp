@@ -755,7 +755,7 @@ static GmtEdit *buildGmtEdit(const char *title, double widthKm) {
 	s->win->setAttribute(Qt::WA_DeleteOnClose, true);
 	s->win->setWindowTitle(title && title[0] ? QString::fromUtf8(title) : QString("gmtedit"));
 	s->win->setWindowIcon(appIcon());
-	s->win->resize(1200, 860);                          // three stacked panels want height
+	fitWindowToScreen(s->win, 1200, 860);               // three stacked panels want height
 
 	QWidget     *central = new QWidget();
 	QVBoxLayout *lay     = new QVBoxLayout(central);

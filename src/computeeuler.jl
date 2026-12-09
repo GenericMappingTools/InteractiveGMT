@@ -557,14 +557,14 @@ function _ce_resid_along(st, plon::Float64, plat::Float64, threshold::Float64 = 
 end
 
 # ---------------------------------------------------------------------------------------------
-# The residues cube: every rotation's cost, as a (lat, lon, angle) volume. netCDF through GMT's own
-# 3-D grid writer; VTK written here, byte for byte the layout of Mirone's write_vtk (big-endian
+# The residues cube: every rotation's cost, as a (lat, lon, angle) volume. netCDF through iGMT's ONE cube writer
+# (_write_cube_nc, drop.jl); VTK written here, byte for byte the layout of Mirone's write_vtk (big-endian
 # binary rectilinear grid) — except that the scalars go out x-fastest, which is the order the
 # DIMENSIONS line promises (MATLAB's fwrite of a column-major slice wrote them y-fastest).
 function _ce_write_netcdf(fname::AbstractString, lon::Vector{Float64}, lat::Vector{Float64},
                           ang::Vector{Float64}, resid::Array{Float64,3})
 	cube = GMT.mat2grid(Float32.(resid), x = lon, y = lat, v = ang)
-	_gmtwrite(String(fname), cube)
+	_write_cube_nc(String(fname), cube, ang; dim_name = "angle", dim_units = "degree")   # THE cube writer
 	return
 end
 
