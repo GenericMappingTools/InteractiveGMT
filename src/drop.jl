@@ -1162,10 +1162,15 @@ function _cube_show_image_layer!(scene::Ptr{Cvoid}, info, k::Int, layer_index::C
 	(1 <= k <= length(imgs)) || error("image series: layer $k out of range (1..$(length(imgs)))")
 	I  = imgs[k]
 	ir = I.range
-	img, iw, ih, ibands = _drape_to_bbox(I, ir[1], ir[2], ir[3], ir[4]; outside = :transparent)
+	# The texture picked EXACTLY as the image add picks it (`_add_image_to_scene`): a one-band grey picture
+	# or a Bool mask at one byte per pixel (`_grey_texture`), anything else as RGBA. A layer switch drawing
+	# through another builder than the first upload made a series of masks come out black (true = 1).
+	gt = _grey_texture(I)
+	img, iw, ih, ibands = gt !== nothing ? gt : _drape_to_bbox(I, ir[1], ir[2], ir[3], ir[4]; outside = :transparent)
 	ok = ccall(_fn(:gmtvtk_image_set_pixels_h), Cint, (Ptr{Cvoid}, Cstring, Ptr{Cuchar}, Cint, Cint, Cint),
 	           scene, info.name, img, Cint(iw), Cint(ih), Cint(ibands))
 	ok == 0 && error("image series: the window has no image named \"$(info.name)\"")
+	eltype(I.image) == Bool && _push_image_dn(scene, info.name, I)   # a mask's readout: THIS layer's 0/1
 	v = get(_SCENE_OBJS, scene, nothing)                 # Save / the readout hand out the picture on screen
 	v === nothing || for i in eachindex(v)
 		(v[i][1] === :image && v[i][2] == info.name) && (v[i] = (:image, v[i][2], I); break)

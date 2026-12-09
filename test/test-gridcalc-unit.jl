@@ -359,3 +359,19 @@ end
 	p = IG._gc_write_result(joinpath(d, "m.tiff"), z .> 0, :mask, A, ".tiff", "test")
 	@test isfile(p)
 end
+
+@testitem "gridcalc: the kind pre-check behind the cube-of-results box computes and reads nothing" tags=[:unit, :fast] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	A = GMT.mat2grid(Float32[1 2 3; 4 5 6; 7 8 9]; x = [0.0, 1, 2], y = [0.0, 1, 2])
+	objs = Tuple{String,GMT.GMTgrid}[("cube", A)]
+	@test IG._gridcalc_eval(objs, Dict{String,String}(), "cube > 4"; kindonly = true) in (:mask, :bool)
+	@test IG._gridcalc_eval(objs, Dict{String,String}(), "(cube > 1) & (cube < 8)"; kindonly = true) in (:mask, :bool)
+	@test IG._gridcalc_eval(objs, Dict{String,String}(), "cube * 2"; kindonly = true) === :grid
+	# a "Load Grid" file is NOT read by the pre-check (this path does not even exist): it counts as a grid
+	ops = String[]
+	@test IG._gridcalc_eval(objs, Dict("f.grd" => "Z:/no/such/f.grd"), "cube > f.grd"; kindonly = true,
+	                        operands = ops) in (:mask, :bool)
+	@test sort(ops) == ["cube", "f.grd"]
+	# a scene with no cube registered never offers the box
+	@test IG._gc_cube_of(Ptr{Cvoid}(UInt(0x0C0BE)), "cube", "cube") === nothing
+end

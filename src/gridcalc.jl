@@ -482,7 +482,10 @@ end
 function _gridcalc_eval(objs::Vector{Tuple{String,GMTgrid}}, files::Dict{String,String}, expr::AbstractString;
                         rgbs::Vector{Tuple{String,GMTimage}} = Tuple{String,GMTimage}[],
                         alias::Union{Nothing,Base.RefValue{Tuple{String,String}}} = nothing,
-                        operands::Union{Nothing,Vector{String}} = nothing)
+                        operands::Union{Nothing,Vector{String}} = nothing, kindonly::Bool = false)
+	# `kindonly`: stop after the expression check and return its KIND (:mask, :grid, …) — nothing is
+	# computed, and a "Load Grid" file is not even read (it counts as a grid). The dialog's live
+	# "cube of results" test and the cube compute's own pre-check ask this way.
 	objs = _gc_with_reference(objs, files, expr)
 	ref = objs[1][2]
 	# Each name becomes a generated variable, the grid behind it read (and geometry-checked) the first
@@ -514,6 +517,12 @@ function _gridcalc_eval(objs::Vector{Tuple{String,GMTgrid}}, files::Dict{String,
 			if isempty(path)
 				badname = "unknown grid: " * nm
 				return "nothing"
+			end
+			if kindonly                  # a kind check reads no file: it is a grid operand
+				v = Symbol("_gc", length(vars) + 1)
+				vars[nm] = v
+				push!(arrays, v => Float32[])
+				return string(v)
 			end
 			G = _gmtread_trb(path)      # grids are READ in "TRB" — THE reader
 			# a one-band image file (a Landsat band .TIF) is a grid operand; an RGB one stays a picture
@@ -579,6 +588,7 @@ function _gridcalc_eval(objs::Vector{Tuple{String,GMTgrid}}, files::Dict{String,
 	end
 	ex = _gc_ifelse2(ex, kinds, labels)              # ifelse(mask, A) -> ifelse(mask, A, nothing-of-A's-kind)
 	kind = _gc_kind(ex, kinds, labels)
+	kindonly && return kind
 	(kind === :rgb && ex isa Symbol) && _gc_pixel_only(kind, ex, labels)     # a bare image: nothing to compute
 
 	# Evaluate in a throwaway module (nothing of the session reachable from the expression).
@@ -993,6 +1003,118 @@ function _gc_offer_disk(scene::Ptr{Cvoid}, z, kind::Symbol, ref::GMTgrid, ops::V
 	return Cint(2)
 end
 
+# ---- A CUBE OF RESULTS. A logical expression that uses a cube (its layer on screen is an operand like
+# any grid) can be run on EVERY layer of that cube: the result is a cube of MASKS, one Bool image per
+# layer, held as ONE layered element stepped by the cube layer slider — the same door an image series
+# goes through (`_open_ram_image_series!`, drop.jl), so it is a first-class cube (Scene Objects row,
+# "Cube layers…", Make movie's layer source). The dialog offers it (a checkbox by Compute) only while
+# `_gridcalc_cube_ok` says so.
+
+# The registered cube (its `_CUBES` snapshot) an operand LABEL stands for, or nothing. The window's
+# base cube is known to the calculator by the base label `basenm`.
+function _gc_cube_of(scene::Ptr{Cvoid}, basenm::AbstractString, label::AbstractString)
+	reg = get(_CUBES, scene, nothing)
+	reg === nothing && return nothing
+	haskey(reg, label) && return reg[label]
+	for (_, snap) in reg
+		(snap.info.isbase && label == basenm) && return snap
+	end
+	return nothing
+end
+
+# Layer `k` of a registered cube as a calculator operand: a slab of the cube in RAM (no copy), a
+# one-layer read off disk, or — for a cube of images (an earlier cube of masks) — that layer's image
+# as a grid (`_gc_image_grid`, so a mask stays a mask). Through the SAME readers the slider uses.
+function _gc_cube_layer(scene::Ptr{Cvoid}, snap, k::Int)::Union{GMTgrid,Nothing}
+	ser = get(_CUBE_IMAGES, (scene, snap.info.name), nothing)
+	ser === nothing || return _gc_image_grid(ser.images[k])
+	snap.ram === nothing || return _cube_layer_view(snap.ram, k)
+	return _read_cube_layer(snap.info.path, k)
+end
+
+# Layer `k`'s name for the result's slider title: the source cube's own (band name, then its third
+# coordinate), else nothing — the title then says "layer k/n" alone.
+function _gc_cube_layer_name(scene::Ptr{Cvoid}, snap, k::Int)::String
+	ser = get(_CUBE_IMAGES, (scene, snap.info.name), nothing)
+	ser === nothing || return ser.labels[k]
+	nm = _cube_band_name(snap.info.path, k)
+	isempty(nm) && (nm = _cube_layer_label(snap.ram, k))
+	return isempty(nm) ? "layer $k" : nm
+end
+
+# The dialog's live test (g_juliaEval, after every pause in typing): does `expr` use a cube AND give a
+# mask? Prints "1" or "0". `files` = the "Load Grid" paths, newline-separated (never read here).
+function _gridcalc_cube_ok(scene::Ptr{Cvoid}, basenm::AbstractString, expr::AbstractString, files::AbstractString = "")
+	ok = try
+		objs = _gridcalc_objects(scene, basenm)
+		fd = Dict{String,String}(basename(p) => String(p) for p in split(files, '\n') if !isempty(strip(p)))
+		ops = String[]
+		kind = isempty(objs) || isempty(strip(expr)) ? :none :
+		       _gridcalc_eval(objs, fd, expr; operands = ops, kindonly = true)
+		_gc_mask_kind(kind) && any(nm -> _gc_cube_of(scene, basenm, nm) !== nothing, ops)
+	catch
+		false
+	end
+	print(ok ? "1" : "0")
+	return nothing
+end
+
+# Compute `expr` on every layer of the cube(s) it uses. Grids that are not cubes take part in every
+# layer as they are; two cubes must have the same number of layers (layer k meets layer k). A
+# "Load Grid" file is read ONCE, not once per layer.
+function _gc_cube_compute(scene::Ptr{Cvoid}, basenm::AbstractString, objs::Vector{Tuple{String,GMTgrid}},
+                          files::Dict{String,String}, expr::AbstractString)::Cint
+	_snapshot_cube!(scene)                      # the active cube's registry entry up to date
+	alias = Ref(("", ""))
+	ops = String[]
+	kind = _gridcalc_eval(objs, files, expr; alias = alias, operands = ops, kindonly = true)
+	_gc_mask_kind(kind) ||
+		throw(_GcRejected("a cube of results is made only by a LOGICAL expression (a comparison, &, |, !): this one gives $(_gc_what(kind))"))
+	cubes = Dict{String,Any}()
+	for nm in ops
+		s = _gc_cube_of(scene, basenm, nm)
+		s === nothing || (cubes[nm] = s)
+	end
+	isempty(cubes) && throw(_GcRejected("the expression uses no cube: nothing to compute layer by layer"))
+	ns = unique(Int[s.info.n_layers for s in values(cubes)])
+	length(ns) == 1 ||
+		throw(_GcRejected("the cubes in the expression do not have the same number of layers ($(join(ns, ", ")))"))
+	n = ns[1]
+	static = copy(objs)
+	for nm in ops
+		(haskey(files, nm) && !any(t -> t[1] == nm, static)) || continue
+		G = _gmtread_trb(files[nm])
+		(G isa GMTimage && !_gc_is_rgb(G)) && (G = _gc_image_grid(G))
+		G isa GMTgrid || throw(_GcRejected(nm * " is not a grid"))
+		push!(static, (nm, G))
+	end
+	nx, ny = _grid_dims(objs[1][2])
+	_cube_fits_ram(nx * ny, n) ||
+		throw(_GcRejected("a cube of $n masks of $nx x $ny needs $(_gc_gb(1.2 * nx * ny * n)) and this computer has $(_gc_gb(Sys.free_memory())) free"))
+	src = cubes[first(nm for nm in ops if haskey(cubes, nm))]       # the first cube names the layers
+	masks  = Vector{GMTimage}(undef, n)
+	labels = Vector{String}(undef, n)
+	for k in 1:n
+		objs_k = Tuple{String,GMTgrid}[]
+		for (nm, G) in static
+			s = get(cubes, nm, nothing)
+			Gk = s === nothing ? G : _gc_cube_layer(scene, s, k)
+			Gk === nothing && error("cannot read layer $k of $nm")
+			push!(objs_k, (nm, Gk))
+		end
+		z = _gridcalc_eval(objs_k, Dict{String,String}(), expr)
+		masks[k]  = _gc_mask_image(z, objs_k[1][2])
+		labels[k] = _gc_cube_layer_name(scene, src, k)
+	end
+	short, legend = alias[]
+	title = _gc_unique_name(scene, (length(short) <= 60 ? short : first(short, 60) * "…") * " (3D)")
+	_viewer_log_info(scene, "Grid calculator: " * title * " — $n layers — " * legend)
+	_commit_mask!(scene, masks[1], title) == 0 && return Cint(0)
+	_open_ram_image_series!(scene, masks, labels, title)
+	GC.@preserve title _on_cube_slider(scene, Base.unsafe_convert(Cstring, title))
+	return Cint(1)
+end
+
 # C callback (Compute button): `cparams` is the newline-separated "key=value" block described in
 # 30_app.cpp's JuliaGridCalcFn — expr / base / file1…fileN.
 # Returns Cint 1 on success, 0 on failure — the dialog turns this into its own modal answer.
@@ -1009,6 +1131,8 @@ function _on_gridcalc(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 			files[basename(p)] = p
 		end
 		objs = _gc_with_reference(_gridcalc_objects(scene, _get(d, "base")), files, expr)
+		# the dialog's "cube of results" box was checked: every layer of the cube(s), a cube of masks
+		_get(d, "cube") == "1" && return _gc_cube_compute(scene, _get(d, "base"), objs, files, expr)
 
 		alias = Ref(("", ""))
 		ops = String[]

@@ -13059,6 +13059,8 @@ public:
 	Scene *scn = nullptr;
 	QPlainTextEdit *cmdEdit = nullptr;
 	QListWidget *listBox = nullptr;
+	QCheckBox *cubeBox = nullptr;   // "a cube of results", beside Compute (shown only when probeCube says so)
+	QTimer *probeTimer = nullptr;   // asks probeCube after a pause in typing
 	bool reallyClose = false;  // set by the parked row's "Delete": let the next close through
 	int nameEnd = -1;          // length of the expression right after a list name was put in (ifelseComma)
 	int autoComma = -1;        // length of the expression right after an automatic ", " (firstArgComma)
@@ -13069,6 +13071,7 @@ public:
 		if (!dlg) return;
 		unparkTool(scn, dlg);
 		fillList();
+		if (cubeBox && !cubeBox->isHidden()) probeCube();   // the cube it offered may have gone meanwhile
 		dlg->setWindowState(dlg->windowState() & ~Qt::WindowMinimized);
 		dlg->showNormal();
 		dlg->raise();
@@ -13256,6 +13259,31 @@ public:
 		auto compute = [this, d]() { runCompute(d); };
 		if (auto *b = d->findChild<QPushButton *>("push_compute")) QObject::connect(b, &QPushButton::clicked, d, compute);
 		if (auto *b = d->findChild<QPushButton *>("push_equal"))   QObject::connect(b, &QPushButton::clicked, d, compute);
+		// "A cube of results": a cube-icon checkbox right before Compute, VISIBLE only while the expression
+		// is a LOGICAL one that uses a cube (Julia's _gridcalc_cube_ok, asked after each pause in typing).
+		// Checked, Compute runs the expression on every layer of the cube and makes a cube of masks; the box
+		// then goes away until an edit of the expression meets the conditions again.
+		if (auto *bc = d->findChild<QPushButton *>("push_compute")) {
+			cubeBox = new QCheckBox(d);
+			cubeBox->setIcon(cubeIcon());
+			cubeBox->setIconSize(QSize(18, 18));
+			cubeBox->setFocusPolicy(Qt::NoFocus);
+			cubeBox->setToolTip("Compute on EVERY layer of the cube: the result is a cube of masks, one per "
+			                    "layer, stepped by the layer slider. Offered for a logical expression (a "
+			                    "comparison, &, |, !) that uses a cube.");
+			for (QBoxLayout *lay : d->findChildren<QBoxLayout *>()) {
+				const int at = lay->indexOf(bc);
+				if (at >= 0) { lay->insertWidget(at, cubeBox); break; }
+			}
+			cubeBox->hide();
+		}
+		probeTimer = new QTimer(d);
+		probeTimer->setSingleShot(true);
+		probeTimer->setInterval(300);
+		QObject::connect(probeTimer, &QTimer::timeout, d, [this]() { probeCube(); });
+		if (cmdEdit) QObject::connect(cmdEdit, &QPlainTextEdit::textChanged, d, [this]() {
+			if (probeTimer) probeTimer->start();
+		});
 		// No Close button (user's order, 2026-11-17): the dialog is left by its X, Esc or minimise, which
 		// all park it. The .ui still carries the button; it is hidden here, never wired.
 		if (auto *b = d->findChild<QPushButton *>("push_close"))   b->hide();
@@ -13367,6 +13395,49 @@ public:
 		tightenListRows(listBox);
 	}
 
+	// The cube glyph of the "cube of results" box: three shaded faces of an isometric cube.
+	static QIcon cubeIcon() {
+		const qreal dpr = 4.0;
+		QPixmap pm(int(18 * dpr), int(18 * dpr));
+		pm.setDevicePixelRatio(dpr);
+		pm.fill(Qt::transparent);
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		const QPointF top[4]   = {{9, 1.5}, {16.5, 5.25}, {9, 9}, {1.5, 5.25}};
+		const QPointF left[4]  = {{1.5, 5.25}, {9, 9}, {9, 16.5}, {1.5, 12.75}};
+		const QPointF right[4] = {{9, 9}, {16.5, 5.25}, {16.5, 12.75}, {9, 16.5}};
+		p.setPen(QPen(QColor(40, 40, 40), 0.9));
+		p.setBrush(QColor(160, 196, 238));  p.drawPolygon(top, 4);
+		p.setBrush(QColor(95, 145, 205));   p.drawPolygon(left, 4);
+		p.setBrush(QColor(60, 105, 170));   p.drawPolygon(right, 4);
+		p.end();
+		return QIcon(pm);
+	}
+
+	// Show the "cube of results" box only when Julia says the expression is LOGICAL and uses a cube
+	// (_gridcalc_cube_ok prints 1 or 0). Hidden, it is also unchecked: it never carries a stale choice.
+	void probeCube() {
+		if (!cubeBox) return;
+		bool ok = false;
+		const QString expr = cmdEdit ? cmdEdit->toPlainText().simplified() : QString();
+		if (!expr.isEmpty() && g_juliaEval && scn) {
+			QStringList paths;
+			for (int i = 0; listBox && i < listBox->count(); ++i) {
+				const QString pth = listBox->item(i)->data(Qt::UserRole).toString();
+				if (!pth.isEmpty()) paths << pth;
+			}
+			auto lit = [](QString t) { return t.replace("\"", "\\\""); };   // inside a Julia raw"…"
+			const QString cmd = QString("InteractiveGMT._gridcalc_cube_ok(Ptr{Cvoid}(UInt(%1)),raw\"%2\",raw\"%3\",raw\"%4\")")
+				.arg((qulonglong)reinterpret_cast<uintptr_t>(scn))
+				.arg(lit(baseName()), lit(expr), lit(paths.join('\n')));
+			std::vector<char> buf(64);
+			const int n = g_juliaEval(scn, cmd.toStdString().c_str(), buf.data(), (int)buf.size());
+			ok = n > 0 && QString::fromUtf8(buf.data(), n).trimmed() == "1";
+		}
+		if (!ok) cubeBox->setChecked(false);
+		cubeBox->setVisible(ok);
+	}
+
 	// Compute: the ONE action that evaluates. Hands the expression and the paths of the "Load Grid"
 	// entries to Julia; the dialog stays open so the next expression needs no reopening.
 	void runCompute(QDialog *d) {
@@ -13387,11 +13458,17 @@ public:
 				if (!p.isEmpty()) kv << QString("file%1=%2").arg(++k).arg(p);
 			}
 		}
-		showBusyDialog("Computing…");
+		const bool cube = cubeBox && !cubeBox->isHidden() && cubeBox->isChecked();
+		if (cube) kv << "cube=1";     // every layer of the cube: a cube of masks
+		showBusyDialog(cube ? "Computing every cube layer…" : "Computing…");
 		// 1 = computed; 2 = the expression was refused BEFORE computing (wrong operand for an operator,
 		// unknown name, other limits) and Julia already showed why; 0 = the computation itself failed.
 		const int ok = g_juliaGridCalc(scn, kv.join("\n").toUtf8().constData());
 		closeBusyDialog();
+		if (ok == 1 && cube) {        // done: the box goes away until an edit meets the conditions again
+			cubeBox->setChecked(false);
+			cubeBox->hide();
+		}
 		if (ok == 1) fillList();      // the result is a new Scene Objects grid -> offer it to the next expression
 		else if (ok == 0) QMessageBox::warning(d, "Grid calculator",
 		                             "Compute failed — see this window's Errors console for details.");
