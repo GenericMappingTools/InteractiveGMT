@@ -1423,7 +1423,13 @@ end
 # of the Account tab; Earth Search needs none.
 
 # The index list, in this order; the text of each is the Spectral indices dialog's own.
-const _RS_HLS_INDICES = ["NDVI", "EVI", "SAVI", "MSAVI", "NDMI", "NDWI", "MNDWI", "NBRI", "NDREI1", "NDREI2", "RGB"]
+const _RS_HLS_INDICES = ["NDVI", "EVI", "SAVI", "MSAVI", "NDMI", "NDWI", "MNDWI", "NBRI", "NDREI1", "NDREI2", "RGB",
+                         "NIR", "SWIR", "TEMPERATURE"]
+# The one-band entries' text (not indices: the band itself, per date).
+const _RS_HLS_BAND_TEXT = Dict{String,String}(
+	"NIR"         => "NIR — Near-infrared reflectance (L30 band 5, S30 band 8A)",
+	"SWIR"        => "SWIR — Short-wave infrared 1 reflectance, 1.61 µm (L30 band 6, S30 band 11)",
+	"TEMPERATURE" => "Temperature — Brightness temperature, °C (Landsat TIRS band 10: L30 dates only)")
 const _RS_HLS_PRODUCTS = [["L30", "S30"], ["L30"], ["S30"], ["S2"]]      # p_products, by index; "S2" = Earth Search
 _rs_hls_s2(d::Dict{String,String})::Bool = _rs_idx(d, "p_products") == 3
 
@@ -1514,7 +1520,9 @@ function _rs_window_box(scene::Ptr{Cvoid})
 end
 
 function _rs_hls_init(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
-	_rs_items(io, "p_index", String[n == "RGB" ? "RGB — True color image (automatic histogram stretch)" : "$(n) — $(_rs_index_text(n))" for n in _RS_HLS_INDICES])
+	_rs_items(io, "p_index", String[n == "RGB" ? "RGB — True color image (automatic histogram stretch)" :
+	                                haskey(_RS_HLS_BAND_TEXT, n) ? _RS_HLS_BAND_TEXT[n] : "$(n) — $(_rs_index_text(n))"
+	                                for n in _RS_HLS_INDICES])
 	_rs_set(io, "p_index", 0)
 	f = _rs_netrc_path()
 	u, p, why = try
@@ -1538,8 +1546,9 @@ function _rs_hls_init(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::
 	return _rs_hls_status(d, io)
 end
 
-# THE REGION THIS TOOL LAST RAN ON, kept in ~/.gmt/iGMT.ini (gmtvtk_setting_get/_set, the file every
-# iGMT preference lives in) as "W/E/S/N" in degrees. Written by each Get the series; read at open.
+# THE DEFAULT REGION the dialog opens on over an empty window, kept in ~/.gmt/iGMT.ini (gmtvtk_setting_get/_set, the file every
+# iGMT preference lives in) as "W/E/S/N" in degrees. Read at open; NEVER written by a run (the default
+# area is the user's own setting).
 const _RS_HLS_REGION_KEY = "remotes/hls_region"
 
 function _rs_hls_last_region()::Union{NTuple{4,Float64},Nothing}
@@ -1553,21 +1562,25 @@ function _rs_hls_last_region()::Union{NTuple{4,Float64},Nothing}
 	return (W, E, S, N)
 end
 
-_rs_hls_save_region(W::Float64, E::Float64, S::Float64, N::Float64) =
-	ccall(_fn(:gmtvtk_setting_set), Cvoid, (Cstring, Cstring), _RS_HLS_REGION_KEY, "$W/$E/$S/$N")
 
 function _rs_hls_status(d::Dict{String,String}, io::IOBuffer; pre::String = "")::Bool
 	ix = _rs_hls_index(d)
 	u, p = _rs_netrc_get(_rs_netrc_path(), _RS_URS)
 	roles = RS._HLS_INDEX[ix]
 	if _rs_hls_s2(d)
+		if !all(r -> haskey(RS._ES_BANDS20, r), roles)
+			_rs_status(io, pre * "Sentinel-2 has no thermal band: Temperature needs HLS (L30 + S30, or L30).")
+			return true
+		end
 		res = all(r -> haskey(RS._ES_BANDS10, r), roles) ? "10 m" : "20 m"
 		_rs_status(io, pre * "$(ix) takes $(join(roles, ", ")): Sentinel-2 L2A at $(res), from Earth Search (no login needed).")
 		return true
 	end
 	s2only = !all(r -> haskey(RS._HLS_BANDS["L30"], r), roles)
+	l30only = !all(r -> haskey(RS._HLS_BANDS["S30"], r), roles)
 	msg = "$(ix) takes $(join(roles, ", "))." *
-	      (s2only ? " Landsat has no red-edge bands: only the Sentinel-2 (S30) dates are used." : "")
+	      (s2only ? " Landsat has no red-edge bands: only the Sentinel-2 (S30) dates are used." : "") *
+	      (l30only ? " Sentinel-2 has no thermal band: only the Landsat (L30) dates are used." : "")
 	(isempty(u) || isempty(p)) &&
 		(msg *= " Reading HLS needs your NASA Earthdata login: save it in the Account tab.")
 	_rs_status(io, pre * msg)
@@ -1615,10 +1628,25 @@ end
 # Answers the polygons as closed lon/lat rings (RS._hls_rings) and a few words naming them.
 function _rs_hls_poly(scene::Ptr{Cvoid}, src::String)::Tuple{Vector{Matrix{Float64}},String}
 	if isfile(src)
-		D = _gmtread(src)
+		# A KMZ is a zipped KML: GDAL's KML driver opens only the KML inside it, through /vsizip/
+		# (the plain name comes back as an EMPTY dataset, not an error).
+		D = _gmtread(lowercase(splitext(src)[2]) == ".kmz" ? "/vsizip/" * src : src)
 		(D isa GMTdataset || D isa Vector{<:GMTdataset}) ||
 			error("\"$(basename(src))\" is not a vector file: the field polygon must be a polygon (GeoJSON, shapefile, GMT table…).")
 		rings = RS._hls_rings(D)
+		# An EMPTY window gets the polygon on screen: the same door a vector file opened into an empty
+		# window goes through (File > Open, a drop) -- framed on its own box, with its Scene Objects row.
+		if _rs_empty(scene)
+			_drop_into(scene, D, basename(src); promote = true, source = src)
+			# A polygon whose CRS is known stands on a bare window: its menu offers "Get me a background"
+			# (the Tiles Tool on its lon/lat box, the covering tiles selected, the anchor on its centre).
+			d1 = D isa GMTdataset ? D : D[1]
+			if !isempty(d1.proj4) || !isempty(d1.wkt)
+				b = RS._hls_work_region(Float64[], rings)
+				ccall(_fn(:gmtvtk_overlay_set_background_box_h), Cint,
+				      (Ptr{Cvoid}, Cstring, Cdouble, Cdouble, Cdouble, Cdouble), scene, basename(src), b[1], b[2], b[3], b[4])
+			end
+		end
 		return rings, "\"$(basename(src))\"" * (length(rings) > 1 ? " ($(length(rings)) polygons)" : "")
 	end
 	# A name in the window. Drawn polygons first, then imported vectors: the order the click pick
@@ -1686,7 +1714,8 @@ function _rs_hls_compute(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer
 	any(isnan, (W, E, S, N)) && error("Give the four limits of the region (degrees).")
 	(W < E && S < N) || error("The region must have W < E and S < N.")
 	(-180 <= W && E <= 180 && -90 <= S && N <= 90) || error("The region must be in longitudes -180..180 and latitudes -90..90.")
-	_rs_hls_save_region(W, E, S, N)				# what the dialog opens on next time, over an empty window
+	# The default region in iGMT.ini is the USER'S and never written by a run (user's order, 2026-12-09:
+	# a polygon run overwrote it with the polygon's box, over and over).
 	from, to = first(_rs_get(d, "p_from"), 10), first(_rs_get(d, "p_to"), 10)
 	# Empty: the cube and the series stay in memory. A folder: cube.nc + series.csv in it. A file name: the
 	# cube (.nc when no extension) + <name>_series.csv. A name without a folder is NEVER written relative to

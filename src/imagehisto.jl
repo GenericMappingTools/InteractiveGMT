@@ -157,3 +157,47 @@ function _register_image_histo()
 	ccall(_fn(:gmtvtk_set_image_histo_callback), Cvoid, (Ptr{Cvoid},), cb)
 	return nothing
 end
+
+# "Image -> Show Histogram -> Grid": on a window showing a GRID, the histogram of the grid's own z
+# values — the "Image" entry beside it counts its rendered colours. The grid is THE one on display
+# (`_active_grid`: the layer the colour bar and the readout describe, a cube's current layer included),
+# read where it lies (`_zmat`, no copy); the bins are `_histogram`, the X,Y tool's own (one quantity,
+# one function), their COUNT from the viewer's port of Mirone's prompt (showGridHistogram: bin width,
+# default range/20); the bars go to the X,Y tool — a new page in the one X,Y window, or that window opened.
+function _on_grid_histo(scene::Ptr{Cvoid}, nbins::Cint)::Cvoid
+	try
+		name = _active_grid_name(scene)
+		G = _active_grid(scene, name)
+		G isa GMTgrid || error("the window shows no grid")
+		c, k, w = _histogram(_zmat(G), Int(nbins))   # nbins: Mirone's round(range / bin width), asked by the viewer
+		nm = !isempty(name) ? name :
+		     unsafe_string(ccall(_fn(:gmtvtk_base_name_h), Cstring, (Ptr{Cvoid},), scene))
+		isempty(nm) && (nm = "grid")
+		zu = strip(replace(String(G.z_unit), '\0' => ""))
+		zl = isempty(zu) ? "z" : "z ($(zu))"
+		page = "$(nm) histogram"
+		if _XY_CURRENT[] != C_NULL && ccall(_fn(:gmtvtk_xyplot_is_alive), Cint, (Ptr{Cvoid},), _XY_CURRENT[]) != 0
+			p = _FIGREG[_XY_CURRENT[]]::QtXYPlot
+			_xy_addpage!(p.h, p, page, c, k, page; xlabel = zl, ylabel = "count", kind = :bar, barwidth = 0.9w)
+		else
+			h = ccall(_fn(:gmtvtk_xyplot_open), Ptr{Cvoid}, (Cstring,), page)
+			h == C_NULL && error("could not open the X,Y plot window")
+			p = _register_fig!(QtXYPlot(h))
+			_start_pump()
+			_XY_CURRENT[] = h
+			_xy_set_labels(p, zl, "count")
+			_xyadd!(p, c, k; name = page, kind = :bar, barwidth = 0.9w)
+		end
+		ccall(_fn(:gmtvtk_xyplot_bring_front), Cvoid, (Ptr{Cvoid},), p.h)
+	catch err
+		_tool_failed(scene, "Grid histogram", err)
+	end
+	return nothing
+end
+
+function _register_grid_histo()
+	haskey(_LIB_FNS, :gmtvtk_set_grid_histo_callback) || return nothing
+	cb = @cfunction((s, n) -> Base.invokelatest(_on_grid_histo, s, n), Cvoid, (Ptr{Cvoid}, Cint))
+	ccall(_fn(:gmtvtk_set_grid_histo_callback), Cvoid, (Ptr{Cvoid},), cb)
+	return nothing
+end

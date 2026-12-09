@@ -2379,6 +2379,9 @@ GMTVTK_API void gmtvtk_set_cpt_grid(void *handle, int gridSel, const double *cz,
 	if (tgt) {
 		tgt->cz.assign(cz, cz + n);
 		tgt->crgb.assign(crgb, crgb + (size_t)3 * n);
+		// A CUBE added as an EXTRA (an HLS series over a window that already showed something) is a cube
+		// all the same: its palette is the cube's, for EVERY layer, exactly as for a base cube below.
+		if (tgt->cubeLayers > 1 && g_juliaCubeCpt) g_juliaCubeCpt(s, cz, crgb, n);
 	}
 	if (gridSel < 0) {
 		s->baseCz.assign(cz, cz + n);
@@ -5312,6 +5315,11 @@ GMTVTK_API void gmtvtk_binarize_set_preview(void *dlg, int w, int h, const unsig
 // counts at a time back with gmtvtk_histo_set_counts. Returns 1/0. nullptr to detach.
 GMTVTK_API void gmtvtk_set_image_histo_callback(JuliaImageHistoFn fn) {
 	g_juliaImageHisto = fn;
+}
+
+// Register "Image -> Show Histogram -> Grid": fn(scene, nbins) plots the displayed grid's z histogram.
+GMTVTK_API void gmtvtk_set_grid_histo_callback(JuliaGridHistoFn fn) {
+	g_juliaGridHisto = fn;
 }
 
 // Push one band's histogram into the open Image histogram dialog `dlg` (an ImageHistoDialog*).
@@ -8460,6 +8468,16 @@ static void testArrowStyleFromSpec(ArrowStyle &a, const char *spec) {
 	}
 }
 
+// Vertex `k` of drawn shape `idx`, in TRUE coordinates (x, y, z as picked). 1 = found.
+GMTVTK_API int gmtvtk_poly_vertex_test(void *scene, int idx, int k, double *out3) {
+	Scene *s = static_cast<Scene*>(scene);
+	if (!s || !out3 || idx < 0 || idx >= (int)s->polys.size()) return 0;
+	const Polygon &pg = s->polys[idx];
+	if (k < 0 || k >= (int)pg.v.size()) return 0;
+	out3[0] = pg.v[k][0];  out3[1] = pg.v[k][1];  out3[2] = pg.v[k][2];
+	return 1;
+}
+
 // The drawn shape `idx`: out5 = { vertex count, line cells in its actor, isArrow, head length on screen
 // in px (tip to the shaft's end), filled triangles shown (0 when its face actor is hidden or absent) }.
 GMTVTK_API int gmtvtk_poly_shape_test(void *scene, int idx, double *out5) {
@@ -8967,6 +8985,24 @@ GMTVTK_API int gmtvtk_overlay_set_tiles_box_h(void *scene, const char *name, dou
 		return 1;
 	}
 	return 0;
+}
+
+// Mark the overlay named `name` — or, for a file split into one overlay per feature category, every
+// overlay of the group `name` — as standing for the lon/lat box W/E/S/N (the whole file's bounding box)
+// on a window with no background: while the window shows no raster, its menu offers "Get me a
+// background" — the Tiles Tool opened on the box, the covering tiles selected, the anchor on its centre
+// (tilesToolOpenOn). Returns how many overlays were marked.
+GMTVTK_API int gmtvtk_overlay_set_background_box_h(void *scene, const char *name, double W, double E, double S, double N) {
+	Scene *s = (Scene*)scene;
+	if (!s || !sceneAlive(s) || !name || !name[0] || !(E > W && N > S)) return 0;
+	int n = 0;
+	for (auto &o : s->overlays) {
+		if (o.name != name && o.groupName != name) continue;
+		o.hasTilesBox = true;  o.tilesBackground = true;
+		o.tilesBox[0] = W;  o.tilesBox[1] = E;  o.tilesBox[2] = S;  o.tilesBox[3] = N;
+		++n;
+	}
+	return n;
 }
 
 // Tool dialog `tool` has scene footprints on this window: a plain left click in the view is sent to it as

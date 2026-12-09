@@ -320,6 +320,9 @@ struct Overlay {
 	// Tool opened on it (tilesToolOpenOn, 70_window.cpp). Set by gmtvtk_overlay_set_tiles_box_h.
 	bool hasTilesBox = false;
 	double tilesBox[4] = {0, 0, 0, 0};       // W, E, S, N in degrees
+	// The same box, offered as "Get me a background" while the window shows no raster (a field polygon
+	// loaded into an empty window, RemoteS HLS). Set by gmtvtk_overlay_set_background_box_h.
+	bool tilesBackground = false;
 	std::vector<unsigned char> segRGB;       // ONE COLOUR PER SEGMENT (nseg*3, 0..255) drawn instead of the line
 	                                          // colour; empty = the line colour (overlaySetSegColors, 55_lineprops.cpp)
 	bool riverNet = false;                   // a RIVER NETWORK (Drainage analysis' streams, one segment per
@@ -7386,7 +7389,32 @@ static int mecaHitAt(Scene *s, int x, int y);   // beachball under cursor (defin
 
 // Mouse move (default priority): live coordinate readout. Runs only when the gizmo
 // did not grab the drag (the gizmo's high-priority observer aborts the event then).
-static void onMouseMove(vtkObject*, unsigned long, void *clientData, void* /*cd*/) {
+static bool sceneShowsAnything(Scene *s);   // 55_lineprops.cpp: is any element on screen?
+
+// SWIPE: the readout speaks for the HALF the cursor is in (57_swipe.cpp). The layer of the other half
+// is hidden for the length of one readout and put back after it, so the readout's own resolvers
+// (resolveActiveGrid, seenImageOnRay, the active-z routing) see exactly what the eye sees there.
+struct SwipeReadSave {
+	vtkProp3D *hidden = nullptr;
+	const GridZ *actZ = nullptr;
+	int    nx = 0, ny = 0;
+	double x0 = 0, x1 = 1, y0 = 0, y1 = 1;
+};
+static void swipeReadoutBegin(Scene *s, int mx, SwipeReadSave &sv);   // 57_swipe.cpp
+static void swipeReadoutEnd(Scene *s, SwipeReadSave &sv);             // 57_swipe.cpp
+
+static void onMouseMoveRead(vtkObject *caller, unsigned long eid, void *clientData, void *cd);
+
+static void onMouseMove(vtkObject *caller, unsigned long eid, void *clientData, void *cd) {
+	Scene *s = static_cast<Scene*>(clientData);
+	SwipeReadSave sv;
+	if (s && s->swipeOn && s->widget && s->widget->interactor())
+		swipeReadoutBegin(s, s->widget->interactor()->GetEventPosition()[0], sv);
+	onMouseMoveRead(caller, eid, clientData, cd);
+	if (s) swipeReadoutEnd(s, sv);
+}
+
+static void onMouseMoveRead(vtkObject*, unsigned long, void *clientData, void* /*cd*/) {
 	Scene *s = static_cast<Scene*>(clientData);
 	// Skip the readout only WHILE a rubber-band box is being dragged (the drag owns the cursor).
 	// Not on rbEnabled: that is set once, for good, on every point-cloud window (enableRubberBand) --
@@ -7394,6 +7422,10 @@ static void onMouseMove(vtkObject*, unsigned long, void *clientData, void* /*cd*
 	// (an MB swath cloud gridded by the 3D Soundings pane).
 	if (s->rbSelecting)
 		return;
+	if (!sceneShowsAnything(s)) {
+		if (s->win && s->win->statusBar()) s->win->statusBar()->clearMessage();
+		return;
+	}
 	int *p = s->widget->interactor()->GetEventPosition();   // device px, bottom-up
 	const int mx = p[0], my = p[1];
 	// Per-symbol hover info: if the cursor is over a symbol that carries metadata (e.g. a volcano),

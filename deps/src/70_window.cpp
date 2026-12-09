@@ -9262,6 +9262,16 @@ static bool gridDisplayedRGB(vtkScalarsToColors *lut, const GridZ &z, std::vecto
 	return true;
 }
 
+// THE pixels of one EXTRA, whichever way the window reached it (by name or as "what is on screen"):
+// its drape's texture, else a GRID's z through its own colour table, else its actor. A grid extra is
+// LOD tiles under an assembly: reading its actor first got a placeholder's 4 vertices, and the
+// histogram of a whole NDVI cube layer came out as 4 pixels.
+static bool extraDisplayedRGB(ExtraObj &ex, std::vector<unsigned char> &out, int &nb) {
+	if (actorDisplayedRGB(ex.drape, out, nb)) return true;
+	if (!ex.isImage && gridDisplayedRGB(ex.lut, ex.gridZ, out, nb)) return true;
+	return actorDisplayedRGB(vtkActor::SafeDownCast(ex.actor.Get()), out, nb);
+}
+
 // Resolve "the image on display" for this window (optionally the Scene Objects element `name`) and
 // hand back its pixels. Order mirrors what the user sees: a named element first, then the primary
 // bare image / flat-2-D drape, then the grid surface, then the first visible image extra.
@@ -9272,9 +9282,7 @@ static bool sceneDisplayedRGB(Scene *s, const char *name, std::vector<unsigned c
 		for (auto &ex : s->extras) {
 			if (ex.name != name) continue;
 			label = QString::fromStdString(ex.name);
-			if (actorDisplayedRGB(ex.drape, out, nb)) return true;
-			if (!ex.isImage && gridDisplayedRGB(ex.lut, ex.gridZ, out, nb)) return true;
-			return actorDisplayedRGB(vtkActor::SafeDownCast(ex.actor.Get()), out, nb);
+			return extraDisplayedRGB(ex, out, nb);
 		}
 		if (!s->imageOnly && !s->surfName.empty() && s->surfName == name &&
 		    gridDisplayedRGB(s->surfLut, s->gridZ, out, nb)) { label = QString::fromStdString(s->surfName); return true; }
@@ -9313,8 +9321,7 @@ static bool sceneDisplayedRGB(Scene *s, const char *name, std::vector<unsigned c
 		auto &ex = s->extras[k];
 		vtkProp3D *pa = ex.drape ? static_cast<vtkProp3D *>(ex.drape.Get()) : ex.actor.Get();
 		if (!pa || !pa->GetVisibility()) continue;
-		if (actorDisplayedRGB(vtkActor::SafeDownCast(pa), out, nb) ||
-		    (!ex.isImage && gridDisplayedRGB(ex.lut, ex.gridZ, out, nb))) {
+		if (extraDisplayedRGB(ex, out, nb)) {
 			label = QString::fromStdString(ex.name);
 			return true;
 		}
@@ -9626,6 +9633,29 @@ public:
 // and the dialog shrunk to the one remaining plot (new_height = 400 - 275 + 40 = 165).
 // `displayed` = the "Show it in 0-255" window: the histogram of the 8-bit copy the window DISPLAYS,
 // counted by the same Julia function, instead of the image's own (16-bit) values.
+// "Image -> Show Histogram -> Grid" — port of Mirone's GridToolsHistogram_CB: the bin WIDTH is asked,
+// its default the grid's z range over 20 ("Enter Bin Width (default is 20 bins)"), and the histogram
+// gets round(range / width) bins over the grid's [zmin, zmax]. The range is the DISPLAYED grid's own
+// values (resolveActiveGrid: the layer the colour bar and readout describe). Counting and plotting are
+// the host's (g_juliaGridHisto: the X,Y tool's `_histogram`).
+static void showGridHistogram(QWidget *parent, Scene *s) {
+	if (!g_juliaGridHisto) return;
+	const ActiveGrid ag = resolveActiveGrid(s);
+	if (!ag.valid || !ag.z) return;
+	double lo = std::numeric_limits<double>::infinity(), hi = -lo;
+	for (float v : *ag.z)
+		if (std::isfinite(v)) { lo = std::min(lo, (double)v);  hi = std::max(hi, (double)v); }
+	if (!(hi > lo)) { g_juliaGridHisto(s, 1); return; }
+	bool ok = false;
+	const QString r = QInputDialog::getText(parent, "Histogram", "Enter Bin Width (default is 20 bins)",
+	                                        QLineEdit::Normal, QString::number((hi - lo) / 20.0, 'g', 6), &ok);
+	if (!ok) return;
+	const double bw = std::fabs(r.trimmed().toDouble(&ok));
+	if (!ok || !(bw > 0.0)) return;
+	const int n = (int)std::lround((hi - lo) / bw);
+	g_juliaGridHisto(s, std::max(1, n));
+}
+
 static void showImageHistogram(QWidget *parent, Scene *s, const char *name, bool displayed = false) {
 	if (!g_juliaImageHisto) {
 		QMessageBox::warning(parent, "Image histogram",
@@ -34630,6 +34660,11 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	// Show Histogram (image_histo.m): the histogram of what the window DISPLAYS — for a grid that is
 	// its rendered colour image, never its z values.
 	QAction *aHisto = mImage->addAction("Show &Histogram", [win, s]() { showImageHistogram(win, s, ""); });
+	// On a window showing a GRID the entry is split in two: "Image", the same histogram of what is
+	// displayed (above), and "Grid", the histogram of the grid's own z values (host, X,Y tool).
+	QMenu *mHisto = mImage->addMenu("Show &Histogram");
+	mHisto->addAction("&Image", [win, s]() { showImageHistogram(win, s, ""); });
+	mHisto->addAction("&Grid", [win, s]() { showGridHistogram(win, s); });
 	// Image resize (imageresize.m), where mirone_uis.m puts it: in the Image menu, after a separator.
 	QAction *aResize = mImage->addAction("Image &resize…", [win, s]() {
 		showImageResize(win, s, displayedImageName(s).toUtf8().constData());
@@ -34658,8 +34693,11 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	});
 	// Binarize needs an image to threshold — greyed out (refreshed on every open) when the window
 	// holds none. Show Histogram works off the DISPLAY, so a grid window qualifies too.
-	QObject::connect(mImage, &QMenu::aboutToShow, [s, aBinarize, aHisto, aResize, aShape, aClassify,
+	QObject::connect(mImage, &QMenu::aboutToShow, [s, aBinarize, aHisto, mHisto, aResize, aShape, aClassify,
 	                                              aEnh1, aFlipUD, aFlipLR, aRgbExp, aBands]() {
+		const bool showsGrid = resolveActiveGrid(s).valid;   // the grid the colour bar and readout describe
+		aHisto->setVisible(!showsGrid);
+		mHisto->menuAction()->setVisible(showsGrid);
 		// Load Bands is always available: without a multiband raster behind the window it asks for
 		// separate band files (BandsListDialog::askBandFiles).
 		aBands->setEnabled(true);
@@ -36938,6 +36976,10 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	});
 	tbSwipe->setMenu(swipeModeMenu);
 	tbSwipe->setIcon(makeSwipeIcon());                    // starting glyph (default mode = Swipe)
+	// Its tooltip from birth (the mode switch re-words it, 57_swipe.cpp): before, it got one only once a
+	// mode was picked from the dropdown, so the button sat there with none.
+	tbSwipe->setToolTip("Swipe: split two layers of this window across a draggable divider "
+	                    "(needs two grids or images; the arrow switches to Link)");
 	tb->addWidget(tbSwipe);
 	// This window's own availability, AND every other window's: Link's cross-window pairing means a
 	// new window can be the second half every ALREADY-OPEN window was missing (the mirror of the

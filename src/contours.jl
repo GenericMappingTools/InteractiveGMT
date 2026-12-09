@@ -453,7 +453,12 @@ function _on_contours(scene::Ptr{Cvoid}, params::AbstractString;
 	# over each other where the surface is steep and the levels crowd together.
 	lboxc = NTuple{2,Float64}[];  lboxa = Float64[];  lboxw = Float64[];  lboxh = Float64[]
 	drawn = Float64[]                               # levels that actually produced a line, for the recolour
+	gsrs = _raster_srs(G)
 	for (lev, xyz, segoff, nseg, npts) in sets
+		# Traced in the GRID's system: into the window's, through THE line crossing every plot takes.
+		xyz, segoff = _xyz_to_window(scene, gsrs, xyz, segoff)
+		nseg, npts = length(segoff) - 1, length(xyz) ÷ 3
+		nseg == 0 && continue
 		name = "Contour " * _contour_fmt(lev)
 		txt  = _contour_fmt(lev)
 		# How wide THIS level's annotation is on screen, in world units, measured in the very text

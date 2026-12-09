@@ -487,3 +487,28 @@ function _ds_like(s::GMTdataset, m::Matrix{Float64}, text, srs::AbstractString)
 	startswith(srs, "+") || startswith(srs, "EPSG") ? (d.proj4 = String(srs)) : (d.wkt = String(srs))
 	return d
 end
+
+# Lines in the overlay exports' flat layout (xyz = x,y,z per vertex; segoff = 0-based segment starts,
+# length nseg+1), in system `src`, into the window's own coordinates — THE line crossing
+# (`_lines_to_window`), z riding along. What every tool that TRACES lines out of a raster (Digitize
+# whites, the Shape detector's outlines, Contours) hands the viewer: the raster's coordinates are its
+# OWN system's, and drawn raw in a window of another system the line lands far off the map — on
+# screen nowhere, its Scene Objects row checked. Same system or unreferenced: returned untouched.
+function _xyz_to_window(scene::Ptr{Cvoid}, src::AbstractString, xyz::Vector{Float64}, segoff::Vector{Cint})
+	_xform_ctx(scene, src) === nothing && return xyz, segoff
+	mats = Matrix{Float64}[]
+	for k in 1:length(segoff) - 1
+		a, b = Int(segoff[k]), Int(segoff[k + 1])
+		b > a && push!(mats, permutedims(reshape(xyz[3a + 1:3b], 3, b - a)))
+	end
+	pieces, _, _ = _lines_to_window(scene, src, mats)
+	xo = Float64[];  so = Cint[0]
+	for p in pieces
+		size(p, 1) < 2 && continue
+		for r in 1:size(p, 1)
+			push!(xo, p[r, 1], p[r, 2], p[r, 3])
+		end
+		push!(so, Cint(length(xo) ÷ 3))
+	end
+	return xo, so
+end

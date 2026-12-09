@@ -207,8 +207,9 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_overlay_set_filled_h, :gmtvtk_overlay_set_vwkey_h, :gmtvtk_grid_share_zscale_h,
 	:gmtvtk_overlay_set_tool_pick_h,     # a tool's guide line its dialog can be pointed at (src/swot.jl)
 	:gmtvtk_overlay_set_tiles_box_h,     # a line standing for a lon/lat box: its menu opens the Tiles Tool (geocode.jl)
+	:gmtvtk_overlay_set_background_box_h,  # a field polygon on a bare window: "Get me a background" (RemoteS HLS)
 	:gmtvtk_set_click_tool_h,            # a plain click in the view goes to a scene dialog (s2products.jl, landsat.jl)
-	:gmtvtk_set_image_histo_callback, :gmtvtk_histo_set_counts, :gmtvtk_histo_set_bands, :gmtvtk_histo_offer_display8,
+	:gmtvtk_set_image_histo_callback, :gmtvtk_set_grid_histo_callback, :gmtvtk_histo_set_counts, :gmtvtk_histo_set_bands, :gmtvtk_histo_offer_display8,
 	:gmtvtk_set_image_enhance_callback, :gmtvtk_enhance_set_band, :gmtvtk_enhance_set_auto_limits, :gmtvtk_enhance_set_data_range,
 	:gmtvtk_set_rgb_scatter_callback, :gmtvtk_set_forget_callback,
 	:gmtvtk_set_grid_pin_callbacks,   # the viewer keeps grid buffers in place; Julia pins them (drop.jl _ZPINS)

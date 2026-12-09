@@ -269,7 +269,7 @@ end
 # Aquamoto's Run-in drive it — no new drawing mechanism for this tool. Packed here rather than
 # through `_pack_dataset`, which samples a GRID for the missing z: this window may hold nothing but
 # the image, and the shapes are outlines OF that image, so they lie in its plane, z = 0.
-function _ff_draw_shapes(scene::Ptr{Cvoid}, D, name::String, group::String)
+function _ff_draw_shapes(scene::Ptr{Cvoid}, D, name::String, group::String, src::AbstractString)
 	xyz, segoff = Float64[], Cint[0]
 	for seg in (D isa GMTdataset ? (D,) : collect(D))
 		m = seg isa GMTdataset ? seg.data : seg
@@ -278,7 +278,10 @@ function _ff_draw_shapes(scene::Ptr{Cvoid}, D, name::String, group::String)
 		end
 		push!(segoff, Cint(length(xyz) ÷ 3))
 	end
+	# Outlines in the IMAGE's system (`src`): into the window's, through THE line crossing.
+	xyz, segoff = _xyz_to_window(scene, src, xyz, segoff)
 	nseg, npts = length(segoff) - 1, length(xyz) ÷ 3
+	nseg == 0 && error("the shapes lie outside this window's map")
 	cr, cg, cb = _ovl_color(nothing, :lines)
 	# `gmtvtk_add_overlay_ex_h`, not the plain one, for its `groupName`: every colour's shapes fold
 	# under ONE collapsible master row in Scene Objects, so the whole detection shows, hides or dies
@@ -344,7 +347,7 @@ function _on_floodfill(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 				for (i, m) in enumerate(masks)
 					D = _ff_digitize(m, I, minpts)
 					D === nothing && continue
-					_ff_draw_shapes(scene, D, "Colour $i", grp)      # …all under ONE master row
+					_ff_draw_shapes(scene, D, "Colour $i", grp, _raster_srs(I))      # …all under ONE master row
 					drew += 1
 				end
 				drew == 0 && (_viewer_log_error(scene,
@@ -373,7 +376,7 @@ function _on_floodfill(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 				"Shape detector: no shape's outline reached $minpts pixels — lower Min"); return Cint(0))
 			# Grouped even when there is one colour: several disjoint bodies can share it, and they
 			# must still show/hide/die together under one master row.
-			_ff_draw_shapes(scene, D, "Colour 1", "$src (shapes)")
+			_ff_draw_shapes(scene, D, "Colour 1", "$src (shapes)", _raster_srs(I))
 		elseif mode == 2                                 # radio_mask
 			_commit_mask!(scene, _ff_mask_image(_ff_clean(mask), I), "$src (segmentation mask)")
 		else                                             # radio_colorSegment

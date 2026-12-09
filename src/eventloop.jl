@@ -107,6 +107,7 @@ function _ensure_callbacks()
 	                    ("forget",      _register_forget),
 	                    ("aquamoto",    _register_aquamoto),
 	                    ("imagehisto",  _register_image_histo),
+	                    ("gridhisto",   _register_grid_histo),
 	                    ("imageenhance", _register_image_enhance),
 	                    ("imageresize", _register_image_resize),
 	                    ("floodfill",   _register_floodfill),

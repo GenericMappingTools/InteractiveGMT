@@ -605,7 +605,49 @@ static QIcon makeCubeViewIcon() {
 // (veOwner = activeOwnerTag) and is drawn at. Marching the BASE relief at the BASE scale put the
 // vertices of a line drawn on a second surface (mbeditviz's grid in an mbgrdviz window) on another
 // surface than the one on screen, and the line never showed (SACRED_LAW.md: one operation, one surface).
+static bool polyPickWorldHit(Scene *s, int mx, int my, double outTrue[3]);
+
+// A DRAW TOOL'S CLICK ALWAYS PUTS A VERTEX DOWN (user's order, 2026-12-09: "a line drawing just draws
+// the line, without any condition"). The surface hit (polyPickWorldHit) places it ON what is drawn when
+// the ray meets it; when it does not — a layer shown flat while its relief scale says otherwise, a grid
+// whose numbers are NaN under the click, anything — the click is still a vertex: on the drawn actors
+// under the cursor (pickSurfaceXY, the profile track's pick), else on the map plane (z = 0), else at the
+// middle of the visible depth range under the cursor. Never refused.
 static bool polyPickWorld(Scene *s, int mx, int my, double outTrue[3]) {
+	if (polyPickWorldHit(s, mx, my, outTrue)) return true;
+	if (!s || !s->ren) return false;
+	const ActiveGrid ag = resolveActiveGrid(s);
+	const double zFloor = ag.valid ? ag.zmin : s->zmin;
+	auto zAt = [&](double x, double y) {
+		const double z = sampleActiveZ(s, x, y);
+		return std::isnan(z) ? (std::isfinite(zFloor) ? zFloor : 0.0) : z;
+	};
+	double tx, ty;
+	if (pickSurfaceXY(s, mx, my, tx, ty)) {
+		outTrue[0] = tx;  outTrue[1] = ty;  outTrue[2] = zAt(tx, ty);
+		return true;
+	}
+	double nr[4], fr[4];
+	s->ren->SetDisplayPoint((double)mx, (double)my, 0.0); s->ren->DisplayToWorld();
+	for (int i = 0; i < 4; ++i) nr[i] = s->ren->GetWorldPoint()[i];
+	s->ren->SetDisplayPoint((double)mx, (double)my, 1.0); s->ren->DisplayToWorld();
+	for (int i = 0; i < 4; ++i) fr[i] = s->ren->GetWorldPoint()[i];
+	if (nr[3] != 0.0) { nr[0] /= nr[3]; nr[1] /= nr[3]; nr[2] /= nr[3]; }
+	if (fr[3] != 0.0) { fr[0] /= fr[3]; fr[1] /= fr[3]; fr[2] /= fr[3]; }
+	const double dirz = fr[2] - nr[2];
+	double t0 = 0.5;
+	if (!s->globe && dirz != 0.0) {
+		const double t = -nr[2] / dirz;
+		if (std::isfinite(t)) t0 = t;
+	}
+	const double W[3] = { nr[0] + t0*(fr[0] - nr[0]), nr[1] + t0*(fr[1] - nr[1]), nr[2] + t0*dirz };
+	double zz;
+	sceneWorldToGeo(s, W, outTrue[0], outTrue[1], zz);
+	outTrue[2] = s->globe ? zz : zAt(outTrue[0], outTrue[1]);
+	return true;
+}
+
+static bool polyPickWorldHit(Scene *s, int mx, int my, double outTrue[3]) {
 	double nr[4], fr[4];
 	s->ren->SetDisplayPoint((double)mx, (double)my, 0.0); s->ren->DisplayToWorld();
 	for (int i = 0; i < 4; ++i) nr[i] = s->ren->GetWorldPoint()[i];

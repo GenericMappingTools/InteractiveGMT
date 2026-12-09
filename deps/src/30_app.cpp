@@ -1180,6 +1180,12 @@ typedef int (*JuliaImageHistoFn)(void *scene, void *dlg, const unsigned char *px
                                  const char *name, int displayed);
 static JuliaImageHistoFn g_juliaImageHisto = nullptr;
 
+// "Image -> Show Histogram -> Grid": on a window showing a GRID, the histogram of that grid's own z
+// values (the "Image" entry beside it is the histogram of its rendered colours). fn(scene, nbins): the host
+// resolves the displayed grid itself (savefile.jl `_active_grid`) and plots it in the X,Y tool.
+typedef void (*JuliaGridHistoFn)(void *scene, int nbins);
+static JuliaGridHistoFn g_juliaGridHisto = nullptr;
+
 // "Image -> Image Enhance -> 1 - Indexed and RGB" (port of Mirone src_figs/image_enhance.m). The
 // dialog (ImageEnhanceDialog, 70_window.cpp, deps/ui/image_enhance.ui) owns the contrast WINDOW (a
 // display state) and sends every PIXEL operation here as "op;args":

@@ -123,6 +123,10 @@ function _digitize_whites(scene::Ptr{Cvoid}, name::AbstractString)
 	_is_mask_image(I) || error("Digitize whites: '$(name)' is not a mask (a two-state integer image)")
 	xyz, segoff, nseg, npts = _digitize_rings(I, _mask_white(I))
 	(nseg == 0) && error("Digitize whites: this mask has no white region to digitize")
+	# The rings are in the MASK's system: into the window's, through THE line crossing every plot takes.
+	xyz, segoff = _xyz_to_window(scene, _raster_srs(I), xyz, segoff)
+	nseg, npts = length(segoff) - 1, length(xyz) ÷ 3
+	(nseg == 0) && error("Digitize whites: the mask's outline lies outside this window's map")
 	r, g, b = _ovl_color(_DIGITIZE_COLOR, :lines)
 	nm = (isempty(name) ? "Mask" : String(name)) * " boundary"
 	# noConvertToPoints=1 (scattering an outline to points is meaningless), zIsPlaceholder=1 (the z

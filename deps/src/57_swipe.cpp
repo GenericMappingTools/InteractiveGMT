@@ -185,6 +185,37 @@ static void swipeUpdateGeometry(Scene *s) {
 	swipePlaceBar(s);
 }
 
+// The hover readout's side of the divider (onMouseMove, 10_geometry.cpp): A keeps the half LEFT of the
+// line, B the half right of it (swipeUpdateGeometry). The layer of the OTHER half is hidden for one
+// readout and the active-grid routing re-resolved through THE resolver, so the coordinates and the
+// value come from the layer under the cursor. swipeReadoutEnd puts both back exactly as they were.
+static void swipeReadoutBegin(Scene *s, int mx, SwipeReadSave &sv) {
+	if (!s || !s->swipeOn || !s->ren || !s->swipeAProp || !s->swipeBProp) return;
+	const int *sz = s->ren->GetSize();
+	const int *org = s->ren->GetOrigin();
+	const double divX = (org ? org[0] : 0) + s->swipeFrac * (sz ? sz[0] : 0);
+	vtkProp3D *other = (mx < divX) ? s->swipeBProp : s->swipeAProp;
+	if (!other->GetVisibility()) return;
+	sv.hidden = other;
+	sv.actZ = s->actZ; sv.nx = s->actNx; sv.ny = s->actNy;
+	sv.x0 = s->actX0; sv.x1 = s->actX1; sv.y0 = s->actY0; sv.y1 = s->actY1;
+	other->SetVisibility(0);
+	const ActiveGrid ag = resolveActiveGrid(s);
+	if (ag.valid && ag.z) {
+		s->actZ = ag.z; s->actNx = ag.nx; s->actNy = ag.ny;
+		s->actX0 = ag.x0; s->actX1 = ag.x1; s->actY0 = ag.y0; s->actY1 = ag.y1;
+	}
+	else s->actZ = nullptr;
+}
+
+static void swipeReadoutEnd(Scene *s, SwipeReadSave &sv) {
+	if (!s || !sv.hidden) return;
+	sv.hidden->SetVisibility(1);
+	s->actZ = sv.actZ; s->actNx = sv.nx; s->actNy = sv.ny;
+	s->actX0 = sv.x0; s->actX1 = sv.x1; s->actY0 = sv.y0; s->actY1 = sv.y1;
+	sv.hidden = nullptr;
+}
+
 static void swipeCameraCB(vtkObject *, unsigned long, void *cd, void *) {
 	swipeUpdateGeometry(static_cast<Scene *>(cd));
 }

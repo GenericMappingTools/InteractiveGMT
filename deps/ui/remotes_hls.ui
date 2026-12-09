@@ -222,7 +222,7 @@
      <string>...</string>
     </property>
     <property name="filter" stdset="0">
-     <string>Polygons (*.geojson *.json *.shp *.gpkg *.kml *.gmt *.txt *.dat);;All files (*)</string>
+     <string>Polygons (*.geojson *.json *.shp *.gpkg *.kml *.kmz *.gmt *.txt *.dat);;All files (*)</string>
     </property>
    </widget>
    <widget class="QPushButton" name="pickline_rgpoly">

@@ -225,6 +225,36 @@ end
 # ground". The two differ the moment the camera is not looking straight down, and answering the
 # second one killed the tooltip for every event with a real depth: only depth-0 events (which sit
 # ABOVE the surface) ever answered. Depth by itself must never disable hover.
+# A DRAW TOOL NEVER REFUSES A CLICK (user's order, 2026-12-09): every click is a vertex. Found on an
+# HLS NDVI cube shown flat: only clicks where NDVI < 0 were accepted. Clicks on the grid, beside it, and
+# on a layer added in another CRS's numbers, for Polyline, Polygon and Line: one vertex per click.
+@testitem "draw tools: every click is a vertex, on the surface or off it" tags=[:gui] setup=[GmtvtkTest] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	G = GMT.mat2grid(Float32[0.05 + 0.8 * ((ix * 7 + iy * 3) % 10) / 10 for iy in 0:40, ix in 0:40]; x=[0.0, 40.0], y=[0.0, 40.0])
+	f = viz(G)
+	try
+		for _ in 1:5; IG._pump_once(); end
+		ccall(_test_fn(:gmtvtk_scene_adopt_test), Cint, (Ptr{Cvoid},), f.h)
+		IG._unshade_grid!(f.h, "")                                # the flat 2-D image look HLS layers are born in
+		for _ in 1:5; IG._pump_once(); end
+		ccall(_test_fn(:gmtvtk_scene_adopt_test), Cint, (Ptr{Cvoid},), f.h)
+		pts = Float64[5, 5, 0.6,  20, 30, 0.6,  35, 10, 0.6,  -10, 20, 0.0,  50, 50, 0.0]   # last two: off the grid
+		sh = zeros(Cdouble, 5); o = zeros(Cdouble, 3)
+		for (k, tool) in enumerate(("Polyline", "Polygon"))
+			n = ccall(_test_fn(:gmtvtk_draw_tool_test), Cint, (Ptr{Cvoid}, Cstring, Ptr{Cdouble}, Cint), f.h, tool, pts, 5)
+			@test n == k
+			@test ccall(_test_fn(:gmtvtk_poly_shape_test), Cint, (Ptr{Cvoid}, Cint, Ptr{Cdouble}), f.h, k - 1, sh) == 1
+			@test sh[1] >= 5                                      # 5 clicks -> 5 vertices (a polygon closes its ring)
+			ccall(_test_fn(:gmtvtk_poly_vertex_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), f.h, k - 1, 1, o)
+			@test isapprox(o[1], 20.0; atol = 1.0) && isapprox(o[2], 30.0; atol = 1.0)   # where clicked
+		end
+		n = ccall(_test_fn(:gmtvtk_draw_tool_test), Cint, (Ptr{Cvoid}, Cstring, Ptr{Cdouble}, Cint), f.h, "Line", pts[10:15], 2)
+		@test n == 3                                              # a line whose both ends are off the grid
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+	end
+end
+
 @testitem "draw tools: the Arrow entry draws a thin arrow that edits like a line" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT; GMT = IG.GMT
 	G = GMT.mat2grid(Float32[ix + iy for iy in 0:20, ix in 0:20]; x=[0.0, 20.0], y=[0.0, 20.0])
@@ -1651,5 +1681,32 @@ end
 		@test act(h) == [-8.0, -2.0, 32.0, 38.0]                 # the one on screen gets its own frame
 	finally
 		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), h)
+	end
+end
+
+@testitem "swipe: the readout speaks for the half the cursor is in" tags=[:gui] setup=[GmtvtkTest] begin
+	IG = InteractiveGMT; GMT = IG.GMT
+	K = 1000.0
+	G1 = GMT.mat2grid(fill(Float32(111), 50, 50); x=[K, K + 49], y=[K, K + 49])
+	G2 = GMT.mat2grid(fill(Float32(222), 50, 50); x=[K, K + 49], y=[K, K + 49])
+	f = viz(G1)
+	try
+		IG._pump_once()
+		IG.add!(f, G2);  IG._pump_once()
+		GmtvtkTest.scene_adopt(f.h)
+		rd(x, y) = (b = zeros(UInt8, 1024);
+		            ccall(GmtvtkTest._test_fn(:gmtvtk_hover_readout_test), Cint,
+		                  (Ptr{Cvoid}, Cdouble, Cdouble, Ptr{UInt8}, Cint), f.h, x, y, b, 1024);
+		            unsafe_string(pointer(b)))
+		zof(m) = (r = match(r"z = (-?[0-9.]+)", m); r === nothing ? NaN : parse(Float64, r[1]))
+		@test ccall(GmtvtkTest._test_fn(:gmtvtk_swipe_click_test), Cint, (Ptr{Cvoid},), f.h) == 1
+		IG._pump_once()
+		zl, zr = zof(rd(K + 10, K + 25)), zof(rd(K + 40, K + 25))
+		@test Set([zl, zr]) == Set([111.0, 222.0])        # each half reads ITS layer, not one for both
+		@test ccall(GmtvtkTest._test_fn(:gmtvtk_swipe_click_test), Cint, (Ptr{Cvoid},), f.h) == 0
+		IG._pump_once()
+		@test zof(rd(K + 10, K + 25)) == zof(rd(K + 40, K + 25))   # swipe off: one layer again, all over
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
 	end
 end

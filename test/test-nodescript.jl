@@ -186,7 +186,11 @@ end
 		@test isempty(e)
 		@test (M._NG_RUNS[h].ps[6] === before.ps[6]) == replays    # the drape kept as drawn, or redrawn
 		pf, ef = M._nodegraph_previews(s2, n2, h, true)
-		@test isempty(ef) && keys(p) == keys(pf) && all(p[k] == pf[k] for k in keys(p))
+		# Three checks, not one: a failure must SAY which part broke (a preview error and its text, a box
+		# with no picture, or the boxes whose pictures differ), never just "false".
+		@test isempty(ef)
+		@test sort(collect(keys(p))) == sort(collect(keys(pf)))
+		@test [k for k in keys(p) if haskey(pf, k) && p[k] != pf[k]] == Int[]
 	end
 	# a call with no palette of its own after the edited palette is redrawn, never replayed
 	nodes, _, _ = M._nodegraph_parse(src)

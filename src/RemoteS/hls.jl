@@ -7,7 +7,8 @@
 #
 # What this does, in order:
 #   1. search CMR-STAC (no login) for the items over the box and period, both products;
-#   2. keep ONE MGRS tile (the one most items share) so every date lands on the same pixel grid;
+#   2. keep ONE MGRS tile (the one covering most of the area; most items breaks a tie) so every date
+#      lands on the same pixel grid;
 #   3. read the Fmask of each item over the box ONLY (a COG window through /vsicurl/) and drop the
 #      dates whose box is not clear enough — a tile's cloud cover says little about one field;
 #   4. read the bands the index needs, box only, as reflectance (DN * 0.0001, -9999 = NaN);
@@ -28,7 +29,9 @@ const _HLS_COLL = Dict{String,String}("L30" => "HLSL30_2.0", "S30" => "HLSS30_2.
 # (NIR is B05 in L30, B8A in S30), so callers ask by role, never by number.
 const _HLS_BANDS = Dict{String,Dict{String,String}}(
 	"L30" => Dict("blue" => "B02", "green" => "B03", "red" => "B04", "nir" => "B05",
-	              "swir1" => "B06", "swir2" => "B07"),
+	              "swir1" => "B06", "swir2" => "B07",
+	              # TIRS 1 brightness temperature, °C: the COG's own scale (0.01) is applied by the reader.
+	              "tir1" => "B10"),
 	"S30" => Dict("blue" => "B02", "green" => "B03", "red" => "B04", "redEdge1" => "B05",
 	              "redEdge2" => "B06", "redEdge3" => "B07", "nir" => "B8A", "swir1" => "B11",
 	              "swir2" => "B12"),
@@ -47,6 +50,10 @@ const _HLS_INDEX = Dict{String,Vector{String}}(
 	"NDREI1" => ["redEdge1", "redEdge2"],      # S30 only: Landsat has no red-edge bands
 	"NDREI2" => ["redEdge1", "redEdge3"],      # S30 only
 	"RGB"    => ["red", "green", "blue"],      # not an index: each date's TRUE COLOUR image (`_rgb_image`)
+	# Not indices: ONE band per date, as it is read (masked like any index; mean over the region).
+	"NIR"         => ["nir"],                  # NIR reflectance (L30 B05, S30 B8A)
+	"SWIR"        => ["swir1"],                # SWIR 1 reflectance, 1.61 um (L30 B06, S30 B11)
+	"TEMPERATURE" => ["tir1"],                 # brightness temperature, °C (L30 B10): Sentinel-2 has no thermal band
 )
 
 # Fmask bits that make a pixel unusable: 0 cirrus, 1 cloud, 2 adjacent to cloud/shadow, 3 cloud shadow,
@@ -263,6 +270,43 @@ function _hls_read_on(href::String, R::GMTgrid)::GMTgrid
 	return _hls_translate(href, opts)
 end
 
+# The tile's whole raster extent (x0, x1, y0, y1) in its own CRS: the header only, no pixel read.
+function _hls_extent(href::String)::NTuple{4,Float64}
+	G = GMT.Gdal
+	return _hls_with_gdal() do
+		ds = G.GDALOpenEx("/vsicurl/" * href, G.GDAL_OF_READONLY | G.GDAL_OF_RASTER, C_NULL, C_NULL, C_NULL)
+		ds == C_NULL && error("GDAL could not open $href (is the Earthdata login right?)")
+		try
+			gt = zeros(Float64, 6)
+			ccall((:GDALGetGeoTransform, GMT.libgdal), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), ds, gt)
+			nx = Int(ccall((:GDALGetRasterXSize, GMT.libgdal), Cint, (Ptr{Cvoid},), ds))
+			ny = Int(ccall((:GDALGetRasterYSize, GMT.libgdal), Cint, (Ptr{Cvoid},), ds))
+			xa, xb = gt[1], gt[1] + nx * gt[2]
+			ya, yb = gt[4], gt[4] + ny * gt[6]
+			return (min(xa, xb), max(xa, xb), min(ya, yb), max(ya, yb))
+		finally
+			G.GDALClose(ds)
+		end
+	end
+end
+
+# How many pixels of the working area (the pixels of `R` not `outside` the field) have their centre
+# inside the tile's raster extent `ext`. A field across a tile edge is only partly on that tile: the rest
+# is no data on EVERY date, which no clear-sky threshold can ever pass.
+function _hls_covered(R::GMTgrid, outside::BitArray, ext::NTuple{4,Float64})::Int
+	K = deepcopy(R)
+	fill!(K.z, 0f0)
+	Z = InteractiveGMT._zmat(K)
+	nx, ny = InteractiveGMT._grid_dims(K)
+	h = R.registration == 1 ? 0.5 : 0.0
+	x0, y0 = R.range[1] + h * R.inc[1], R.range[3] + h * R.inc[2]
+	for ix in 1:nx, iy in 1:ny
+		x, y = x0 + (ix - 1) * R.inc[1], y0 + (iy - 1) * R.inc[2]
+		(ext[1] <= x <= ext[2] && ext[3] <= y <= ext[4]) && (Z[iy, ix] = 1f0)
+	end
+	return count(j -> !outside[j] && K.z[j] != 0f0, eachindex(K.z))
+end
+
 function _hls_translate(href::String, opts::Vector{String})::GMTgrid
 	G = GMT.Gdal
 	return _hls_with_gdal() do
@@ -315,11 +359,13 @@ dates `from` and `to`. Only the region's pixels are read (COG windows), never wh
   the pixels inside it only. Several polygons: their union (a ring inside another is not a hole).
 
 - `index`: one of NDVI, EVI, SAVI, MSAVI, NDWI, MNDWI, NBRI, NDMI (both products), NDREI1, NDREI2
-  (Sentinel-2 only: Landsat has no red-edge bands, so L30 items are skipped for those).
+  (Sentinel-2 only: Landsat has no red-edge bands, so L30 items are skipped for those); or ONE band per
+  date, as read: NIR (NIR reflectance), SWIR (SWIR 1 reflectance, 1.61 um), TEMPERATURE (brightness
+  temperature in °C, Landsat TIRS band 10: L30 only, S30 items are skipped); or RGB (true colour).
 - `maxcloud`: drop items whose whole-tile cloud cover (%) is above this, before reading anything.
 - `minclear`: keep a date only if at least this fraction of the region's pixels is clear in its Fmask
   (not cirrus, cloud, cloud-adjacent, shadow or snow).
-- `tile`: MGRS tile to use (e.g. "T29SNB"). Empty: the tile most items over the region share, so every
+- `tile`: MGRS tile to use (e.g. "T29SNB"). Empty: the tile that covers most of the region (the most items breaks a tie), so every
   date is on the same pixel grid.
 - `save`: where the results go. The series is ONE cube (one layer per date) and never one file per date.
   - empty (default): nothing is written; the cube and the series are returned in memory.
@@ -382,6 +428,8 @@ function s2_series(region::Vector{Float64}=Float64[]; from::Union{String,DateTim
 	idx = uppercase(index)
 	haskey(_HLS_INDEX, idx) || error("unknown index \"$index\": use one of $(join(sort!(collect(keys(_HLS_INDEX))), ", "))")
 	roles = _HLS_INDEX[idx]
+	all(r -> haskey(_ES_BANDS20, r), roles) ||
+		error("Sentinel-2 has no thermal band: $(idx) comes from Landsat only (HLS L30).")
 	bands = all(r -> haskey(_ES_BANDS10, r), roles) ? _ES_BANDS10 : _ES_BANDS20
 	files = _hls_save_paths(save)
 	progress(2, "Searching Earth Search for Sentinel-2 L2A scenes over the region…")
@@ -419,12 +467,14 @@ _hls_rings(v::Vector{Matrix{Float64}})::Vector{Matrix{Float64}} = Matrix{Float64
 function _hls_rings(Ds::Vector{<:GMTdataset})::Vector{Matrix{Float64}}
 	out = Matrix{Float64}[]
 	for D in Ds
+		isempty(D.data) && continue			# a geometry-less entry of an OGR read (or a failed read): no ring
 		M = Matrix{Float64}(D.data[:, 1:2])
 		crs = isempty(D.proj4) ? D.wkt : D.proj4
 		(isempty(crs) || InteractiveGMT._project_is_geog(crs)) ||
 			(M = InteractiveGMT._vector_xy_project(M, crs, InteractiveGMT._LONLAT))
 		push!(out, _hls_ring(M))
 	end
+	isempty(out) && error("the polygon file holds no vertices (empty, or a format that was not read)")
 	return out
 end
 
@@ -486,25 +536,37 @@ function _index_series(items::Vector{HLSItem}, region::Vector{Float64}, rings::V
                        idx::String, roles::Vector{String},
                        key::FK, maskkey::String, isbad::FB, minclear::Float64, tile::String,
                        files::Tuple{String,String}, progress) where {FK,FB}
-	if isempty(tile)
-		cnt = Dict{String,Int}()
-		for it in items  cnt[it.tile] = get(cnt, it.tile, 0) + 1  end
-		tile = first(sort!(collect(cnt), by = x -> -x[2]))[1]
-	end
-	filter!(it -> it.tile == tile, items)
 	filter!(it -> haskey(it.assets, maskkey) && all(r -> haskey(it.assets, key(it, r)), roles), items)
+	isempty(items) && error("no scene over that region has the bands $(join(roles, ", "))")
+	isempty(tile) || filter!(it -> it.tile == tile, items)
 	isempty(items) && error("no scene on tile $tile has the bands $(join(roles, ", "))")
 
 	W, E, S, N = region
 	rgb = (idx == "RGB")                       # true colour: one IMAGE per date, no index, no mean
 	times = DateTime[];  prodv = String[];  grids = Union{GMTgrid,GMTimage}[];  means = Float64[];  clears = Float64[]
-	# The pixel grid every read lands on: the region's window of the first date's first band.
-	progress(4, "Tile $(tile): setting up the pixel grid…")
-	R = _hls_read(items[1].assets[key(items[1], roles[1])], W, E, S, N)
+	# THE TILE: the one that COVERS the working area, never just the one with the most dates. Neighbouring
+	# MGRS tiles overlap, and a field near a tile edge is often whole on one and cut on the other; on the
+	# cut one its missing part is no data on every date, so no date could ever be clear enough. Each
+	# candidate is scored by how many of the area's pixels lie inside its raster extent; the most dates
+	# only break a tie.
+	# The pixel grid every read lands on: the region's window of the chosen tile's first date's first band.
+	tiles = unique(it.tile for it in items)
+	best = (-1, -1);  Rb = nothing;  outside = falses(0, 0)
+	for (i, t) in enumerate(tiles)
+		progress(3 + i, "Tile $(t): setting up the pixel grid…")
+		it1 = items[findfirst(it -> it.tile == t, items)]
+		href = it1.assets[key(it1, roles[1])]
+		Rt = _hls_read(href, W, E, S, N)
+		ot = isempty(rings) ? falses(size(Rt.z)) : _hls_outside(Rt, rings)
+		cov = length(tiles) == 1 ? 0 : _hls_covered(Rt, ot, _hls_extent(href))
+		score = (cov, count(it -> it.tile == t, items))
+		score > best && ((best, tile, Rb, outside) = (score, t, Rt, ot))
+	end
+	R::GMTgrid = Rb
+	filter!(it -> it.tile == tile, items)
 	rd(h::String) = _hls_read_on(h, R)
 	# THE FIELD, when a polygon is the working area: a pixel outside it is masked exactly like a cloud,
 	# and the clear share is counted over the field's own pixels, never the box's.
-	outside = isempty(rings) ? falses(size(R.z)) : _hls_outside(R, rings)
 	nout = count(outside)
 	nout == length(outside) && error("the polygon covers no pixel centre of tile $(tile)'s grid: it is smaller than a pixel")
 
@@ -513,7 +575,7 @@ function _index_series(items::Vector{HLSItem}, region::Vector{Float64}, rings::V
 	progress(5, "Tile $(tile): reading the cloud masks of $(n1) dates…")
 	fms = _hls_pmap(rd, String[it.assets[maskkey] for it in items],
 	                () -> (d1[] += 1; progress(5 + 30 * d1[] ÷ n1, "Tile $(tile): cloud mask $(d1[]) of $(n1) read")))
-	keep = Int[];  bads = BitMatrix[];  clr = Float64[]
+	keep = Int[];  bads = BitMatrix[];  clr = Float64[];  clearest = 0.0
 	for (k, Fm) in enumerate(fms)
 		fm = Fm.z
 		size(fm) == size(outside) || error("$(items[k].id): its cloud mask window differs in size from the grid's")
@@ -522,6 +584,7 @@ function _index_series(items::Vector{HLSItem}, region::Vector{Float64}, rings::V
 			bad[j] = outside[j] || isbad(fm[j])
 		end
 		clear = 1.0 - (count(bad) - nout) / (length(bad) - nout)
+		clearest = max(clearest, clear)
 		clear < minclear && continue
 		push!(keep, k);  push!(bads, bad);  push!(clr, clear)
 	end
@@ -560,7 +623,9 @@ function _index_series(items::Vector{HLSItem}, region::Vector{Float64}, rings::V
 			push!(means, NaN);  push!(clears, clear)
 			continue
 		end
-		v = nb == 3 ? sp_indices(bands[1].z, bands[2].z, bands[3].z; index = idx) :
+		# One band (NIR, SWIR, Temperature) is its own value: no index to make.
+		v = nb == 1 ? bands[1].z :
+		    nb == 3 ? sp_indices(bands[1].z, bands[2].z, bands[3].z; index = idx) :
 		              sp_indices(bands[1].z, bands[2].z; index = idx)
 		# The engine writes 0 where it clips; the masked pixels go back to NaN.
 		G = bands[1]
@@ -583,7 +648,8 @@ function _index_series(items::Vector{HLSItem}, region::Vector{Float64}, rings::V
 		push!(times, it.time);  push!(prodv, it.product)
 		push!(means, s / c);  push!(clears, clear)
 	end
-	(rgb ? isempty(grids) : nl == 0) && error("no date over that region is at least $(round(Int, 100 * minclear)) % clear")
+	(rgb ? isempty(grids) : nl == 0) && error("no date over that region (tile $(tile), $(length(items)) dates) is at least " *
+	      "$(round(Int, 100 * minclear)) % clear: the clearest is $(round(Int, 100 * clearest)) %")
 
 	cube = nothing
 	dy = Float64[GMT.yeardecimal(t) for t in times]

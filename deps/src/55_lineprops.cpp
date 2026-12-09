@@ -2005,6 +2005,31 @@ static std::function<void(Scene *, const std::string &, const std::string &, con
 // The Tiles Tool opened on a lon/lat box (70_window.cpp, after TilesPicker).
 static void tilesToolOpenOn(Scene *s, double W, double E, double S, double N);
 
+// A raster ON SCREEN: the base surface visible (not the hidden scaffold a vector-only window stands
+// on), a bare image, or any grid/image extra that is checked. What "the window has a background" means.
+static bool sceneShowsRaster(Scene *s) {
+	if (!s) return false;
+	if (!s->emptyStart && surfProp(s) && surfProp(s)->GetVisibility()) return true;
+	if (s->imageOnly && s->drape && s->drape->GetVisibility()) return true;
+	for (auto &ex : s->extras) if (ex.actor && ex.actor->GetVisibility()) return true;
+	return false;
+}
+
+// Is ANY element on screen? A raster through THE raster decider above; every vector (overlays,
+// symbols, drawn shapes, the draw tools' own lines, the profile track) through THE pile that lists
+// them all (gatherStackItems); text labels, the one element kind outside the pile. Nothing on screen
+// -> the lower-left readout says nothing: no coordinates, no value (user's order, 2026-12-09).
+static bool sceneShowsAnything(Scene *s) {
+	if (!s) return false;
+	if (sceneShowsRaster(s)) return true;
+	for (const StackItem &it : gatherStackItems(s)) {
+		if (!it.vec) continue;                       // rasters: answered above, by their own decider
+		for (vtkActor *a : it.actors) if (a && a->GetVisibility()) return true;
+	}
+	for (const auto &t : s->texts) if (t.actor && t.actor->GetVisibility()) return true;
+	return false;
+}
+
 // Every line of group `gname` is a tool's guide line (Overlay::pickTool): the group menu then offers
 // no "Clamp to ground" / "Show names" either.
 static bool lineGroupIsGuide(Scene *s, const std::string &gname) {
@@ -2094,9 +2119,11 @@ static void popupLineObjectMenu(Scene *s, const LineRef &lr, const QString &name
 
 	// A line standing for a lon/lat box (Tools > Geocoder's place rectangle): the Tiles Tool opened on
 	// that box, zoomed in and with the tiles covering it already selected — pick a provider and GO.
-	if (ovp && ovp->hasTilesBox) {
+	// A field polygon on a window with no background (RemoteS HLS): the same, worded "Get me a
+	// background" and offered only while no raster is on screen (sceneShowsRaster).
+	if (ovp && ovp->hasTilesBox && !(ovp->tilesBackground && sceneShowsRaster(s))) {
 		const double W = ovp->tilesBox[0], E = ovp->tilesBox[1], S = ovp->tilesBox[2], N = ovp->tilesBox[3];
-		m.addAction("Tiles Tool on this area…", [s, W, E, S, N]() {
+		m.addAction(ovp->tilesBackground ? "Get me a background" : "Tiles Tool on this area…", [s, W, E, S, N]() {
 			// After the menu is gone: a dialog raised from inside the popup's grab never reaches the front.
 			if (sceneAlive(s) && s->win)
 				QTimer::singleShot(0, s->win, [s, W, E, S, N]() { if (sceneAlive(s)) tilesToolOpenOn(s, W, E, S, N); });
