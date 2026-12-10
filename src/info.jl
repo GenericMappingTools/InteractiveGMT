@@ -133,7 +133,12 @@ _info_is_tank(h::Ptr{Cvoid}, name::AbstractString) =
 	h != C_NULL && (st = get(_AQUA, h, nothing); st !== nothing && name == basename(st.path))
 function _info_source(h::Ptr{Cvoid}, name::AbstractString)::String
 	_info_is_tank(h, name) && return ""
-	return _info_source_file(h, name)
+	p = _info_source_file(h, name)
+	# A lon/lat/depth Earth model (EMC) is read by emcread, not by GMT's cube reader -- which gets some of
+	# them wrong (PNW10-S stores depth,lon,lat: grdinfo on the file reversed x and reported v 0..0). It
+	# is described as the cube that was read (volume.jl _push_volume), exactly as a tank layer is.
+	(!isempty(p) && !isempty(_emc_probe(p))) && return ""
+	return p
 end
 
 # The grid a named element's report describes. A tsunami layer is the WATER: its `z` stores the land

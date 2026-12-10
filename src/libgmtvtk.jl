@@ -150,7 +150,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_aqua_set_eta_curves_h,
 	:gmtvtk_aqua_set_benchmark_h,
 	:gmtvtk_remove_grid_h, :gmtvtk_remove_image_h, :gmtvtk_set_transplant_undo, :gmtvtk_unfold_scene_objects_h,
-	:gmtvtk_open_vtk_h, :gmtvtk_add_mesh_h, :gmtvtk_add_isosurface_h, :gmtvtk_show_new_element_h, :gmtvtk_reframe_z_h,
+	:gmtvtk_open_vtk_h, :gmtvtk_add_mesh_h, :gmtvtk_add_isosurface_h, :gmtvtk_add_volume_h, :gmtvtk_volume_slices_h, :gmtvtk_show_new_element_h, :gmtvtk_reframe_z_h,
 	:gmtvtk_grow_z_frame_h,
 	:gmtvtk_reframe_named_h,
 	:gmtvtk_swipe_select_mode_h,
@@ -250,7 +250,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_set_meca_props_callback, :gmtvtk_remove_meca_group_h,
 	:gmtvtk_set_cube_layer_callback, :gmtvtk_set_cube_loadall_callback, :gmtvtk_set_cube_axes_zrange, :gmtvtk_show_cube_layer_dialog,
 	:gmtvtk_cube_flat_mode, :gmtvtk_mark_cube, :gmtvtk_pick_netcdf_var,
-	:gmtvtk_set_cube_slider_callback, :gmtvtk_mark_element_cube, :gmtvtk_set_cube_save_callback, :gmtvtk_set_cube_cpt_callback, :gmtvtk_cube_dock_saveable_h, :gmtvtk_cube_dock_images_h, :gmtvtk_set_cube_follow_callback, :gmtvtk_cube_dock_retarget_h,
+	:gmtvtk_set_cube_slider_callback, :gmtvtk_mark_element_cube, :gmtvtk_set_cube_save_callback, :gmtvtk_set_cube_cpt_callback, :gmtvtk_cube_dock_saveable_h, :gmtvtk_cube_dock_images_h, :gmtvtk_cube_dock_inram_h, :gmtvtk_set_cube_follow_callback, :gmtvtk_cube_dock_retarget_h,
 	:gmtvtk_scene_state, :gmtvtk_colorbar_labels_h,
 	:gmtvtk_frame_for_image_h, :gmtvtk_fit2d, :gmtvtk_hide_surface,
 	:gmtvtk_hide_other_grids, :gmtvtk_hide_other_images,
@@ -342,6 +342,7 @@ const _LIB_OPTIONAL = (
 	:gmtvtk_set_craft_state,     # Plot with GMT.jl: VectorCraft / PhotoCraft install / edit / update (craftapps.jl)
 	:gmtvtk_set_mbprocess_callback, :gmtvtk_mbprocess_open, :gmtvtk_mbprocess_test,   # MB-System > mbprocess (mbprocess.jl)
 	:gmtvtk_mbprocess_set_par, :gmtvtk_mbprocess_open_h, :gmtvtk_mbprocess_parked_test,
+	:gmtvtk_notebook_open_h, :gmtvtk_notebook_test, :gmtvtk_notebook_parked_test,   # Tools > Notebook (86_notebook.cpp)
 	:gmtvtk_set_seisstations_callback, :gmtvtk_seisstations_open_h,   # Seismology > Seismic stations (seisstations.jl)
 	:gmtvtk_seisstations_parked_test, :gmtvtk_seisstations_test,
 	:gmtvtk_manual_url_test,          # tests: where a manual button (? / Tutorial) leads, no browser
@@ -446,6 +447,7 @@ const _LIB_OPTIONAL = (
 	# crash reports on users' machines (deps/src/crashreport.cpp, src/crashreport.jl). OPTIONAL: an
 	# install that pulled this source but still has an older gmtvtk.dll must start as before.
 	:gmtvtk_crash_install, :gmtvtk_crash_trail, :gmtvtk_crash_eventlog, :gmtvtk_crash_report_dialog,
+	:gmtvtk_show_text_h,              # a long report in the read-only text popup (gdaldiag.jl)
 )
 
 # Why the library failed to load, kept so the FIRST viewer call can repeat it. __init__ is

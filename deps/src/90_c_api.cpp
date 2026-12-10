@@ -2381,7 +2381,8 @@ GMTVTK_API void gmtvtk_set_cpt_grid(void *handle, int gridSel, const double *cz,
 		tgt->crgb.assign(crgb, crgb + (size_t)3 * n);
 		// A CUBE added as an EXTRA (an HLS series over a window that already showed something) is a cube
 		// all the same: its palette is the cube's, for EVERY layer, exactly as for a base cube below.
-		if (tgt->cubeLayers > 1 && g_juliaCubeCpt) g_juliaCubeCpt(s, cz, crgb, n);
+		// The palette is handed over WITH THE NAME of the cube it was applied to: it belongs to that cube.
+		if (tgt->cubeLayers > 1 && g_juliaCubeCpt) g_juliaCubeCpt(s, tgt->name.c_str(), cz, crgb, n);
 	}
 	if (gridSel < 0) {
 		s->baseCz.assign(cz, cz + n);
@@ -2393,7 +2394,7 @@ GMTVTK_API void gmtvtk_set_cpt_grid(void *handle, int gridSel, const double *cz,
 		// A CUBE keeps the palette it is given. Without this the next layer switch rebuilt its colours
 		// from the default colormap and threw the user's palette away one step later — the colour of a
 		// cube is a property of the cube, not of the layer that happens to be showing.
-		if (s->cubeNLayers > 1 && g_juliaCubeCpt) g_juliaCubeCpt(s, cz, crgb, n);
+		if (s->cubeNLayers > 1 && g_juliaCubeCpt) g_juliaCubeCpt(s, s->surfName.c_str(), cz, crgb, n);
 	}
 	refreshGridColorbar(s);                   // retarget/refresh the single legend strip to the active grid
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
@@ -2688,6 +2689,22 @@ GMTVTK_API void gmtvtk_error_box(void *scene, const char *title, const char *msg
 	QWidget *parent = (s && sceneAlive(s)) ? static_cast<QWidget*>(s->win) : nullptr;
 	QMessageBox::warning(parent, QString::fromUtf8(title && title[0] ? title : "Error"),
 	                     QString::fromUtf8(msg));
+}
+
+// A long host report in THE read-only text popup (showInfoText): non-modal, selectable, so the user can
+// copy it all into an e-mail. Made for diagnoses a message box cannot hold — the full failed command,
+// what was checked, and how to reproduce it by hand (src/gdaldiag.jl). The popup opens at a size that
+// shows a whole URL line. Returns 1 when it opened.
+GMTVTK_API int gmtvtk_show_text_h(void *scene, const char *title, const char *text) {
+	Scene *s = static_cast<Scene*>(scene);
+	if (!text) return 0;
+	QWidget *parent = (s && sceneAlive(s)) ? static_cast<QWidget*>(s->win) : nullptr;
+	QDialog *d = showInfoText(parent, QString::fromUtf8(title && title[0] ? title : "Report"), QString::fromUtf8(text));
+	if (!d) return 0;
+	d->resize(980, 640);
+	d->raise();
+	d->activateWindow();
+	return 1;
 }
 
 // Register the basemap-picker callback. `fn` (Julia @cfunction, signature JuliaBaseMapFn) is called
@@ -4440,6 +4457,79 @@ GMTVTK_API int gmtvtk_mbprocess_test(int action, char *out, int cap) {
 	default: break;
 	}
 	return (int)m->list.size();
+}
+
+// Tools > Notebook (86_notebook.cpp), opened from viewer window `handle` as its menu entry does.
+// 1 = open.
+GMTVTK_API int gmtvtk_notebook_open_h(void *handle) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (!sceneAlive(s)) return 0;
+	notebookOpen(s);
+	return 1;
+}
+
+// Drive window `handle`'s notebook (tests). `text`: the argument of the action; `out`: what it reads.
+//  0 = put `text` in the editor (unmodified state), 1 = run the cell holding line `atoi(text)` (1-based)
+//  as its ▶ does, 2 = Run all, 3 = copy the CONSOLE's text into `out`, 4 = copy the EDITOR's text,
+//  5 = the window's X (parks), 6 = destroy it (the parked row's Delete), 7 = Shift+Enter with the
+//  cursor on line `atoi(text)`, then return the cursor's line (1-based).
+// Returns 1 (action 7: the line; 3/4: the byte length), -1 with no notebook for that window.
+GMTVTK_API int gmtvtk_notebook_test(void *handle, int action, const char *text, char *out, int cap) {
+	auto it = g_notebooks.find(static_cast<Scene *>(handle));
+	if (it == g_notebooks.end()) return -1;
+	NotebookWin *nb = it->second;
+	const QString arg = QString::fromUtf8(text ? text : "");
+	auto copyOut = [out, cap](const QString &t) {
+		const QByteArray b = t.toUtf8();
+		if (out && cap > 0) {
+			const int n = std::min((int)b.size(), cap - 1);
+			memcpy(out, b.constData(), (size_t)n);
+			out[n] = '\0';
+		}
+		return (int)b.size();
+	};
+	switch (action) {
+	case 0:
+		nb->ed->setPlainText(arg);
+		nb->ed->document()->setModified(false);
+		return 1;
+	case 1: return nb->runCellAt(std::max(0, arg.toInt() - 1)) ? 1 : 0;
+	case 2: nb->runAll(); return 1;
+	case 3: return copyOut(nb->con->toPlainText());
+	case 4: return copyOut(nb->ed->toPlainText());
+	case 5:
+		nb->close();
+		QApplication::processEvents();
+		return 1;
+	case 6:
+		nb->reallyClose = true;
+		nb->ed->document()->setModified(false);
+		nb->close();
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		return 1;
+	case 7: {
+		QTextCursor c(nb->ed->document()->findBlockByNumber(std::max(0, arg.toInt() - 1)));
+		nb->ed->setTextCursor(c);
+		QKeyEvent ev(QEvent::KeyPress, Qt::Key_Return, Qt::ShiftModifier);
+		QApplication::sendEvent(nb->ed, &ev);
+		return nb->ed->textCursor().blockNumber() + 1;
+	}
+	default: break;
+	}
+	return 0;
+}
+
+// Is window `handle`'s notebook parked (hidden, with its row in Scene Objects)? 1 = yes, 0 = no,
+// -1 = no notebook (tests).
+GMTVTK_API int gmtvtk_notebook_parked_test(void *handle) {
+	Scene *s = static_cast<Scene *>(handle);
+	auto it = g_notebooks.find(s);
+	if (it == g_notebooks.end()) return -1;
+	bool row = false;
+	if (sceneAlive(s))
+		for (auto &pt : s->parkedTools)
+			if (pt.win == it->second) row = true;
+	return (!it->second->isVisible() && row) ? 1 : 0;
 }
 
 // Geophysics > Seismology > Seismic stations & waveforms (72_seisstations.cpp): the host's FDSN client,
@@ -7773,6 +7863,17 @@ GMTVTK_API void gmtvtk_cube_dock_saveable_h(void *handle, int saveable) {
 	Scene *s = static_cast<Scene*>(handle);
 	if (!sceneAlive(s) || !s->cubeDlg) return;
 	if (auto *b = s->cubeDlg->findChild<QPushButton *>("saveCubeBtn")) b->setVisible(saveable != 0);
+}
+// The "Load all in RAM" button states THE CUBE THE DOCK DRIVES: "In RAM ✓" (disabled) when that cube is
+// held in memory, "Load all in RAM" when it is not. Retargeted to another cube, the button used to keep
+// the previous cube's answer.
+GMTVTK_API void gmtvtk_cube_dock_inram_h(void *handle, int inram) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !s->cubeDlg) return;
+	if (auto *b = s->cubeDlg->findChild<QPushButton *>("loadRamBtn")) {
+		b->setText(inram ? "In RAM ✓" : "Load all in RAM");
+		b->setEnabled(inram == 0);
+	}
 }
 
 GMTVTK_API int gmtvtk_remove_polys_h(void *handle, const char *groupName) {
@@ -17311,6 +17412,160 @@ GMTVTK_API int gmtvtk_add_isosurface_h(void *handle, const float *cube, int nx, 
 	if (ok && !s->extras.empty() && s->extras.back().actor)
 		s->extras.back().actor->GetProperty()->SetOpacity(std::clamp(opacity, 0.0, 1.0));
 	return ok;
+}
+
+// Add a 3-D VOLUME (an Earth model, src/volume.jl) into this window as its own layer: a mesh extra
+// whose actor draws three slice planes through the model (88_volume.cpp). `v` holds nx*ny*nz values,
+// x fastest, then y, then z, at the NODE coordinates xc/yc/zc (each increasing; z up, uneven spacing
+// taken as it is). The host is asked to pin `v` (the grid pin) and VTK reads it where it lies; refused,
+// VTK keeps a copy. `cz`/`crgb`/`ncolor` are the CPT nodes (makeGridCTF: NaN colour by construction).
+// `label` is the quantity ("dvs (%)"). Starts HIDDEN, like every added layer: the caller's
+// gmtvtk_show_new_element_h puts it on screen. Returns 1 / 0.
+GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny, int nz,
+                                   const double *xc, const double *yc, const double *zc,
+                                   const double *cz, const double *crgb, int ncolor,
+                                   int geog, const char *name, const char *label) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !v || !xc || !yc || !zc || nx < 2 || ny < 2 || nz < 2) return 0;
+	auto vol = std::make_shared<VolumeSlices>();
+	const vtkIdType np = (vtkIdType)nx * ny * nz;
+	vtkNew<vtkFloatArray> val;
+	val->SetName("value");
+	const uint64_t id = g_juliaGridPin ? g_juliaGridPin(v) : 0;
+	if (id) {
+		vol->pin = std::make_shared<GridPin>(id);
+		val->SetArray(const_cast<float *>(v), np, 1);        // 1 = borrowed: VTK never frees it
+	}
+	else {
+		val->SetNumberOfTuples(np);
+		std::copy(v, v + np, val->GetPointer(0));
+	}
+	vtkNew<vtkDoubleArray> ax, ay, az;
+	for (int i = 0; i < nx; i++) ax->InsertNextValue(xc[i]);
+	for (int j = 0; j < ny; j++) ay->InsertNextValue(yc[j]);
+	for (int k = 0; k < nz; k++) az->InsertNextValue(zc[k]);
+	vol->rg = vtkSmartPointer<vtkRectilinearGrid>::New();
+	vol->rg->SetDimensions(nx, ny, nz);
+	vol->rg->SetXCoordinates(ax);
+	vol->rg->SetYCoordinates(ay);
+	vol->rg->SetZCoordinates(az);
+	vol->rg->GetPointData()->SetScalars(val);
+	vol->n[0] = nx;  vol->n[1] = ny;  vol->n[2] = nz;
+	// All three through the middle: a depth slice at the top would lid the box and hide the other two.
+	vol->at[0] = nx / 2;  vol->at[1] = ny / 2;  vol->at[2] = nz / 2;
+	vol->label = label ? label : "";
+
+	double vr[2] = { 0.0, 1.0 };
+	val->GetRange(vr);                                     // NaN-skipping
+	vol->vmin = vr[0];  vol->vmax = vr[1];
+	// The palette's own range when the host gave one (its 1st..99th percentile): the colour bar row and
+	// the slices' relief light then span the values the model really has, not a few edge outliers
+	// (NA07: -18.8 % where almost all lies within +-3 %, which left the light flat).
+	if (cz && ncolor > 1 && cz[ncolor - 1] > cz[0]) { vol->vmin = cz[0];  vol->vmax = cz[ncolor - 1]; }
+	vtkSmartPointer<vtkScalarsToColors> lut;
+	if (cz && crgb && ncolor > 0) lut = makeGridCTF(s, cz, crgb, ncolor);
+	else {
+		vtkNew<vtkLookupTable> t;
+		t->SetHueRange(0.0, 0.667); t->SetNumberOfTableValues(256); t->SetRampToLinear();
+		t->SetTableRange(vr[0], vr[1]); t->SetNanColor(0.5, 0.5, 0.5, 1.0); t->Build(); lut = t;
+	}
+	vtkNew<vtkPolyDataMapper> map;
+	map->SetInputData(volumeSlicesPD(*vol));
+	map->SetLookupTable(lut);
+	map->SetScalarRange(cz && ncolor > 0 ? cz[0] : vr[0], cz && ncolor > 0 ? cz[ncolor - 1] : vr[1]);
+	map->SetScalarModeToUsePointData();
+	map->ScalarVisibilityOn();
+	map->InterpolateScalarsBeforeMappingOn();              // colours between nodes from the CPT, not RGB blends
+
+	ExtraObj ex;
+	ex.isMesh = true;
+	ex.vol    = vol;
+	// A starting exaggeration of 4: at 1 the box stands a tenth as tall as it is wide (kVEReference),
+	// and the vertical slices -- the point of a volume -- are thin strips seen edge-on. The user's to
+	// change, like any layer's VE.
+	ex.ve     = 4.0;
+	// ITS OWN FRAME, as a grid's: the node box and the depth range. That is what its own vertical
+	// normaliser (sceneZRefForExtra) is measured from, so km of depth stand in proportion to degrees
+	// of footprint instead of being drawn as raw numbers.
+	ex.gx0 = xc[0];  ex.gx1 = xc[nx - 1];  ex.gy0 = yc[0];  ex.gy1 = yc[ny - 1];
+	ex.zmin = zc[0];  ex.zmax = zc[nz - 1];
+	// ITS OWN COLOUR BAR, as a grid's: the lut it is coloured with and the CPT nodes the bar reads its
+	// range from (refreshGridColorbar), labelled with the quantity along the bar and the unit on top
+	// ("dvs (%)" -> "dvs" / "%"). resolveActiveGrid hands the one bar on screen to the active layer.
+	ex.lut = lut;
+	if (cz && crgb && ncolor > 0) {
+		ex.cz.assign(cz, cz + ncolor);
+		ex.crgb.assign(crgb, crgb + 3 * ncolor);
+	}
+	else ex.cz = { vr[0], vr[1] };
+	{
+		const std::string lb = vol->label;
+		const size_t p = lb.rfind(" (");
+		if (p != std::string::npos && lb.back() == ')') {
+			ex.barLab.x = lb.substr(0, p);
+			ex.barLab.y = lb.substr(p + 2, lb.size() - p - 3);
+		}
+		else ex.barLab.x = lb;
+	}
+	ex.actor  = vtkSmartPointer<vtkActor>::New();
+	ex.actor->SetMapper(map);
+	ex.actor->GetProperty()->LightingOff();                // a slice shows the model's values, not a relief
+	ex.actor->SetScale(s->xfac, 1.0, sceneZRefForExtra(s, ex) * ex.ve);
+	ex.actor->SetVisibility(0);
+	s->ren->AddActor(ex.actor);
+	ex.name   = (name && name[0]) ? name : ("Volume " + std::to_string((int)s->extras.size() + 1));
+	ex.gstack = s->vecSeq++;
+	ex.tag    = ++s->gridTagSeq;
+	ex.geog   = geog ? 1 : 0;
+	ex.ax.shown = false;                                   // hidden until adopted, like every added layer
+	ex.ax.owner = ex.tag;
+	s->extras.push_back(ex);
+	{
+		ExtraObj &ne = s->extras.back();                   // its OWN axes: the model's node box
+		axesSetFrame(ne.ax, xc[0], xc[nx - 1], yc[0], yc[ny - 1], zc[0], zc[nz - 1], ne.geog);
+		axesBuild(s, ne.ax, true);
+	}
+	// AN EMPTY LAUNCHER has no 3-D view to go back to: the one it keeps (sav_*) was primed for its 1x1
+	// placeholder, straight down from one unit above it. The adopt that follows leaves flat 2-D through
+	// that saved view and then only re-aims and zooms it, so the model was seen from INSIDE, top-down.
+	// Prime it with a 3-D view: from the SOUTH-WEST (so the longitude AND the latitude slice both face
+	// the user), 35 degrees up, far enough back to take the whole box in -- at the scale the adopt is
+	// about to give this layer (x: cos(mid-lat)).
+	if (s->emptyStart && s->flat2d) {
+		const double xf = geog ? std::max(1e-6, std::cos(0.5 * (yc[0] + yc[ny - 1]) * vtkMath::Pi() / 180.0)) : 1.0;
+		const double H  = std::max(std::fabs(xc[nx - 1] - xc[0]) * xf, std::fabs(yc[ny - 1] - yc[0]));
+		const double zs = std::fabs(zc[nz - 1] - zc[0]);
+		const double zf = ((zs > 0.0 && H > 0.0) ? kVEReference * H / zs : 1.0) * s->extras.back().ve;
+		const double f[3] = { 0.5 * (xc[0] + xc[nx - 1]) * xf, 0.5 * (yc[0] + yc[ny - 1]), 0.5 * (zc[0] + zc[nz - 1]) * zf };
+		const double el = 35.0 * vtkMath::Pi() / 180.0, dist = 3.0 * H;
+		for (int i = 0; i < 3; i++) s->sav_foc[i] = f[i];
+		const double h = dist * std::cos(el) / std::sqrt(2.0);
+		s->sav_pos[0] = f[0] - h;  s->sav_pos[1] = f[1] - h;  s->sav_pos[2] = f[2] + dist * std::sin(el);
+		s->sav_vup[0] = 0.0;  s->sav_vup[1] = 0.0;  s->sav_vup[2] = 1.0;
+		s->sav_parallel = 0;
+		// ...and the WINDOW's data frame is now the model's box, as gmtvtk_frame_for_image_h makes it the
+		// image's: s->x0..y1 is what "the region on screen" is clamped to (sceneVisibleRegion), so left at
+		// the placeholder's 0..1 every Geography leaf (coastlines above all) asked for a 1-degree box at
+		// the origin. ONLY the frame: the launcher's own flags (emptyStart / imageOnly) stay as they
+		// are -- they are what keeps its hidden placeholder plane OUT of Scene Objects. Clearing them
+		// put that plane up as a phantom "Surface" row no tool could find. The window already counts as
+		// holding data through the volume extra itself (sceneHasGrid).
+		s->x0 = xc[0];  s->x1 = xc[nx - 1];  s->y0 = yc[0];  s->y1 = yc[ny - 1];
+	}
+	applyGridStacking(s);
+	rebuildSceneObjects(s);
+	s->ren->ResetCameraClippingRange();
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+	return 1;
+}
+
+// Open (or bring back) the slices dialog of the volume layer `name`. Returns 1, 0 when there is none.
+GMTVTK_API int gmtvtk_volume_slices_h(void *handle, const char *name) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &e : s->extras)
+		if (e.vol && e.name == name) { volumeSlicesOpen(s, e); return 1; }   // opens, or re-aims the window's one
+	return 0;
 }
 
 // Open an EMPTY viewer window: a FULL-chrome launcher (menus + toolbar + 2-D map) that simply has

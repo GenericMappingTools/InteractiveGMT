@@ -384,6 +384,15 @@ endif()
 add_library(gmtvtk SHARED ${GMTVTK_SRC})
 target_link_libraries(gmtvtk PRIVATE Qt6::Widgets Qt6::UiTools TBB::tbb ${VTK_LIBRARIES} ${CMAKE_DL_LIBS} ${NSWING_LIBS})
 vtk_module_autoinit(TARGETS gmtvtk MODULES ${VTK_LIBRARIES})
+if(MSVC)
+  # Loaded from a NETWORK share (a lab installs the depot on the students' roaming profile), an image is
+  # paged straight off the share, and a page Windows dropped from memory must be read from there again:
+  # if the share does not answer, the process dies of EXCEPTION_IN_PAGE_ERROR (crash report
+  # 2026-12-10, Qt6Core.dll on \\si-vdiprofiles...). /SWAPRUN:NET has the loader copy this DLL whole into
+  # the page file at load when it lies on the network, so its pages never need the share again — which is
+  # also what lets crashreport.cpp's IN_PAGE_ERROR handler (code in THIS DLL) run while the share is gone.
+  target_link_options(gmtvtk PRIVATE /SWAPRUN:NET)
+endif()
 
 # Dev-only numerics regressions, skipped for a package build.
 if(NOT GMTVTK_PACKAGE)

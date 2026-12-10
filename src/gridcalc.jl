@@ -1010,7 +1010,7 @@ end
 # "Cube layers…", Make movie's layer source). The dialog offers it (a checkbox by Compute) only while
 # `_gridcalc_cube_ok` says so.
 
-# The registered cube (its `_CUBES` snapshot) an operand LABEL stands for, or nothing. The window's
+# The registered cube (its own `_CubeState`) an operand LABEL stands for, or nothing. The window's
 # base cube is known to the calculator by the base label `basenm`.
 function _gc_cube_of(scene::Ptr{Cvoid}, basenm::AbstractString, label::AbstractString)
 	reg = get(_CUBES, scene, nothing)
@@ -1064,7 +1064,6 @@ end
 # "Load Grid" file is read ONCE, not once per layer.
 function _gc_cube_compute(scene::Ptr{Cvoid}, basenm::AbstractString, objs::Vector{Tuple{String,GMTgrid}},
                           files::Dict{String,String}, expr::AbstractString)::Cint
-	_snapshot_cube!(scene)                      # the active cube's registry entry up to date
 	alias = Ref(("", ""))
 	ops = String[]
 	kind = _gridcalc_eval(objs, files, expr; alias = alias, operands = ops, kindonly = true)

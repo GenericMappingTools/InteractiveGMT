@@ -1014,8 +1014,46 @@ static bool lineMeasurable(Scene *s, const LineRef &lr) {
 // grid's node count is the signal — no real grid is ever exactly 2x2. ONE test, used by every menu
 // entry that samples the grid ("Extract profile…" on a drawn line AND on the Ctrl-drag track), so the
 // gate can never drift between them.
+// A ground = what sampleActiveZ reads: the ACTIVE grid (an opened topography grid is an extra, never the
+// base, in a window built from a volume or an image), else the base relief. Asking only for the base
+// left "Clamp to ground" missing with ETOPO on screen, while the drape itself would have used it.
 static bool sceneHasRealGrid(Scene *s) {
-	return s && !s->gridZ.empty() && s->gnx > 2 && s->gny > 2;
+	if (!s) return false;
+	if (s->actZ && !s->actZ->empty() && s->actNx > 2 && s->actNy > 2) return true;
+	return !s->gridZ.empty() && s->gnx > 2 && s->gny > 2;
+}
+
+// THE GROUND OF A VOLUME: its HORIZONTAL (depth) slice. When the window's active layer is a volume
+// (an EMC model), the surface a line is clamped to is that plane, at the depth the slices dialog has
+// it -- the model has no relief, its depth slice is its floor. Off the model's footprint, or with the
+// depth slice switched off, there is no ground (NaN: the vertex keeps its own z). A line drawn over a
+// volume carries the volume's own z scale (Overlay::veOwner = the active layer when it was added), so
+// the slice depth, in the model's own units, is the height to give it.
+static const ExtraObj *activeVolumeGround(Scene *s) {
+	if (!s || (s->actZ && !s->actZ->empty())) return nullptr;
+	const ActiveGrid ag = resolveActiveGrid(s);
+	if (!ag.valid || ag.tag < 0) return nullptr;
+	for (auto &e : s->extras)
+		if (e.tag == ag.tag && e.vol && e.vol->rg && e.vol->on[2]) return &e;
+	return nullptr;
+}
+
+// The height of the ground under (x, y) for the clamp: the active volume's depth slice, else the
+// active grid (sampleActiveZ). The one sampler every clamp/drape step in this file reads.
+static double groundZAt(Scene *s, double x, double y) {
+	if (const ExtraObj *e = activeVolumeGround(s)) {
+		const VolumeSlices &v = *e->vol;
+		double b[6];
+		v.rg->GetBounds(b);
+		if (x < b[0] || x > b[1] || y < b[2] || y > b[3]) return std::numeric_limits<double>::quiet_NaN();
+		return v.rg->GetZCoordinates()->GetTuple1(v.at[2]);
+	}
+	return sampleActiveZ(s, x, y);
+}
+
+// Something to clamp to: a grid, or a volume's depth slice.
+static bool sceneHasGround(Scene *s) {
+	return sceneHasRealGrid(s) || activeVolumeGround(s) != nullptr;
 }
 
 // A finished, closed polygon ring (>=4 vertices incl. the repeated first==last) — the only shape an
@@ -1328,7 +1366,7 @@ static bool lineIsClamped(Scene *s, const LineRef &lr) {
 
 // Is there anything to clamp TO? No grid -> no ground, and the item has no meaning.
 static bool lineCanClamp(Scene *s, const LineRef &lr) {
-	return s && lr.actor && sceneHasRealGrid(s) &&
+	return s && lr.actor && sceneHasGround(s) &&
 	       (lr.kind == LK_Overlay || lr.kind == LK_Polygon);
 }
 
@@ -1526,7 +1564,7 @@ struct DrawnSampler {
 		if (have)
 			if (vtkPolyData *t = drawnTileAt(s, ds, (gx - ds.x0) / ds.dx, (y - ds.y0) / ds.dy))
 				h = tileHeightAt(tileLatOf(t, cache), gx, y);
-		return std::isnan(h) ? sampleActiveZ(s, gx, y) : h;
+		return std::isnan(h) ? groundZAt(s, gx, y) : h;
 	}
 };
 
@@ -1576,7 +1614,7 @@ static void lineDrapeBuild(Scene *s, Overlay &o) {
 	o.drapeZ0.assign((size_t)n0, 0.0f);
 	for (vtkIdType i = 0; i < n0; ++i) {
 		double p[3];  P->GetPoint(i, p);
-		const double h = sampleActiveZ(s, lonOntoGrid(s, p[0]), p[1]);
+		const double h = groundZAt(s, lonOntoGrid(s, p[0]), p[1]);
 		o.drapeZ0[(size_t)i] = (float)(std::isnan(h) ? p[2] : h);
 	}
 	o.drapeSrc.clear();
@@ -1649,7 +1687,7 @@ static void lineDrapeBuild(Scene *s, Overlay &o) {
 				for (double t : ts) {
 					if (t <= 1e-12 || t >= 1.0 - 1e-12) continue;
 					const double x = pa[0] + t * (pb[0] - pa[0]), y = pa[1] + t * (pb[1] - pa[1]);
-					double z = sampleActiveZ(s, lonOntoGrid(s, x), y);
+					double z = groundZAt(s, lonOntoGrid(s, x), y);
 					if (std::isnan(z)) z = pa[2] + t * (pb[2] - pa[2]);
 					const vtkIdType id = np->InsertNextPoint(x, y, z);
 					src->SetId(0, a);  src->SetId(1, b);
@@ -1686,7 +1724,7 @@ static void sceneRedrapeClamped(Scene *s) {
 	if (!s) return;
 	bool any = false;
 	for (auto &o : s->overlays) if (o.clamped && o.drapePD) { any = true;  break; }
-	const bool polyGround = !s->polys.empty() && sceneHasRealGrid(s);
+	const bool polyGround = !s->polys.empty() && sceneHasGround(s);
 	if (!any && !polyGround) return;
 	DrawnSurf ds;
 	const bool have = drawnSurfOf(s, ds);
@@ -1728,7 +1766,7 @@ static void lineSetClamped(Scene *s, const LineRef &lr, bool on) {
 	// falling back to 0 would silently destroy real elevations — both were wrong.
 	auto newZ = [&](double x, double y, double zNow, double zSaved, bool haveSaved) {
 		if (!on) return haveSaved ? zSaved : zNow;
-		const double h = sampleActiveZ(s, lonOntoGrid(s, x), y);   // west of Greenwich on a 0..360 grid too
+		const double h = groundZAt(s, lonOntoGrid(s, x), y);   // west of Greenwich on a 0..360 grid too
 		return std::isnan(h) ? zNow : h;
 	};
 	if (lr.kind == LK_Overlay) {
@@ -1917,7 +1955,7 @@ static void lineGroupSetClamped(Scene *s, const std::string &gname, bool on) {
 
 // Is there a ground under this group to clamp to, and any member that can take it?
 static bool lineGroupCanClamp(Scene *s, const std::string &gname) {
-	if (!s || gname.empty() || !sceneHasRealGrid(s)) return false;
+	if (!s || gname.empty() || !sceneHasGround(s)) return false;
 	for (auto &o : s->overlays) if (o.groupName == gname && o.actor) return true;
 	for (auto &p : s->polys)    if (p.groupName == gname && p.line)  return true;
 	return false;

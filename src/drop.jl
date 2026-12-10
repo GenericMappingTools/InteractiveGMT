@@ -267,6 +267,21 @@ function _open_spec_into(scene::Ptr{Cvoid}, spec::AbstractString, name::Abstract
 		_drop_into(scene, D, name; promote=empty, source=String(spec))
 		return
 	end
+	# A 3-D EARTH MODEL (an EarthScope EMC netCDF: a variable on longitude, latitude and depth) is a
+	# VOLUME, not a stack of maps: it becomes a volume layer with its slice planes (volume.jl). Checked
+	# before the cube probe, which would otherwise take it as depth layers (or fail on it outright).
+	let ev = _emc_probe(String(spec))
+		if !isempty(ev)
+			path, var = _emc_split_spec(String(spec))
+			# Named as the caller names it: that name is what the open-once filter is keyed on.
+			_add_volume(scene, path, isempty(var) ? ev[1] : var, String(name))
+			isempty(recent) || try
+				ccall(_fn(:gmtvtk_add_recent), Cvoid, (Cstring, Cint), abspath(String(recent)), Cint(0))
+			catch
+			end
+			return
+		end
+	end
 	# VTK's OWN formats (.vtp/.vti/.vtr/.vts/.vtu/.vtm/.vtk/.vtkhdf + the .pvt* parallel forms) and the
 	# 3-D mesh-exchange ones (.ply/.obj/.stl/.off/.g/.gltf/.glb) are what neither GMT nor GDAL can
 	# parse -- `gmtread` just errors on them. VTK reads them
@@ -821,7 +836,7 @@ _drop_into(scene::Ptr{Cvoid}, G::GMTgrid,  name; promote=false, source="") = _ad
 # layer). Instead `_cube_probe` reads the file HEADER ONLY (GMT.grdinfo -Q, GMT's own native
 # cube reader -- no data) for the layer count and the whole cube's z-range, and the slider dialog
 # pulls exactly ONE 2-D slice per move straight off disk via `GMT.gmtread(path, layer=k)`.
-# `_CUBE_INFO` remembers the probe (path/name/promote/source/z-range) per scene; `_CUBE_LOADED`
+# Each cube's own `_CubeState` remembers the probe (path/name/promote/source/z-range); its `loaded`
 # tracks whether a slice is already showing so later slider moves REPLACE it in place
 # (`_apply_host_grid!`, the same in-place swap transplant.jl uses) instead of stacking a new grid
 # per step.
@@ -834,56 +849,49 @@ _drop_into(scene::Ptr{Cvoid}, G::GMTgrid,  name; promote=false, source="") = _ad
 # cube reader, not GDAL, and is the mechanism GMT.jl's cube support is actually built on --
 # correctness comes first; the try/catch this needs is a one-time cost per dropped file, not a
 # hot loop, so it was never a real problem to begin with.
-# The ACTIVE cube's probe/state per scene. A window may hold SEVERAL cubes (each a separate surface);
-# these per-scene dicts always describe the one the slider currently drives. `isbase` = this cube is
-# the window's base surface (slides in place) vs an extra grid (layer switch = remove + re-add).
-const _CUBE_INFO = Dict{Ptr{Cvoid}, @NamedTuple{path::String, name::String, promote::Bool, isbase::Bool, source::String, zmin::Float64, zmax::Float64, n_layers::Int}}()
-const _CUBE_LOADED = Dict{Ptr{Cvoid}, Bool}()
-# The slice currently shown per scene: (layer index, its grid, its cmap). Lets the "global min/max"
-# checkbox rescale the COLOUR in place (no disk read, no surface rebuild) when the layer is unchanged.
-const _CUBE_CUR = Dict{Ptr{Cvoid}, Any}()
-# Optional whole-cube-in-RAM cache (the "Load all in RAM" button). When present, a layer switch
-# slices this in memory (zero-copy `unsafe_wrap` view of the k-th slab) instead of a per-layer disk
-# read -- ~1.4 s off disk vs ~instant from RAM for a large cube. Held for the scene's life; cleared
-# when a new cube is dropped into the same window or the window dies.
-const _CUBE_RAM = Dict{Ptr{Cvoid}, GMTgrid}()
-# Per-layer (min, max) from the optional prescan (Mirone-style: scan every layer once up front so the
-# whole cube's true range is known). Fills _CUBE_INFO's zmin/zmax with the real global range -- fixing
-# the vertical-axis pin and the slider's "global min/max" colour toggle for cubes whose header omits it
-# (e.g. subdataset "?var" specs, where grdinfo -Q reports no z-range). Kept per scene for future stats.
-const _CUBE_LAYER_MINMAX = Dict{Ptr{Cvoid}, Vector{Tuple{Float64,Float64}}}()
-
-# Registry of ALL cubes in a window, keyed by Scene Objects element name (e.g. "temp (3D)"). Each
-# entry snapshots that cube's full state so the single per-Scene slider dock can be RETARGETED between
-# cubes: a per-element "Cube layers…" menu item activates its cube here and reopens the dock on it.
-# `_CUBE_ACTIVE` is the name currently mounted in the active per-scene dicts above.
-const _CUBES = Dict{Ptr{Cvoid}, Dict{String,NamedTuple}}()
+# EVERY CUBE IS ITS OWN (SACRED_LAW.md). A window may hold SEVERAL cubes (an NDVI series, an EVI series,
+# an RGB date series, a netCDF cube…), each a separate element. Each has ONE state record of its own,
+# keyed by its Scene Objects name, and every cube operation is HANDED the cube it acts on — the C++ dock
+# names it on every callback. There is NO per-window "active cube" slot that one cube's data is copied
+# into and out of: that copy (the old _CUBE_INFO/_CUBE_CUR/_CUBE_RAM/_CUBE_CPT per-window dicts plus a
+# snapshot/activate dance) is how a second cube's layer, palette, RAM cache and range landed on the first
+# (user, 2026-12-10). `_CUBE_ACTIVE` only NAMES the cube the window's one layer slider drives.
+#   info   : (path, name, promote, isbase, source, zmin, zmax, n_layers); `isbase` = the window's base
+#            surface (slides in place), else an extra grid (also in place, its own LUT)
+#   loaded : its first layer is mounted
+#   cur    : the slice on show (layer, G, cmap, loc, glob, flat, useglob), or nothing. Lets the "global
+#            min/max" checkbox rescale the colour in place when the layer is unchanged
+#   ram    : the whole cube in RAM ("Load all in RAM", the prescan, a computed cube), or nothing; layer
+#            switches then slice it (zero-copy `_cube_layer_view`)
+#   lmm    : per-layer (min, max) from the prescan
+#   cpt    : the palette applied to THIS cube (worn by every layer of it, of no other), or nothing
+const _CubeInfo = @NamedTuple{path::String, name::String, promote::Bool, isbase::Bool, source::String, zmin::Float64, zmax::Float64, n_layers::Int}
+mutable struct _CubeState
+	info::_CubeInfo
+	loaded::Bool
+	cur::Any
+	ram::Union{GMTgrid,Nothing}
+	lmm::Vector{Tuple{Float64,Float64}}
+	cpt::Union{Nothing,Tuple{Vector{Float64},Vector{Float64},Int}}
+end
+const _CUBES = Dict{Ptr{Cvoid}, Dict{String,_CubeState}}()
 const _CUBE_ACTIVE = Dict{Ptr{Cvoid}, String}()
+const _CUBES_RETIRED = Any[]          # a closed window's cubes, held until the next window closes (_forget_window!)
 
-# Save the ACTIVE per-scene cube state into the registry under the active name (so switching cubes and
-# coming back remembers the layer / RAM / range).
-function _snapshot_cube!(scene::Ptr{Cvoid})
-	name = get(_CUBE_ACTIVE, scene, ""); isempty(name) && return
-	d = get!(_CUBES, scene, Dict{String,NamedTuple}())
-	d[name] = (info   = _CUBE_INFO[scene],
-	           loaded = get(_CUBE_LOADED, scene, false),
-	           cur    = get(_CUBE_CUR, scene, nothing),
-	           ram    = get(_CUBE_RAM, scene, nothing),
-	           lmm    = get(_CUBE_LAYER_MINMAX, scene, Tuple{Float64,Float64}[]))
-	return
+# The cube called `name` in this window, or nothing. "" names the window's BASE cube (the C++ side's
+# empty surface name) and nothing else — never a fallback onto some other cube.
+function _cube_named(scene::Ptr{Cvoid}, name::AbstractString)::Union{_CubeState,Nothing}
+	reg = get(_CUBES, scene, nothing)
+	reg === nothing && return nothing
+	c = get(reg, String(name), nothing)
+	(c !== nothing || !isempty(name)) && return c
+	for (_, c) in reg
+		c.info.isbase && return c
+	end
+	return nothing
 end
-
-# Load a registered cube's snapshot into the ACTIVE per-scene dicts (make it the slider's target).
-function _activate_cube!(scene::Ptr{Cvoid}, name::String)
-	snap = _CUBES[scene][name]
-	_CUBE_INFO[scene]   = snap.info
-	_CUBE_LOADED[scene] = snap.loaded
-	snap.cur === nothing ? delete!(_CUBE_CUR, scene) : (_CUBE_CUR[scene] = snap.cur)
-	snap.ram === nothing ? delete!(_CUBE_RAM, scene) : (_CUBE_RAM[scene] = snap.ram)
-	_CUBE_LAYER_MINMAX[scene] = snap.lmm
-	_CUBE_ACTIVE[scene] = name
-	return
-end
+# The cube the window's layer slider drives (Make movie's layer source), or nothing.
+_active_cube(scene::Ptr{Cvoid}) = (nm = get(_CUBE_ACTIVE, scene, nothing); nm === nothing ? nothing : _cube_named(scene, nm))
 
 # Header-only probe: (n_layers, zmin, zmax) for a netCDF/grd cube -- n_layers=0 if not a cube (or
 # the header can't be read as one). ONE `grdinfo -Q` call gives both the layer count and the
@@ -1071,12 +1079,14 @@ end
 # slider dialog. No grid is read here -- the first slice is pulled lazily once the dialog fires
 # its initial layer.
 function _on_3d_cube_dropped(scene::Ptr{Cvoid}, path::String, name::AbstractString, promote::Bool, n_layers::Int, zmin::Float64, zmax::Float64; prescan::Bool=false)
-	_cube_load_common!(scene, path, String(name), true, promote, n_layers, zmin, zmax, prescan)
+	c = _cube_load_common!(scene, path, String(name), true, promote, n_layers, zmin, zmax, prescan)
+	_CUBE_ACTIVE[scene] = String(name)           # the dock opens on it
 	# (The axes Z pin is applied by `_cube_write_surface!`, after each layer is mounted — it belongs to
 	# the axes set that layer owns, and an extra cube's set is rebuilt on every switch.)
 	ccall(_fn(:gmtvtk_show_cube_layer_dialog), Cvoid,
 		(Ptr{Cvoid}, Cstring, Cint), scene, name, n_layers)   # fires layer 1 on the base surface + opens the dock
 	_cube_dock_saveable!(scene, path)
+	_cube_dock_inram!(scene, c)
 	_finish_cube_element!(scene, String(name), n_layers)
 end
 
@@ -1096,20 +1106,17 @@ _cube_dock_saveable!(scene::Ptr{Cvoid}, path::AbstractString) =
 function _load_cube_element(scene::Ptr{Cvoid}, spec::String, name::String, prescan::Bool)
 	n, zmn, zmx = _cube_probe(spec)
 	n <= 1 && return false
-	prev = get(_CUBE_ACTIVE, scene, "")                      # the cube the open dock (if any) drives
+	# Loading an extra does NOT touch the cube an open slider drives: the extra has its own state, and
+	# gets the slider only when the user picks its "Cube layers…".
 	_cube_load_common!(scene, spec, name, false, false, n, zmn, zmx, prescan)
-	_on_load_cube_layer(scene, Cint(0), Cint(0))              # mount layer 1 as an extra surface (no dialog)
+	_cube_show_layer!(scene, name, Cint(0), Cint(0))          # mount layer 1 as an extra surface (no dialog)
 	_finish_cube_element!(scene, name, n)
-	# Loading an extra must NOT hijack an open base slider: restore the previously-active cube so the
-	# dock keeps driving it. The extra gets its own slider only when the user picks its "Cube layers…".
-	(!isempty(prev) && prev != name && haskey(get(_CUBES, scene, Dict{String,NamedTuple}()), prev)) &&
-		_activate_cube!(scene, prev)
 	return true
 end
 
 # A cube that exists ONLY IN MEMORY (a computed one: the HLS / Sentinel-2 index series with no file
 # asked for). It goes through the same doors a cube FILE does — `_cube_load_common!`, the slider dock,
-# `_on_load_cube_layer`, `_finish_cube_element!` — with no path: the cube itself is the RAM cache every
+# `_cube_show_layer!`, `_finish_cube_element!` — with no path: the cube itself is the RAM cache every
 # layer is sliced from (`_cube_layer_view`), and its per-layer range is scanned here as the prescan would.
 # `isbase`: an empty window (the cube becomes its base and the slider opens), else an extra element.
 function _open_ram_cube!(scene::Ptr{Cvoid}, C::GMTgrid, name::String, isbase::Bool)
@@ -1118,22 +1125,21 @@ function _open_ram_cube!(scene::Ptr{Cvoid}, C::GMTgrid, name::String, isbase::Bo
 	Threads.@threads for k in 1:n
 		mins[k], maxs[k] = _finite_extrema(@view C.z[:, :, k])
 	end
-	_cube_load_common!(scene, "", name, isbase, isbase, n, minimum(mins), maximum(maxs), false)
-	_CUBE_RAM[scene] = C
-	_CUBE_LAYER_MINMAX[scene] = collect(zip(mins, maxs))
+	c = _cube_load_common!(scene, "", name, isbase, isbase, n, minimum(mins), maximum(maxs), false)
+	c.ram = C
+	c.lmm = collect(zip(mins, maxs))
 	if isbase
+		_CUBE_ACTIVE[scene] = name             # the dock opens on it
 		ccall(_fn(:gmtvtk_show_cube_layer_dialog), Cvoid, (Ptr{Cvoid}, Cstring, Cint), scene, name, n)
 		_cube_dock_saveable!(scene, "")            # not a netCDF yet: "Save as 3-D netCDF…" is offered
+		_cube_dock_inram!(scene, c)                # it IS in memory: there is nothing to load
 	else
-		_on_load_cube_layer(scene, Cint(0), Cint(0))
+		_cube_show_layer!(scene, name, Cint(0), Cint(0))
 	end
 	_finish_cube_element!(scene, name, n)
 	return
 end
 
-# Shared setup for a cube (base or extra): point the ACTIVE per-scene dicts at it, then optionally
-# prescan (every layer once for the true per-layer + global min/max -- fixes the axis pin + "global
-# min/max" for cubes whose header omits the z-range, e.g. subdataset "?var" specs).
 # A SERIES OF IMAGES as ONE layered element (an HLS true-colour time series: one picture per date). It
 # goes through the SAME doors a grid cube does -- `_cube_load_common!`, the one layer slider ("Cube
 # layers…" on its handle), `_on_load_cube_layer`, and therefore Make movie's layer source (`set_layer!`
@@ -1147,16 +1153,17 @@ _cube_images(scene::Ptr{Cvoid}, info) = get(_CUBE_IMAGES, (scene, info.name), no
 function _open_ram_image_series!(scene::Ptr{Cvoid}, imgs::Vector{<:GMTimage}, labels::Vector{String}, name::String)
 	n = length(imgs)
 	n == length(labels) || error("image series: $n images but $(length(labels)) labels")
-	_cube_load_common!(scene, "", name, false, false, n, 0.0, 1.0, false)
+	c = _cube_load_common!(scene, "", name, false, false, n, 0.0, 1.0, false)
 	_CUBE_IMAGES[(scene, name)] = (images = Vector{GMTimage}(imgs), labels = labels)
-	_CUBE_LOADED[scene] = true
+	c.loaded = true
 	_finish_cube_element!(scene, name, n)
-	_cube_show_image_layer!(scene, _CUBE_INFO[scene], 1, Cint(0), Cint(0))
+	_cube_show_image_layer!(scene, c, 1, Cint(0), Cint(0))
 	return nothing
 end
 
-# Layer `k` of an image series on screen: its pixels into the series' image, IN PLACE.
-function _cube_show_image_layer!(scene::Ptr{Cvoid}, info, k::Int, layer_index::Cint, use_global::Cint)::Nothing
+# Layer `k` of the image series `c` on screen: its pixels into the series' image, IN PLACE.
+function _cube_show_image_layer!(scene::Ptr{Cvoid}, c::_CubeState, k::Int, layer_index::Cint, use_global::Cint)::Nothing
+	info = c.info
 	ser  = _CUBE_IMAGES[(scene, info.name)]
 	imgs = ser.images
 	(1 <= k <= length(imgs)) || error("image series: layer $k out of range (1..$(length(imgs)))")
@@ -1175,62 +1182,63 @@ function _cube_show_image_layer!(scene::Ptr{Cvoid}, info, k::Int, layer_index::C
 	v === nothing || for i in eachindex(v)
 		(v[i][1] === :image && v[i][2] == info.name) && (v[i] = (:image, v[i][2], I); break)
 	end
-	_CUBE_CUR[scene] = (layer = k, G = nothing, cmap = "", loc = nothing, glob = nothing, flat = true,
-	                    useglob = (use_global != 0))
-	_mark_cube(scene, layer_index, use_global)
-	ccall(_fn(:gmtvtk_set_title_extra_h), Cvoid, (Ptr{Cvoid}, Cstring), scene,
-	      "layer $k/$(length(imgs)): $(ser.labels[k])")
-	_snapshot_cube!(scene)
+	c.cur = (layer = k, G = nothing, cmap = "", loc = nothing, glob = nothing, flat = true,
+	         useglob = (use_global != 0))
+	if _cube_driven(scene, c)
+		_mark_cube(scene, layer_index, use_global)
+		ccall(_fn(:gmtvtk_set_title_extra_h), Cvoid, (Ptr{Cvoid}, Cstring), scene,
+		      "layer $k/$(length(imgs)): $(ser.labels[k])")
+	end
 	return nothing
 end
+
+# Shared setup for a cube (base or extra): its OWN state record, registered under its name, then
+# optionally prescanned (every layer once for the true per-layer + global min/max -- fixes the axis pin
+# + "global min/max" for cubes whose header omits the z-range, e.g. subdataset "?var" specs). A cube
+# re-opened under the same name starts afresh (not in RAM, its default colormap); no OTHER cube's record
+# is touched, and the cube the slider drives stays the one it drives.
 function _cube_load_common!(scene::Ptr{Cvoid}, path::String, name::String, isbase::Bool, promote::Bool,
-                            n_layers::Int, zmin::Float64, zmax::Float64, prescan::Bool)
-	_CUBE_INFO[scene] = (path=path, name=name, promote=promote, isbase=isbase, source=path,
-	                     zmin=zmin, zmax=zmax, n_layers=n_layers)
-	_CUBE_LOADED[scene] = false
-	delete!(_CUBE_RAM, scene)          # a fresh cube is not in RAM (the dock button re-enables to match)
-	delete!(_CUBE_CPT, scene)          # ...and wears its own default colormap until one is applied to it
-	delete!(_CUBE_CUR, scene)
-	delete!(_CUBE_LAYER_MINMAX, scene)
-	_CUBE_ACTIVE[scene] = name         # BEFORE any layer load, so its _snapshot_cube! keys the right cube
-	prescan && _cube_prescan(scene)
-	return
+                            n_layers::Int, zmin::Float64, zmax::Float64, prescan::Bool)::_CubeState
+	info = (path=path, name=name, promote=promote, isbase=isbase, source=path,
+	        zmin=zmin, zmax=zmax, n_layers=n_layers)
+	c = _CubeState(info, false, nothing, nothing, Tuple{Float64,Float64}[], nothing)
+	get!(() -> Dict{String,_CubeState}(), _CUBES, scene)[name] = c
+	prescan && _cube_prescan(c)
+	return c
 end
 
 # After a cube's first layer is showing: flag its Scene Objects element so its menu offers
-# "Cube layers…", make it the active cube, and snapshot it into the registry.
+# "Cube layers…". The first cube of a window is the one its slider (and Make movie) drives until
+# the user points the slider elsewhere.
 function _finish_cube_element!(scene::Ptr{Cvoid}, name::String, n_layers::Int)
 	ccall(_fn(:gmtvtk_mark_element_cube), Cvoid, (Ptr{Cvoid}, Cstring, Cint), scene, name, Cint(n_layers))
-	_CUBE_ACTIVE[scene] = name   # the just-loaded cube is the active one (base opens its slider now)
-	_snapshot_cube!(scene)
+	_active_cube(scene) === nothing && (_CUBE_ACTIVE[scene] = name)
 	return
 end
 
 # C callback: the "Cube layers…" item on a cube element's Scene Objects menu. Retarget the single
-# slider dock to THAT cube (activate its snapshot, re-pin the axis, reopen/re-point the dock).
+# slider dock to THAT cube (re-pin the axis, reopen/re-point the dock).
 # THE LAYER SLIDER FOLLOWS THE ACTIVE LAYERED ELEMENT (cubeSliderFollow, 70_window.cpp): the user turned
 # `name` on in Scene Objects (or turned off the one the slider drove), so the open slider now drives it --
-# its cube state made the active one (the same _snapshot_cube!/_activate_cube! the "Cube layers…" menu
-# uses, so Make movie's layer source follows too), and the slider set to ITS current layer and colour
-# choice, with its own controls (a picture series has no palette). Nothing is re-read: the element is
-# already showing that layer.
+# named as the slider's cube (so Make movie's layer source follows too), and the slider set to ITS current
+# layer and colour choice, with its own controls (a picture series has no palette). Nothing is re-read:
+# the element is already showing that layer, and no cube's state is copied anywhere.
 function _on_cube_follow(scene::Ptr{Cvoid}, cname::Cstring)::Cvoid
 	try
 		name = unsafe_string(cname)
-		reg = get(_CUBES, scene, nothing)
-		(reg === nothing || !haskey(reg, name)) && return
-		_snapshot_cube!(scene)
-		_activate_cube!(scene, name)
-		info = _CUBE_INFO[scene]
-		cur  = get(_CUBE_CUR, scene, nothing)
+		c = _cube_named(scene, name)
+		c === nothing && return
+		_CUBE_ACTIVE[scene] = c.info.name
+		cur  = c.cur
 		k    = cur === nothing ? 1 : Int(cur.layer)
 		ug   = cur === nothing ? false : Bool(cur.useglob)
 		ccall(_fn(:gmtvtk_cube_dock_retarget_h), Cvoid, (Ptr{Cvoid}, Cstring, Cint, Cint, Cint),
-		      scene, name, Cint(info.n_layers), Cint(k), Cint(ug))
+		      scene, c.info.name, Cint(c.info.n_layers), Cint(k), Cint(ug))
 		_mark_cube(scene, Cint(k - 1), Cint(ug))
-		isimg = _cube_images(scene, info) !== nothing
+		isimg = _cube_images(scene, c.info) !== nothing
 		ccall(_fn(:gmtvtk_cube_dock_images_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(isimg))
-		isimg || _cube_dock_saveable!(scene, info.path)
+		isimg || _cube_dock_saveable!(scene, c.info.path)
+		_cube_dock_inram!(scene, c)
 	catch e
 		@error "Layer slider: could not follow the active element" exception=(e, catch_backtrace())
 	end
@@ -1239,22 +1247,27 @@ end
 function _on_cube_slider(scene::Ptr{Cvoid}, cname::Cstring)::Cvoid
 	try
 		name = unsafe_string(cname)
-		reg = get(_CUBES, scene, nothing)
-		(reg === nothing || !haskey(reg, name)) && (@warn "Cube layers: no cube named $name"; return)
-		_snapshot_cube!(scene)                 # remember where the previously-active cube was
-		_activate_cube!(scene, name)
-		info = _CUBE_INFO[scene]
+		c = _cube_named(scene, name)
+		c === nothing && (@warn "Cube layers: no cube named $name"; return)
+		_CUBE_ACTIVE[scene] = c.info.name      # BEFORE the dock fires its first layer at it
 		ccall(_fn(:gmtvtk_show_cube_layer_dialog), Cvoid,
-			(Ptr{Cvoid}, Cstring, Cint), scene, name, info.n_layers)
+			(Ptr{Cvoid}, Cstring, Cint), scene, c.info.name, c.info.n_layers)
 		# an image series is not a netCDF cube: its dock offers no "Save as 3-D netCDF"
-		isimg = _cube_images(scene, info) !== nothing
+		isimg = _cube_images(scene, c.info) !== nothing
 		ccall(_fn(:gmtvtk_cube_dock_images_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(isimg))
-		isimg || _cube_dock_saveable!(scene, info.path)
+		isimg || _cube_dock_saveable!(scene, c.info.path)
+		_cube_dock_inram!(scene, c)
 	catch e
 		@error "Cube layers menu failed" exception=(e, catch_backtrace())
 	end
 	return
 end
+
+# The dock's "Load all in RAM" button tells the truth about THE CUBE IT DRIVES: "In RAM ✓" for a cube
+# that is (an HLS cube, a prescanned one), "Load all in RAM" for one that is not. Pointed at another cube,
+# the button kept the previous cube's answer.
+_cube_dock_inram!(scene::Ptr{Cvoid}, c::_CubeState) =
+	ccall(_fn(:gmtvtk_cube_dock_inram_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(c.ram !== nothing))
 
 # Does a whole cube fit in free RAM? THE test, with the 20% headroom (transient read buffers +
 # working set) every RAM-load path uses: the cube dock's "Load all in RAM" button, the prescan's
@@ -1276,14 +1289,14 @@ function _finite_extrema(A)::Tuple{Float64,Float64}
 	return lo, hi
 end
 
-# Mirone-style prescan: compute every layer's (min, max) once and store it, then set _CUBE_INFO's
+# Mirone-style prescan of cube `c`: compute every layer's (min, max) once and store it, then set its
 # zmin/zmax to the true global range. If the whole cube fits in free RAM it is read once (and KEPT in
-# _CUBE_RAM, so later layer switches are instant) and the per-layer extrema are computed IN PARALLEL
+# the cube's own `ram`, so later layer switches are instant) and the per-layer extrema are computed IN PARALLEL
 # over the in-memory slabs (GMT's gmtread is NOT thread-safe -- a shared libgmt session -- so the disk
 # read stays single-threaded; only the pure-Julia array scan is threaded). If it does not fit, fall
 # back to a sequential layer-by-layer disk scan (bounded memory, one slice held at a time).
-function _cube_prescan(scene::Ptr{Cvoid})
-	info = get(_CUBE_INFO, scene, nothing); info === nothing && return
+function _cube_prescan(c::_CubeState)
+	info = c.info
 	n = info.n_layers; n < 1 && return
 	mins = fill(Inf, n); maxs = fill(-Inf, n)
 	# Read the first slice up front: it decides whether the whole cube fits in free RAM (20% headroom)
@@ -1318,7 +1331,7 @@ function _cube_prescan(scene::Ptr{Cvoid})
 		if keepram && g1 !== nothing
 			z3 = cat(slabs...; dims=3)
 			C  = _cube_from_slabs(z3, g1)     # carries the layout the slabs were REALLY read in
-			_CUBE_RAM[scene] = C
+			c.ram = C
 			Threads.@threads for k in 1:n
 				mins[k], maxs[k] = _finite_extrema(@view C.z[:, :, k])
 			end
@@ -1326,10 +1339,10 @@ function _cube_prescan(scene::Ptr{Cvoid})
 	finally
 		ccall(_fn(:gmtvtk_progress_close), Cvoid, ())
 	end
-	_CUBE_LAYER_MINMAX[scene] = collect(zip(mins, maxs))
+	c.lmm = collect(zip(mins, maxs))
 	gmin = minimum(mins); gmax = maximum(maxs)
 	isfinite(gmin) && isfinite(gmax) && gmax > gmin &&
-		(_CUBE_INFO[scene] = merge(info, (zmin=gmin, zmax=gmax)))
+		(c.info = merge(info, (zmin=gmin, zmax=gmax)))
 	return
 end
 
@@ -1342,12 +1355,13 @@ end
 #     so "global" silently did nothing).
 #   * layer change (or first load) -> read that ONE slice off disk, add/replace the surface, cache
 #     it, then apply the colour scaling.
-# Draw cube layer `G` onto the cube's OWN surface named `name`. The BASE cube uses the fast in-place
-# paths (flat shaded image OR gmtvtk_replace_base_grid); an EXTRA cube (one of several in the window)
-# has no in-place API, so a layer switch removes its surface and re-adds it under the same name (the
-# established extra-grid update pattern -- nested transplant does the same). Extras never use the flat
-# image path (base-only) and are not re-recorded in the session on every layer step.
-function _cube_write_surface!(scene::Ptr{Cvoid}, info, name::String, G::GMTgrid, chosen, zr, flat::Bool, first::Bool)
+# Draw cube layer `G` onto the cube's OWN surface named `name`, in ITS OWN colours `chosen`. The BASE
+# cube uses the fast in-place paths (flat shaded image OR gmtvtk_replace_base_grid) and its colours go
+# on the base LUT; an EXTRA cube is updated in place too (gmtvtk_replace_extra_grid_h) with `chosen` on
+# ITS OWN LUT. Never the base LUT for an extra: `gmtvtk_set_cpt` recolours `s->surfLut`, so a second
+# cube's palette / global range used to land on the first cube's surface and colour bar (2026-12-10).
+# Extras never use the flat image path (base-only) and are not re-recorded in the session on every step.
+function _cube_write_surface!(scene::Ptr{Cvoid}, info, name::String, G::GMTgrid, chosen, zr, flat::Bool, first::Bool, haspal::Bool)
 	if info.isbase
 		if flat
 			_show_cube_layer_image!(scene, G, name, chosen; first=first, source=info.source)
@@ -1356,124 +1370,146 @@ function _cube_write_surface!(scene::Ptr{Cvoid}, info, name::String, G::GMTgrid,
 		else
 			_apply_host_grid!(scene, G, name; zrange=zr)
 		end
+		_cube_push_cpt(scene, chosen)                 # the BASE's LUT: this cube is the base
 	else
 		# A layer switch is NEW HEIGHTS ON THE SAME GRID, base or extra alike: in place, like the base's
 		# `_apply_host_grid!` above. Removing and re-adding the grid made the removal undo the adopt (the
 		# raster the cube had replaced came back on) and the new grid was born hidden (SACRED_LAW.md).
-		if first || !_apply_host_extra_grid!(scene, G, name; zrange=zr)
+		if first || !_apply_host_extra_grid!(scene, G, name; zrange=zr, nodes=chosen)
 			first || ccall(_fn(:gmtvtk_remove_grid_h), Cint, (Ptr{Cvoid}, Cstring), scene, name)
 			_add_grid_to_scene(scene, G, name; promote=false, source=info.source, zrange=zr, record=first)
+			# born in the default colours: a cube that wears a palette of its own wears it from layer 1
+			haspal && _apply_host_extra_grid!(scene, G, name; zrange=zr, nodes=chosen)
 		end
 	end
 	# Pin THIS cube's axes to the WHOLE cube's z-range, so the box + Z labels stay put as the user
 	# switches layers (each layer's own min/max differs). Applied HERE, after every layer is mounted,
-	# because the pin lives on the axes set the layer owns and an extra cube's set is destroyed and
-	# rebuilt on each switch (remove_grid + add above). One call, base and extra alike.
+	# because the pin lives on the axes set the layer owns. One call, base and extra alike, by name.
 	ccall(_fn(:gmtvtk_set_cube_axes_zrange), Cvoid, (Ptr{Cvoid}, Cstring, Cdouble, Cdouble),
 	      scene, name, info.zmin, info.zmax)
 	return
 end
 
-function _on_load_cube_layer(scene::Ptr{Cvoid}, layer_index::Cint, use_global::Cint)::Cvoid
+# Is `c` the cube the window's layer slider drives (or does the window have no slider cube yet)? Only
+# that cube may write the window-wide slider bookkeeping (the Shading dock's "current layer", the
+# window title's "layer k/n"): mounting layer 1 of another cube must not relabel what the slider shows.
+function _cube_driven(scene::Ptr{Cvoid}, c::_CubeState)::Bool
+	a = get(_CUBE_ACTIVE, scene, nothing)
+	return a === nothing || a == c.info.name || _active_cube(scene) === nothing
+end
+
+# C callback: the slider/spinbox moved to `layer_index` (0-based), or the "global min/max" checkbox was
+# toggled, ON THE CUBE THE DOCK NAMES (`cname`: the dock's own target, 70_window.cpp). Nothing here
+# guesses which cube is meant.
+function _on_load_cube_layer(scene::Ptr{Cvoid}, cname::Cstring, layer_index::Cint, use_global::Cint)::Cvoid
 	try
-		info = get(_CUBE_INFO, scene, nothing)
-		info === nothing && (@warn "No cube info stored for scene"; return)
-		# A series of IMAGES: a layer is a picture, uploaded into the same image (_cube_show_image_layer!).
-		_cube_images(scene, info) === nothing || return _cube_show_image_layer!(scene, info, Int(layer_index) + 1, layer_index, use_global)
-
-		layer_i = Int(layer_index) + 1                     # 0-based (C/UI) -> 1-based (Julia)
-		layer_name = info.name                             # stable name so the base grid updates in place
-		cur = get(_CUBE_CUR, scene, nothing)
-		loaded = get(_CUBE_LOADED, scene, false)
-		# The Shading dock picks the algorithm: flat shaded image (fast) OR a real 3-D surface with a
-		# surface look (Cast shadows / Hillshade). Read the selection and render accordingly.
-		flat = ccall(_fn(:gmtvtk_cube_flat_mode), Cint, (Ptr{Cvoid},), scene) != 0
-
-		# Same layer already resident -> reuse the cached slice (no re-read) for a colour toggle OR an
-		# algorithm switch (flat image <-> surface); only the render path differs.
-		if cur !== nothing && cur.layer == layer_i && loaded
-			pal    = get(_CUBE_CPT, scene, nothing)      # a palette applied to the cube outranks both
-			chosen = pal !== nothing ? pal : (use_global != 0 ? cur.glob : cur.loc)
-			zr     = use_global != 0 ? (info.zmin, info.zmax) : nothing
-			_cube_write_surface!(scene, info, layer_name, cur.G, chosen, zr, flat, false)
-			_CUBE_CUR[scene] = (layer=layer_i, G=cur.G, cmap=cur.cmap, loc=cur.loc, glob=cur.glob, flat=flat,
-			                    useglob=(use_global != 0))
-			_cube_push_cpt(scene, chosen)
-			_mark_cube(scene, layer_index, use_global)
-			_cube_set_title(scene, info, cur.G, layer_i)
-			_snapshot_cube!(scene)
-			return
-		end
-
-		# Fetch the slice: a zero-copy RAM slab ("Load all in RAM") or a lazy one-layer disk read.
-		ram = get(_CUBE_RAM, scene, nothing)
-		Gk  = ram !== nothing ? _cube_layer_view(ram, layer_i) : _read_cube_layer(info.path, layer_i)
-		Gk === nothing && (@tool_error "Failed to read cube layer $layer_i from $(info.path)"; return)
-		cmap = _default_cmap(Gk)
-		# Precompute BOTH CPTs for this slice (the only makecpt cost, paid once per layer read): its own
-		# [zmin,zmax] and the whole cube's global range. Toggling the checkbox then swaps between them.
-		loc    = _cpt_nodes(Gk, cmap)
-		glob   = _cpt_nodes_range(info.zmin, info.zmax, cmap)
-		# A CONSTANT (or all-NaN/fill) slice collapses _cpt_nodes to <2 control points; the flat-image
-		# base build then rejects it and the surface never appears. Fall back to the whole-cube range,
-		# or a tiny band around the constant value, so a degenerate layer still renders.
-		if loc[3] < 2
-			lo, _ = _finite_extrema(Gk.z)
-			v   = isfinite(lo) ? lo : 0.0                      # constant value (or 0 for an all-NaN slice)
-			loc = info.zmax > info.zmin ? glob : _cpt_nodes_range(v - 0.5, v + 0.5, cmap)
-		end
-		glob[3] < 2 && (glob = loc)
-		# The cube's own palette, when it has been given one, is what every layer wears — both the
-		# "this layer's range" and the "global min/max" choice then mean the same colours.
-		pal = get(_CUBE_CPT, scene, nothing)
-		if pal !== nothing
-			loc = pal;  glob = pal
-		end
-		chosen = use_global != 0 ? glob : loc
-		first  = !loaded
-		zr     = use_global != 0 ? (info.zmin, info.zmax) : nothing
-		_cube_write_surface!(scene, info, layer_name, Gk, chosen, zr, flat, first)
-		if first
-			_CUBE_LOADED[scene] = true
-			# A FILE THAT WAS OPENED IS RECENT, full stop. This used to be gated on `ram === nothing`
-			# ("only when the layer came off disk"), so any cube held in memory — every prescanned one,
-			# which is EVERY band stack (a .vrt has no z-range in its header, so it is always scanned)
-			# — opened without ever reaching File > Recent Files. Whether the bytes are cached is not a
-			# property of the file the user opened.
-			# A cube held only in memory (`_open_ram_cube!`) has no file: nothing to recall.
-			info.isbase && !isempty(info.path) && _record_recent(info.path, Gk)
-		end
-		# `useglob` records WHICH of the two CPTs this render used -- the dialog's "global min/max"
-		# checkbox. It is remembered for the same reason `_AquaState` remembers its display options: a
-		# programmatic layer change (movie.jl's `set_layer!`) has to reproduce the look that is on
-		# screen, and the checkbox state otherwise exists only inside the C++ dialog.
-		_CUBE_CUR[scene] = (layer=layer_i, G=Gk, cmap=cmap, loc=loc, glob=glob, flat=flat,
-		                    useglob=(use_global != 0))
-		_cube_push_cpt(scene, chosen)
-		# The default palette's name, for the Color Bar menu. A palette applied to the cube keeps the
-		# name it was applied with (the colormap menu / the Color Palettes editor set it then).
-		pal === nothing && _set_cpt_name!(scene, "", -1, cmap)
-		_mark_cube(scene, layer_index, use_global)
-		_cube_set_title(scene, info, Gk, layer_i)
-		_snapshot_cube!(scene)
+		name = cname == C_NULL ? "" : unsafe_string(cname)
+		_cube_show_layer!(scene, name, layer_index, use_global)
 	catch e
 		@error "Failed to load cube layer" exception=(e, catch_backtrace())
 	end
 	return
 end
 
+# Show layer `layer_index` (0-based) of THE CUBE CALLED `name`, with its own colour choice. Every layer
+# switch — the slider, Make movie's `set_layer!`, the first mount of an extra cube — comes here, and
+# reads and writes THAT cube's own state only.
+function _cube_show_layer!(scene::Ptr{Cvoid}, name::AbstractString, layer_index::Cint, use_global::Cint)::Nothing
+	c = _cube_named(scene, name)
+	c === nothing && (@warn "Cube layer: this window has no cube named \"$name\""; return nothing)
+	info = c.info
+	# A series of IMAGES: a layer is a picture, uploaded into the same image (_cube_show_image_layer!).
+	_cube_images(scene, info) === nothing || return _cube_show_image_layer!(scene, c, Int(layer_index) + 1, layer_index, use_global)
+
+	layer_i = Int(layer_index) + 1                     # 0-based (C/UI) -> 1-based (Julia)
+	layer_name = info.name                             # stable name so the grid updates in place
+	cur = c.cur
+	# The Shading dock picks the algorithm: flat shaded image (fast) OR a real 3-D surface with a
+	# surface look (Cast shadows / Hillshade). Read the selection and render accordingly.
+	flat = ccall(_fn(:gmtvtk_cube_flat_mode), Cint, (Ptr{Cvoid},), scene) != 0
+	pal  = c.cpt                                       # a palette applied to THIS cube outranks both
+
+	# Same layer already resident -> reuse the cached slice (no re-read) for a colour toggle OR an
+	# algorithm switch (flat image <-> surface); only the render path differs.
+	if cur !== nothing && cur.layer == layer_i && c.loaded
+		chosen = pal !== nothing ? pal : (use_global != 0 ? cur.glob : cur.loc)
+		zr     = use_global != 0 ? (info.zmin, info.zmax) : nothing
+		_cube_write_surface!(scene, info, layer_name, cur.G, chosen, zr, flat, false, pal !== nothing)
+		c.cur = (layer=layer_i, G=cur.G, cmap=cur.cmap, loc=cur.loc, glob=cur.glob, flat=flat,
+		         useglob=(use_global != 0))
+		if _cube_driven(scene, c)
+			_mark_cube(scene, layer_index, use_global)
+			_cube_set_title(scene, c, cur.G, layer_i)
+		end
+		return nothing
+	end
+
+	# Fetch the slice: a zero-copy RAM slab ("Load all in RAM") or a lazy one-layer disk read.
+	ram = c.ram
+	Gk  = ram !== nothing ? _cube_layer_view(ram, layer_i) : _read_cube_layer(info.path, layer_i)
+	Gk === nothing && (@tool_error "Failed to read cube layer $layer_i from $(info.path)"; return nothing)
+	cmap = _default_cmap(Gk)
+	# Precompute BOTH CPTs for this slice (the only makecpt cost, paid once per layer read): its own
+	# [zmin,zmax] and the whole cube's global range. Toggling the checkbox then swaps between them.
+	loc    = _cpt_nodes(Gk, cmap)
+	glob   = _cpt_nodes_range(info.zmin, info.zmax, cmap)
+	# A CONSTANT (or all-NaN/fill) slice collapses _cpt_nodes to <2 control points; the flat-image
+	# base build then rejects it and the surface never appears. Fall back to the whole-cube range,
+	# or a tiny band around the constant value, so a degenerate layer still renders.
+	if loc[3] < 2
+		lo, _ = _finite_extrema(Gk.z)
+		v   = isfinite(lo) ? lo : 0.0                      # constant value (or 0 for an all-NaN slice)
+		loc = info.zmax > info.zmin ? glob : _cpt_nodes_range(v - 0.5, v + 0.5, cmap)
+	end
+	glob[3] < 2 && (glob = loc)
+	# The cube's own palette, when it has been given one, is what every layer wears — both the
+	# "this layer's range" and the "global min/max" choice then mean the same colours.
+	if pal !== nothing
+		loc = pal;  glob = pal
+	end
+	chosen = use_global != 0 ? glob : loc
+	first  = !c.loaded
+	zr     = use_global != 0 ? (info.zmin, info.zmax) : nothing
+	_cube_write_surface!(scene, info, layer_name, Gk, chosen, zr, flat, first, pal !== nothing)
+	if first
+		c.loaded = true
+		# A FILE THAT WAS OPENED IS RECENT, full stop. This used to be gated on `ram === nothing`
+		# ("only when the layer came off disk"), so any cube held in memory — every prescanned one,
+		# which is EVERY band stack (a .vrt has no z-range in its header, so it is always scanned)
+		# — opened without ever reaching File > Recent Files. Whether the bytes are cached is not a
+		# property of the file the user opened.
+		# A cube held only in memory (`_open_ram_cube!`) has no file: nothing to recall.
+		info.isbase && !isempty(info.path) && _record_recent(info.path, Gk)
+	end
+	# `useglob` records WHICH of the two CPTs this render used -- the dialog's "global min/max"
+	# checkbox. It is remembered for the same reason `_AquaState` remembers its display options: a
+	# programmatic layer change (movie.jl's `set_layer!`) has to reproduce the look that is on
+	# screen, and the checkbox state otherwise exists only inside the C++ dialog.
+	c.cur = (layer=layer_i, G=Gk, cmap=cmap, loc=loc, glob=glob, flat=flat, useglob=(use_global != 0))
+	# The default palette's name, for THIS cube's Color Bar menu ("" = the base surface). A palette
+	# applied to the cube keeps the name it was applied with (the colormap menu / the Color Palettes
+	# editor set it then).
+	pal === nothing && _set_cpt_name!(scene, info.isbase ? "" : layer_name, -1, cmap)
+	if _cube_driven(scene, c)
+		_mark_cube(scene, layer_index, use_global)
+		_cube_set_title(scene, c, Gk, layer_i)
+	end
+	return nothing
+end
+
 # The window title follows the layer the slider is on. `gmtvtk_set_title_extra_h` is THE title-suffix
 # call — the same one Aquamoto's time step uses (`_aqua_set_title_time`), never a second title path.
 # The layer's own name is used when the cube carries one (netCDF band names), then its `v` coordinate
 # (a depth, a pressure level, a date), and only failing both the bare index.
-function _cube_layer_title(scene::Ptr{Cvoid}, info, Gk, k::Int)::String
+function _cube_layer_title(c::_CubeState, Gk, k::Int)::String
+	info = c.info
 	# The WHOLE cube is what carries the per-layer names and the third coordinate; a one-layer read
-	# does not (its `v` comes back as a single 0.0). So the cube in RAM is asked first, and the slice
+	# does not (its `v` comes back as a single 0.0). So THIS cube in RAM is asked first, and the slice
 	# only as a fallback for the cubes that are never fully read.
 	# A band stack's layer names are the bands' own (the VRT's source files, a band Description) and
 	# they are known from the probe, before anything is read — so they are asked for first.
 	nm = _cube_band_name(get(info, :path, ""), k)
-	isempty(nm) && (nm = _cube_layer_label(get(_CUBE_RAM, scene, nothing), k))
+	isempty(nm) && (nm = _cube_layer_label(c.ram, k))
 	# The slice can still carry a band NAME, but never a usable `v`: a one-layer read reports 0.0 for
 	# it, and a title saying "0.0" for every layer is worse than one saying nothing.
 	isempty(nm) && (nm = _cube_layer_label(Gk, 1; names_only=true))
@@ -1503,9 +1539,9 @@ function _cube_layer_label(C, k::Int; names_only::Bool=false)::String
 	return ""
 end
 
-_cube_set_title(scene::Ptr{Cvoid}, info, Gk, k::Int) =
+_cube_set_title(scene::Ptr{Cvoid}, c::_CubeState, Gk, k::Int) =
 	ccall(_fn(:gmtvtk_set_title_extra_h), Cvoid, (Ptr{Cvoid}, Cstring), scene,
-	      _cube_layer_title(scene, info, Gk, k))
+	      _cube_layer_title(c, Gk, k))
 
 # Tell the viewer this window is showing cube layer `layer_index` (0-based) with the given colour-range
 # choice, so the Shading dock can re-render THIS layer when the user switches shading algorithm.
@@ -1553,8 +1589,8 @@ end
 
 # Zero-copy 2-D slice of a whole-cube GMTgrid held in RAM: the k-th slab is contiguous (last
 # dimension), so `unsafe_wrap` hands back a real `Matrix{Float32}` that ALIASES the cube's memory
-# -- no data copy. The parent cube stays rooted in `_CUBE_RAM`, so the aliased buffer is valid for
-# as long as this scene keeps the cube. The z-range is left [0,0] here; `_cpt_nodes` rescans the
+# -- no data copy. The parent cube stays rooted in its `_CubeState.ram`, so the aliased buffer is valid
+# for as long as this scene keeps the cube. The z-range is left [0,0] here; `_cpt_nodes` rescans the
 # slice for the colour range, and `_apply_host_grid!` only uses the x/y range.
 function _cube_layer_view(C::GMTgrid, k::Int)::GMTgrid
 	nrows, ncols = size(C.z, 1), size(C.z, 2)
@@ -1567,18 +1603,19 @@ function _cube_layer_view(C::GMTgrid, k::Int)::GMTgrid
 		x=C.x, y=C.y, z=zk, layout=C.layout, cpt=C.cpt)
 end
 
-# "Load all in RAM" button callback. Read the WHOLE cube into memory so later layer switches slice
-# it in place (see `_cube_layer_view`) instead of reading each slab off disk. Refuses (return 1) if
-# it would not fit in free RAM. Returns: 0 = loaded, 1 = not enough RAM, 2 = error.
-function _on_cube_load_all(scene::Ptr{Cvoid})::Cint
+# "Load all in RAM" button callback, for THE CUBE THE DOCK NAMES. Read the WHOLE cube into memory so
+# later layer switches slice it in place (see `_cube_layer_view`) instead of reading each slab off disk.
+# Refuses (return 1) if it would not fit in free RAM. Returns: 0 = loaded, 1 = not enough RAM, 2 = error.
+function _on_cube_load_all(scene::Ptr{Cvoid}, cname::Cstring)::Cint
 	try
-		info = get(_CUBE_INFO, scene, nothing)
-		info === nothing && return Cint(2)
+		c = _cube_named(scene, cname == C_NULL ? "" : unsafe_string(cname))
+		c === nothing && return Cint(2)
+		info = c.info
 		_cube_images(scene, info) === nothing || return Cint(0)   # an image series lives in memory already
-		haskey(_CUBE_RAM, scene) && return Cint(0)          # already resident
+		c.ram === nothing || return Cint(0)                 # already resident
 
 		# Bytes per layer from the currently shown slice (already in hand) or a one-layer probe.
-		cur = get(_CUBE_CUR, scene, nothing)
+		cur = c.cur
 		nbytes_layer = if cur !== nothing && cur.G isa GMTgrid
 			length(cur.G.z) * sizeof(eltype(cur.G.z))
 		else
@@ -1590,8 +1627,7 @@ function _on_cube_load_all(scene::Ptr{Cvoid})::Cint
 
 		C = _read_whole_cube(info.path, info.n_layers)
 		(C isa GMTgrid && ndims(C.z) == 3) || return Cint(2)
-		_CUBE_RAM[scene] = C
-		_snapshot_cube!(scene)                              # remember the RAM cube on the active entry
+		c.ram = C
 		return Cint(0)
 	catch e
 		@error "Cube load-all failed" exception=(e, catch_backtrace())
@@ -1599,25 +1635,18 @@ function _on_cube_load_all(scene::Ptr{Cvoid})::Cint
 	end
 end
 
-# "Save as 3-D netCDF…" button callback: write the WHOLE cube — every layer, in order — as one 3-D
-# netCDF. The cube in RAM is used when it is there ("Load all in RAM" already paid for the reads);
-# otherwise every layer is read once, through the same `_read_cube_layer` the slider uses.
-#
-# THE ONE CONDITION: every layer must have the same dimensions. A band stack whose bands differ in
-# size is not a cube and cannot become one — `_stack_cube_layers` returns nothing for it, and this
-# says so (return 1) instead of writing a file that is wrong.
-#   0 = written, 1 = the layers are not all the same size, 2 = failed (the console carries the error)
-# THE palette of a cube. Set from C when one is applied to a cube's base grid (Color Palettes, the
-# Scene Objects colormap chooser — every road goes through `gmtvtk_set_cpt_grid`), and used for EVERY
-# layer from then on, in place of the per-layer default colormap. A cube is one quantity: its colour
-# scale cannot change under the user because the slider moved. Cleared when a new cube is loaded.
-const _CUBE_CPT = Dict{Ptr{Cvoid},Tuple{Vector{Float64},Vector{Float64},Int}}()
-
-function _on_cube_cpt(scene::Ptr{Cvoid}, cz::Ptr{Float64}, crgb::Ptr{Float64}, n::Cint)::Cvoid
+# THE palette of a cube. Set from C when one is applied to a cube's grid (Color Palettes, the Scene
+# Objects colormap chooser — every road goes through `gmtvtk_set_cpt_grid`), which NAMES the grid it
+# recoloured, and used for EVERY layer OF THAT CUBE from then on, in place of the per-layer default
+# colormap. A cube is one quantity: its colour scale cannot change under the user because the slider
+# moved — and a palette given to one cube is never worn by another.
+function _on_cube_cpt(scene::Ptr{Cvoid}, cname::Cstring, cz::Ptr{Float64}, crgb::Ptr{Float64}, n::Cint)::Cvoid
 	try
 		k = Int(n)
 		(k < 2 || cz == C_NULL || crgb == C_NULL) && return
-		_CUBE_CPT[scene] = (copy(unsafe_wrap(Array, cz, k)), copy(unsafe_wrap(Array, crgb, 3k)), k)
+		c = _cube_named(scene, cname == C_NULL ? "" : unsafe_string(cname))
+		c === nothing && return
+		c.cpt = (copy(unsafe_wrap(Array, cz, k)), copy(unsafe_wrap(Array, crgb, 3k)), k)
 	catch e
 		@debug "cube palette: could not be remembered" exception=(e,)
 	end
@@ -1637,21 +1666,29 @@ function _write_cube_nc(path::AbstractString, C::GMTgrid, v::AbstractVector{<:Re
 	return nothing
 end
 
-function _on_cube_save(scene::Ptr{Cvoid}, cpath::Cstring)::Cint
+# "Save as 3-D netCDF…" button callback: write the WHOLE cube — every layer, in order — as one 3-D
+# netCDF. The cube in RAM is used when it is there ("Load all in RAM" already paid for the reads);
+# otherwise every layer is read once, through the same `_read_cube_layer` the slider uses.
+#
+# THE ONE CONDITION: every layer must have the same dimensions. A band stack whose bands differ in
+# size is not a cube and cannot become one — `_stack_cube_layers` returns nothing for it, and this
+# says so (return 1) instead of writing a file that is wrong.
+#   0 = written, 1 = the layers are not all the same size, 2 = failed (the console carries the error)
+function _on_cube_save(scene::Ptr{Cvoid}, cname::Cstring, cpath::Cstring)::Cint
 	try
-		info = get(_CUBE_INFO, scene, nothing)
-		info === nothing && return Cint(2)
+		c = _cube_named(scene, cname == C_NULL ? "" : unsafe_string(cname))   # THE CUBE THE DOCK NAMES
+		c === nothing && return Cint(2)
+		info = c.info
 		_cube_images(scene, info) === nothing || return Cint(2)   # an image series is not a netCDF cube
 		path = String(unsafe_string(cpath))
 		isempty(path) && return Cint(2)
-		C = get(_CUBE_RAM, scene, nothing)
+		C = c.ram
 		if !(C isa GMTgrid && ndims(C.z) == 3)
 			C = _read_whole_cube(info.path, info.n_layers)
 			# `nothing` here is either an unreadable layer or layers of different sizes. The size check
 			# is the one `_stack_cube_layers` makes; a re-read of layer 1 tells the two apart cheaply.
 			(C isa GMTgrid && ndims(C.z) == 3) || return Cint(_read_cube_layer(info.path, 1) === nothing ? 2 : 1)
-			_CUBE_RAM[scene] = C            # it is in memory now: the slider may as well use it
-			_snapshot_cube!(scene)
+			c.ram = C                       # it is in memory now: the slider may as well use it
 		end
 		# THE cube writer (_write_cube_nc), each layer at its real coordinate (a date, a depth): the one
 		# the source file's header carries, else the cube's own.
@@ -1694,7 +1731,6 @@ end
 # multi-band GeoTIFF) is interpolated by GDAL at the point (GDALRasterInterpolateAtPoint), which reads
 # only the blocks under it in each band.
 function _cube_point_series(scene::Ptr{Cvoid}, pts::String, symname::String)
-	_snapshot_cube!(scene)                                    # the active cube's latest state
 	reg = get(_CUBES, scene, nothing)
 	(reg === nothing || isempty(reg)) && error("This window holds no 3-D cube.")
 	act = get(_CUBE_ACTIVE, scene, "")
@@ -1801,15 +1837,17 @@ end
 # Register the cube layer callbacks (lazy registration): the per-layer slider callback, the
 # "Load all in RAM" and the "Save as 3-D netCDF" button callbacks.
 function _register_cube_callback()
+	# Every cube callback NAMES the cube it is about (the dock's own target, or the grid a palette was
+	# applied to): one cube's slider, RAM button, save or palette can never act on another cube.
 	ccall(_fn(:gmtvtk_set_cube_layer_callback), Cvoid,
-		(Ptr{Cvoid},), @cfunction((s,a,b)->Base.invokelatest(_on_load_cube_layer,s,a,b), Cvoid, (Ptr{Cvoid}, Cint, Cint)))
+		(Ptr{Cvoid},), @cfunction((s,c,a,b)->Base.invokelatest(_on_load_cube_layer,s,c,a,b), Cvoid, (Ptr{Cvoid}, Cstring, Cint, Cint)))
 	ccall(_fn(:gmtvtk_set_cube_loadall_callback), Cvoid,
-		(Ptr{Cvoid},), @cfunction(s->Base.invokelatest(_on_cube_load_all,s), Cint, (Ptr{Cvoid},)))
+		(Ptr{Cvoid},), @cfunction((s,c)->Base.invokelatest(_on_cube_load_all,s,c), Cint, (Ptr{Cvoid}, Cstring)))
 	ccall(_fn(:gmtvtk_set_cube_cpt_callback), Cvoid,
-		(Ptr{Cvoid},), @cfunction((s,a,b,n)->Base.invokelatest(_on_cube_cpt,s,a,b,n), Cvoid,
-		                          (Ptr{Cvoid}, Ptr{Float64}, Ptr{Float64}, Cint)))
+		(Ptr{Cvoid},), @cfunction((s,c,a,b,n)->Base.invokelatest(_on_cube_cpt,s,c,a,b,n), Cvoid,
+		                          (Ptr{Cvoid}, Cstring, Ptr{Float64}, Ptr{Float64}, Cint)))
 	ccall(_fn(:gmtvtk_set_cube_save_callback), Cvoid,
-		(Ptr{Cvoid},), @cfunction((s,p)->Base.invokelatest(_on_cube_save,s,p), Cint, (Ptr{Cvoid}, Cstring)))
+		(Ptr{Cvoid},), @cfunction((s,c,p)->Base.invokelatest(_on_cube_save,s,c,p), Cint, (Ptr{Cvoid}, Cstring, Cstring)))
 	ccall(_fn(:gmtvtk_set_cube_slider_callback), Cvoid,
 		(Ptr{Cvoid},), @cfunction((s,c)->Base.invokelatest(_on_cube_slider,s,c), Cvoid, (Ptr{Cvoid}, Cstring)))
 	ccall(_fn(:gmtvtk_set_cube_follow_callback), Cvoid,

@@ -249,12 +249,18 @@ _lon_into(x::Float64, W::Float64)::Float64 = mod(x - W, 360.0) + W
 
 _inbox(x, y, b) = (b[1] <= x <= b[2]) && (b[3] <= y <= b[4])
 
-# Bring the first column of `M` (data in system `srs`) into the longitude turn starting at `W` — only
-# when `srs` is geographic; a projected x is a distance and has no turns.
-function _wrap_lon!(M::Matrix{Float64}, srs::AbstractString, W::Float64)
+# Bring the first column of `M` (data in system `srs`) into the longitude turn of the frame `b`
+# (W, E, S, N) — only when `srs` is geographic; a projected x is a distance and has no turns.
+# The turn is the one CENTRED on the frame (centre ± 180), never the one STARTING at its west edge: a
+# coastline vertex 3° west of a frame that starts at -125 is -128, a point just outside the map, and
+# the clip cuts it off there. Measured from W it became 232 — the far EAST side — and the clip then
+# drew a straight line from the coast across the whole map to its east edge. For a whole-world frame
+# (-180..180, 0..360) the centred turn is the same turn as before.
+function _wrap_lon!(M::Matrix{Float64}, srs::AbstractString, b)
 	_project_is_geog(srs) || return M
+	W0 = 0.5 * (b[1] + b[2]) - 180.0
 	for r in 1:size(M, 1)
-		isnan(M[r, 1]) || (M[r, 1] = _lon_into(M[r, 1], W))
+		isnan(M[r, 1]) || (M[r, 1] = _lon_into(M[r, 1], W0))
 	end
 	return M
 end
@@ -271,11 +277,11 @@ function _to_window(scene::Ptr{Cvoid}, src::AbstractString, x, y)
 	ctx === nothing && return (x, y, nothing)
 	n = length(x)
 	M = hcat(Float64.(collect(x)), Float64.(collect(y)))
-	ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box[1])
+	ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box)
 	cand = ctx.box === nothing ? collect(1:n) : [i for i in 1:n if _inbox(M[i, 1], M[i, 2], ctx.box)]
 	isempty(cand) && return (Float64[], Float64[], Int[])
 	Q = _ctx_xy(ctx, M[cand, :])
-	ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame[1])
+	ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame)
 	keep = ctx.frame === nothing ? collect(1:length(cand)) :
 	       [k for k in 1:length(cand) if _inbox(Q[k, 1], Q[k, 2], ctx.frame)]
 	return Q[keep, 1], Q[keep, 2], cand[keep]
@@ -303,18 +309,18 @@ function _lines_to_window(scene::Ptr{Cvoid}, src::AbstractString, mats::Abstract
 		size(m, 1) == 0 && continue
 		M = Matrix{Float64}(m)
 		if ctx.box === nothing || !clip
-			ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box[1])    # same longitude turn as the map
+			ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box)    # same longitude turn as the map
 			push!(pieces, M);  push!(owner, i);  push!(rowsrc, collect(1:size(M, 1)))
 			continue
 		end
-		_wrap_lon!(M, ctx.src, ctx.box[1])
+		_wrap_lon!(M, ctx.src, ctx.box)
 		ps, rs = _clip_runs(M, ctx.box...)
 		append!(pieces, ps);  append!(owner, fill(i, length(ps)));  append!(rowsrc, rs)
 	end
 	isempty(pieces) && return (pieces, owner, rowsrc)
 	# ONE transform call for every vertex of every piece.
 	Q = _ctx_xy(ctx, Matrix{Float64}(reduce(vcat, [p[:, 1:2] for p in pieces])))
-	ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame[1])
+	ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame)
 	k = 0
 	for p in pieces
 		n = size(p, 1)
@@ -399,11 +405,11 @@ function _polys_to_window(scene::Ptr{Cvoid}, src::AbstractString, rings::Abstrac
 	for R in rings
 		size(R, 1) >= 4 || continue
 		M = Matrix{Float64}(R[:, 1:2])
-		ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box[1])
+		ctx.box === nothing || _wrap_lon!(M, ctx.src, ctx.box)
 		parts = ctx.box === nothing ? [M] : _clip_poly_rect(M, ctx.box)
 		for P in parts
 			Q = _ctx_xy(ctx, P)
-			ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame[1])
+			ctx.frame === nothing || _wrap_lon!(Q, ctx.dst, ctx.frame)
 			append!(out, ctx.frame === nothing ? [Q] : _clip_poly_rect(Q, ctx.frame))
 		end
 	end

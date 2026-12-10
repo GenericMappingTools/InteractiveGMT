@@ -188,7 +188,7 @@ end
 
 # WHICH KIND of layered dataset this window carries, and how many layers it has.
 #
-# The viewer has two, loaded by two unrelated paths: a plain 3-D netCDF cube (drop.jl's `_CUBE_INFO`,
+# The viewer has two, loaded by two unrelated paths: a plain 3-D netCDF cube (drop.jl's `_CubeState`,
 # driven by the cube-layer slider) and an Aquamoto NSWING tsunami cube (`_AQUA`, driven by the
 # Aquamoto dialog). "Show layer k" is ONE operation, so it is ONE function here that routes to
 # whichever of those two the window actually has — never a second implementation of either, and never
@@ -199,10 +199,10 @@ function _movie_layer_source(fig::_MovieFigure, who::String)
 	h = _fig_handle(fig)
 	st = get(_AQUA, h, nothing)
 	st === nothing || return (:aqua, h, st.nsteps)
-	info = get(_CUBE_INFO, h, nothing)
-	info === nothing && error("$who: this window has no layered dataset — open a 3-D netCDF cube, " *
+	c = _active_cube(h)                       # the cube the window's layer slider drives
+	c === nothing && error("$who: this window has no layered dataset — open a 3-D netCDF cube, " *
 	                          "or a NSWING tsunami cube (Geophysics > Tsunamis > Aquamoto)")
-	return (:cube, h, info.n_layers)
+	return (:cube, h, c.info.n_layers)
 end
 
 """
@@ -225,7 +225,7 @@ Show layer `k` of the 3-D dataset `fig` is displaying, **1-based** like `MovieFr
 both layer sliders in the UI (only the internal calls are 0-based).
 
 Works on either kind of layered dataset the viewer has, through that kind's OWN existing switcher —
-`_on_load_cube_layer` for a plain netCDF cube, `_aquamoto_slice` for an NSWING tsunami cube. Neither
+`_cube_show_layer!` for a plain netCDF cube (the one the slider drives), `_aquamoto_slice` for an NSWING tsunami cube. Neither
 is reimplemented here, and each is driven with the display options its own dialog last rendered with:
 the cube's "global min/max" choice, and the tsunami's Split Dry/Wet, colour scaling, transparency and
 shading toggles. So an animation looks exactly like the layer on screen — including, for a tsunami,
@@ -238,9 +238,10 @@ function set_layer!(fig::_MovieFigure, k::Integer)
 		st = _AQUA[h]
 		_aquamoto_slice(h, Int(k) - 1, st.split, st.globalmm, st.transp, st.shadewater, st.shadeland)
 	else
-		cur = get(_CUBE_CUR, h, nothing)
+		c = _active_cube(h)
+		cur = c.cur
 		useglob = cur === nothing ? false : get(cur, :useglob, false)
-		_on_load_cube_layer(h, Cint(Int(k) - 1), Cint(useglob))
+		_cube_show_layer!(h, c.info.name, Cint(Int(k) - 1), Cint(useglob))
 	end
 	return fig
 end
@@ -457,14 +458,14 @@ function movie(fig::_MovieFigure; frames=nothing, T=nothing, restore_view::Bool=
 	k0 = if kind === :aqua
 		st = _AQUA[h];  st.first ? 0 : st.cur + 1
 	else
-		cur = get(_CUBE_CUR, h, nothing);  cur === nothing ? 0 : cur.layer
+		c = _active_cube(h);  (c === nothing || c.cur === nothing) ? 0 : c.cur.layer
 	end
 	try
 		return movie((fg, f) -> set_layer!(fg, _movie_layer_number(f)), fig;
 		             frames=frames, restore_view=restore_view, kwargs...)
 	finally
 		if restore_view && k0 > 0 && isalive(fig) &&
-		   (haskey(_AQUA, _fig_handle(fig)) || haskey(_CUBE_INFO, _fig_handle(fig)))
+		   (haskey(_AQUA, _fig_handle(fig)) || _active_cube(_fig_handle(fig)) !== nothing)
 			try
 				set_layer!(fig, k0)
 			catch e

@@ -42,6 +42,7 @@
 //   80_rubberband  Ctrl+right-drag point-cloud selection
 //   85_polygon     toolbar polygon draw/edit tool (3-D vertices draped on the relief)
 //   87_vtkio       VTK's own file formats (.vtp/.vti/.vtu/... ) read + written natively by VTK
+//   88_volume      3-D volume layer (EMC Earth models): slice planes + their dialog
 //   90_c_api       extern "C" gmtvtk_ *exports (the host C API) + demo main()
 #include "00_includes.cpp"
 #include "10_geometry.cpp"
@@ -73,6 +74,7 @@ static bool skyViewOpen(QWidget *parent, Scene *scene);
 static bool eclipseOpen(QWidget *parent, Scene *scene);
 static void workspaceShow(Scene *s);   // 77_workspace.cpp (status-corner Workspace button)
 static void workspaceToggle(Scene *s); // 77_workspace.cpp (that button: show <-> hide)
+static void notebookOpen(Scene *s);    // 86_notebook.cpp (Tools > Notebook)
 #include "70_window.cpp"
 #include "71_nodegraph.cpp"
 #include "77_workspace.cpp"
@@ -90,5 +92,7 @@ static void workspaceToggle(Scene *s); // 77_workspace.cpp (that button: show <-
 #include "74_eclipse.cpp"
 #include "80_rubberband.cpp"
 #include "85_polygon.cpp"
+#include "86_notebook.cpp"
 #include "87_vtkio.cpp"
+#include "88_volume.cpp"
 #include "90_c_api.cpp"

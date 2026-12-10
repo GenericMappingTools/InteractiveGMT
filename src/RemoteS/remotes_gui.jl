@@ -32,7 +32,8 @@ end
 # The file the window is showing, when it came from one: a multi-band open (bandslist.jl) or a cube.
 function _rs_window_file(scene::Ptr{Cvoid})::String
 	haskey(_BANDS_INFO, scene) && return String(_BANDS_INFO[scene].path)
-	haskey(_CUBE_INFO, scene) && return String(_CUBE_INFO[scene].path)
+	c = _active_cube(scene)
+	c === nothing || return String(c.info.path)
 	return ""
 end
 
@@ -1697,6 +1698,9 @@ function _rs_hls_savelogin(d::Dict{String,String}, io::IOBuffer)::Bool		# the .n
 	return true
 end
 
+# Requests already delivered: request key -> (window, dataset name). See the repeat check below.
+const _RS_HLS_DONE = Dict{Tuple,Tuple{Ptr{Cvoid},String}}()
+
 # "Get the series".
 function _rs_hls_compute(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer)::Bool
 	ix = _rs_hls_index(d)
@@ -1728,6 +1732,19 @@ function _rs_hls_compute(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer
 	end
 	cubef, csvf = RS._hls_save_paths(save)
 	s2 = _rs_hls_s2(d)
+	# A REPEATED REQUEST IS NEVER DOWNLOADED AGAIN (user's order, 2026-12-10). The same request (same
+	# source, index, products, area, dates, cloud and clear limits, polygon) as one whose dataset is still
+	# on screen in an open window is refused, naming that dataset. Where it is saved does not make it a
+	# different dataset.
+	rkey = (s2, ix, s2 ? "" : string(prods), W, E, S, N, from, to, _rs_get(d, "p_maxcloud"), _rs_get(d, "p_minclear"), psrc)
+	have = get(_RS_HLS_DONE, rkey, nothing)
+	if have !== nothing
+		hs, hn = have
+		if any(o -> o[2] == hn, get(_SCENE_OBJS, hs, ()))
+			error("Dataset already present: \"$(hn)\"$(hs == scene ? "" : " (in another window)"). The request was not repeated.")
+		end
+		delete!(_RS_HLS_DONE, rkey)				# that dataset was removed / its window closed
+	end
 	src = s2 ? "Sentinel-2" : "HLS"				# names the grids, the cube and the recipe
 	fn  = s2 ? "s2_series" : "hls_series"
 	_rs_prog_show("Searching for $(src) $(ix) dates over the region…")
@@ -1739,8 +1756,12 @@ function _rs_hls_compute(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer
 		                  save = save, progress = pr) :
 		     RS.hls_series([W, E, S, N]; from = from, to = to, index = ix, products = prods, maxcloud = mc,
 		                   minclear = mn, polygon = pg, save = save, progress = pr)
-	catch
+	catch e
 		_rs_prog_close()
+		# A COG GDAL could not open: the diagnosis window (the whole call, two live tests, how to repeat it
+		# by hand) before the dialog's own error box — "GDAL could not open …" alone left nothing to go on.
+		ge = _gdal_open_error(e)
+		ge === nothing || _gdal_open_report!(scene, ge)
 		rethrow()
 	end
 	# The bar stays up until the last date is in the window (SACRED_LAW.md, No-dead-time law): adding 73
@@ -1755,6 +1776,13 @@ function _rs_hls_compute(scene::Ptr{Cvoid}, d::Dict{String,String}, io::IOBuffer
 		end
 		_rs_set(io, "p_series", join(rows, '\t'))
 		series = "$(ix) $(src) $(r.tile) $(GMT.Dates.Date(first(r.time)))…$(GMT.Dates.Date(last(r.time)))"
+		# Another request that came back with THE SAME DATASET (same index, tile and dates — a different cloud
+		# limit, say) is that dataset again: never a second element under its name, which would also take
+		# over the first one's cube state.
+		any(o -> o[2] == series, get(_SCENE_OBJS, scene, ())) &&
+			error("Dataset already present: \"$(series)\". It was not added again" *
+			      (isempty(csvf) ? "." : "; $(rgb ? csvf : cubef) was written."))
+		_RS_HLS_DONE[rkey] = (scene, series)		# a repeat of this request is refused while it is on screen
 		where = isempty(csvf) ? "kept in memory" :
 		        rgb ? "series written to $(csvf)" : "written to $(cubef), series to $(csvf)"
 		if rgb

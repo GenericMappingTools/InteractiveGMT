@@ -29,8 +29,14 @@
 #include <windows.h>
 #include <dbghelp.h>
 #include <winevt.h>
+#include <psapi.h>
 
 static wchar_t g_dir[MAX_PATH] = L"";
+
+// Set while THIS thread is inside the catcher: a fault raised by the catcher's own work (a trail page
+// that cannot be read back, see igmt_trail_add) is then left to that work's own __except, never caught
+// again by the catcher it happened in.
+static thread_local bool t_inCatch = false;
 
 // --------------------------------------------------------------------------------------- trail
 static const int  TRAIL_SLOTS = 200;
@@ -77,8 +83,14 @@ extern "C" void igmt_trail_add(const char *text) {
 	for (int i = 0; i < n; ++i)
 		if (line[i] == '\n' || line[i] == '\r') line[i] = ' ';
 	char *slot = g_trail + ((seq - 1) % TRAIL_SLOTS) * TRAIL_SLOT;
-	std::memset(slot, ' ', TRAIL_SLOT - 1);
-	std::memcpy(slot, line, n);
+	// The trail is a mapped FILE: when its folder is on a share that stopped answering, touching a page
+	// Windows had dropped raises EXCEPTION_IN_PAGE_ERROR. A trail line is never worth the process.
+	__try {
+		std::memset(slot, ' ', TRAIL_SLOT - 1);
+		std::memcpy(slot, line, n);
+	}
+	__except(GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+	}
 }
 
 // ---------------------------------------------------------------------------------- the catcher
@@ -138,6 +150,123 @@ static BOOL CALLBACK listModule(PCSTR name, DWORD64 base, ULONG size, PVOID ctx)
 }
 using EnumLoadedModules64Fn = BOOL(WINAPI *)(HANDLE, PENUMLOADED_MODULES_CALLBACK64, PVOID);
 
+// ------------------------------------------------------------------ a page that cannot be read back
+// EXCEPTION_IN_PAGE_ERROR is not a bug in the code that faulted: Windows had dropped a page of a MAPPED
+// FILE (a DLL's code, a memory-mapped data file) from memory and could not read it back from where the
+// file lies. On a network share that stopped answering (crash report 2026-12-10: Qt6Core.dll on a lab's
+// roaming-profile share, five idle minutes, then a click) the very next instruction kills the process.
+// The page may well be readable again a moment later, and re-running the faulting instruction is exactly
+// how Windows reads it: so the catcher RETRIES — quietly for a moment, then by asking the user, who can
+// wait for the network and press Retry, or choose to quit. Only then is it a crash (and reported as one).
+static const char *ntStatusName(ULONG_PTR st) {
+	switch ((DWORD)st) {
+		case 0xC000020C: return "STATUS_CONNECTION_DISCONNECTED";
+		case 0xC000020D: return "STATUS_CONNECTION_RESET";
+		case 0xC00000C9: return "STATUS_NETWORK_NAME_DELETED";
+		case 0xC000013C: return "STATUS_REMOTE_DISCONNECT";
+		case 0xC00000B5: return "STATUS_IO_TIMEOUT";
+		case 0xC00000BE: return "STATUS_BAD_NETWORK_PATH";
+		case 0xC00000CC: return "STATUS_BAD_NETWORK_NAME";
+		case 0xC000009D: return "STATUS_DEVICE_NOT_CONNECTED";
+		case 0xC0000185: return "STATUS_IO_DEVICE_ERROR";
+		case 0xC000009C: return "STATUS_DEVICE_DATA_ERROR";
+		case 0xC000000E: return "STATUS_NO_SUCH_DEVICE";
+		case 0xC0000022: return "STATUS_ACCESS_DENIED";
+		default:         return "";
+	}
+}
+
+// The file the page belongs to: a module's own path for a DLL/EXE (\\server\share\... when it was loaded
+// from there), else the mapped file's device path with \Device\Mup\ turned back into \\.
+static void pageFileOf(ULONG_PTR addr, wchar_t *out, DWORD cap) {
+	out[0] = 0;
+	HMODULE hm = nullptr;
+	if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                       reinterpret_cast<LPCWSTR>(addr), &hm) && GetModuleFileNameW(hm, out, cap))
+		return;
+	wchar_t dev[MAX_PATH];
+	if (!K32GetMappedFileNameW(GetCurrentProcess(), reinterpret_cast<LPVOID>(addr), dev, MAX_PATH)) {
+		_snwprintf(out, cap, L"(a mapped file at 0x%llx)", (unsigned long long)addr);
+		out[cap - 1] = 0;
+		return;
+	}
+	const wchar_t *mup = L"\\Device\\Mup\\";
+	const size_t nm = wcslen(mup);
+	if (_wcsnicmp(dev, mup, nm) == 0) _snwprintf(out, cap, L"\\\\%ls", dev + nm);
+	else                              _snwprintf(out, cap, L"%ls", dev);
+	out[cap - 1] = 0;
+}
+
+struct InPageAsk {
+	wchar_t text[2048];
+	int     answer;
+};
+
+// The question runs on a thread of its own, with no window of the app's: a message box on the faulting
+// thread would pump THAT thread's messages, re-entering Qt (or whatever faulted) half-way through the
+// function that faulted. The faulting thread just waits; the app's windows stay frozen meanwhile, and
+// the box, topmost, says why.
+static DWORD WINAPI inPageAskThread(LPVOID p) {
+	auto *a = static_cast<InPageAsk *>(p);
+	a->answer = MessageBoxW(nullptr, a->text, L"i'GMT \x2014 a file it runs from stopped answering",
+	                        MB_RETRYCANCEL | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+	return 0;
+}
+
+static volatile LONG g_inPageAsking = 0;   // a question is on screen (one at a time, for every thread)
+static volatile LONG g_inPageGiveUp = 0;   // the user chose to quit: every thread's fault is then a crash
+static const DWORD   IN_PAGE_QUIET_MS = 1500;   // quiet retries before asking: a share hiccup answers in that
+
+// EXCEPTION_CONTINUE_EXECUTION = run the faulting instruction again (Windows retries the read);
+// EXCEPTION_CONTINUE_SEARCH = give up, it is a crash.
+static LONG inPageRecover(const EXCEPTION_RECORD *er) {
+	if (g_inPageGiveUp) return EXCEPTION_CONTINUE_SEARCH;
+	const ULONG_PTR addr = er->NumberParameters >= 2 ? er->ExceptionInformation[1] : 0;
+	const ULONG_PTR st   = er->NumberParameters >= 3 ? er->ExceptionInformation[2] : 0;
+	// Per thread: the same page failing again and again since `t0` is one episode.
+	static thread_local ULONG_PTR lastPage = 0;
+	static thread_local DWORD     t0 = 0;
+	const DWORD now = GetTickCount();
+	const ULONG_PTR page = addr & ~static_cast<ULONG_PTR>(0xfff);
+	if (page != lastPage || now - t0 > 60000) {
+		lastPage = page;
+		t0 = now;
+	}
+	if (now - t0 < IN_PAGE_QUIET_MS) {
+		Sleep(100);
+		return EXCEPTION_CONTINUE_EXECUTION;
+	}
+	if (InterlockedCompareExchange(&g_inPageAsking, 1, 0) != 0) {    // another thread is asking: wait with it
+		Sleep(200);
+		return g_inPageGiveUp ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_CONTINUE_EXECUTION;
+	}
+	static InPageAsk ask;
+	wchar_t file[MAX_PATH];
+	pageFileOf(addr, file, MAX_PATH);
+	const char *sn = ntStatusName(st);
+	_snwprintf(ask.text, 2048,
+	           L"i'GMT could not read part of a file it is running from:\n\n%ls\n\n"
+	           L"Windows: status 0x%08lX %hs\n\n"
+	           L"The disk or network folder that holds it did not answer. Nothing is lost yet: when the "
+	           L"network is back, press Retry and i'GMT carries on where it was.\n\n"
+	           L"Cancel closes i'GMT.\n\n"
+	           L"This happens when i'GMT (or its depot folder) is installed on a network share. Installed "
+	           L"on a local disk, it cannot happen.",
+	           file, (unsigned long)st, sn);
+	ask.text[2047] = 0;
+	ask.answer = IDCANCEL;
+	if (HANDLE t = CreateThread(nullptr, 1 << 16, inPageAskThread, &ask, 0, nullptr)) {
+		WaitForSingleObject(t, INFINITE);
+		CloseHandle(t);
+	}
+	const bool retry = (ask.answer == IDRETRY);
+	if (!retry) InterlockedExchange(&g_inPageGiveUp, 1);
+	InterlockedExchange(&g_inPageAsking, 0);
+	if (!retry) return EXCEPTION_CONTINUE_SEARCH;
+	t0 = GetTickCount();                                            // a fresh quiet spell, then ask again
+	return EXCEPTION_CONTINUE_EXECUTION;
+}
+
 // Runs on a FRESH thread: the faulting one may have no stack left (stack overflow), and dbghelp is
 // not something to start on a thread that just faulted.
 static DWORD WINAPI crashWrite(LPVOID arg) {
@@ -168,6 +297,13 @@ static DWORD WINAPI crashWrite(LPVOID arg) {
 			std::fprintf(f, "%s address 0x%llx\n", er->ExceptionInformation[0] == 0 ? "reading" :
 			             er->ExceptionInformation[0] == 1 ? "writing" : "executing",
 			             (unsigned long long)er->ExceptionInformation[1]);
+		if (er->ExceptionCode == EXCEPTION_IN_PAGE_ERROR && er->NumberParameters >= 3) {
+			wchar_t pf[MAX_PATH];
+			pageFileOf(er->ExceptionInformation[1], pf, MAX_PATH);
+			std::fprintf(f, "a page of %ls (address 0x%llx) could not be read back: status %08lX %s%s\n", pf,
+			             (unsigned long long)er->ExceptionInformation[1], (unsigned long)er->ExceptionInformation[2],
+			             ntStatusName(er->ExceptionInformation[2]), g_inPageGiveUp ? " (the user chose Cancel)" : "");
+		}
 		std::fprintf(f, "\nstack (module+offset, nearest exported symbol):\n");
 		if (symOpt && symInit && walk && fnTable && modBase) {
 			symOpt(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS);
@@ -242,8 +378,22 @@ static bool julia_safepoint_fault(const EXCEPTION_RECORD *er) {
 	return a >= b && a < b + 8 * 4096;
 }
 
+static LONG crashCatchBody(EXCEPTION_POINTERS *ep);
+
 static LONG CALLBACK crashCatch(EXCEPTION_POINTERS *ep) {
-	if (!ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+	if (!ep || !ep->ExceptionRecord || t_inCatch) return EXCEPTION_CONTINUE_SEARCH;
+	t_inCatch = true;
+	const LONG r = crashCatchBody(ep);
+	t_inCatch = false;
+	return r;
+}
+
+static LONG crashCatchBody(EXCEPTION_POINTERS *ep) {
+	// A page that could not be read back is retried first (see inPageRecover); it becomes a crash, and
+	// is reported as one below, only when the user gives up.
+	if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_IN_PAGE_ERROR &&
+	    inPageRecover(ep->ExceptionRecord) == EXCEPTION_CONTINUE_EXECUTION)
+		return EXCEPTION_CONTINUE_EXECUTION;
 	switch (ep->ExceptionRecord->ExceptionCode) {
 		case EXCEPTION_ACCESS_VIOLATION: case EXCEPTION_ILLEGAL_INSTRUCTION: case EXCEPTION_PRIV_INSTRUCTION:
 		case EXCEPTION_IN_PAGE_ERROR: case EXCEPTION_STACK_OVERFLOW: case EXCEPTION_INT_DIVIDE_BY_ZERO:

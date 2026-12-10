@@ -104,6 +104,13 @@ static void sceneLogError(Scene *s, const QString &msg, bool isError = true) {
 // Hand a colormap NAME back to the Julia host, which recomputes CPT nodes over the surface's data
 // range and ccalls gmtvtk_set_cpt to recolour live. `fig` is bound to THIS window by _console_eval.
 // A NEGATIVE return flags a Julia error (|n| bytes of text) -> route it to the Errors tab.
+// THE VALUE RANGE a layer's palette spans -- what a colormap pick on its Color Bar row recolours over.
+// For a grid it is its z range; a VOLUME's z range is its DEPTH frame, so its own value range is used.
+static void layerValueRange(const ExtraObj &ex, double &lo, double &hi) {
+	if (ex.vol) { lo = ex.vol->vmin;  hi = ex.vol->vmax; }
+	else        { lo = ex.zmin;       hi = ex.zmax; }
+}
+
 static void applyColormap(Scene *s, const QString &name, int gridSel) {
 	if (!s || !g_juliaEval || name.isEmpty()) return;
 	// Recolour the grid the Color Bar row belongs to (gridSel is the grid's UNIQUE GROUP TAG: -1 = base
@@ -112,7 +119,7 @@ static void applyColormap(Scene *s, const QString &name, int gridSel) {
 	double zmn = s->zmin, zmx = s->zmax;
 	if (gridSel >= 0)
 		for (auto &ex : s->extras)
-			if (!ex.isImage && ex.tag == gridSel) { zmn = ex.zmin; zmx = ex.zmax; break; }
+			if (!ex.isImage && ex.tag == gridSel) { layerValueRange(ex, zmn, zmx); break; }
 	// Address the WINDOW, not the console's `fig`. `fig` is bound from the host's figure registry, and a
 	// window only lands in it when a grid PROMOTED it — so on a window whose grid arrived as an extra
 	// (a grid dropped on an image, an Ocean Color subregion) there was no `fig` to bind and every
@@ -1374,6 +1381,7 @@ static void restackStack(Scene *s, int *stackPtr, int op);
 // layer source, which steps the very slider this element is on. Never a second movie door.
 static void openMakeMovie(Scene *s);   // 70_window.cpp, after MovieDialog
 static void cubeSliderFollow(Scene *s);   // 70_window.cpp, beside the slider it retargets
+static void volumeSlicesFollow(Scene *s, int wantTag = -1);   // 88_volume.cpp: the one slices dialog follows the active volume
 
 static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 	const bool base = idx < 0;
@@ -1558,7 +1566,10 @@ static std::vector<StackItem> gatherStackItems(Scene *s) {
 		// On the base's own vertical scale (ExtraObj::zShareBase) it is REAL geometry beside the base
 		// relief (a basement kilometres under its topography): no rank bias — the depth test decides,
 		// or the pile's offset would print the deeper surface over the one above it.
-		v.push_back({ a, &ex.gstack, false, ex.zShareBase });
+		// A VOLUME (88_volume.cpp) is the same: its slice planes cross each other in real depth, and the
+		// rank bias a second model got (20000 per rank) saturated the depth buffer, so its depth slice was
+		// drawn over the vertical slices it lies behind.
+		v.push_back({ a, &ex.gstack, false, ex.zShareBase || (bool)ex.vol });
 	}
 	// The Ctrl+drag profile track is a VECTOR element like any other line: it joins the SAME pile so the
 	// shared "vectors above every raster" rule (applyStacking below) lifts it over grid2 as well — never
@@ -1684,11 +1695,14 @@ static ActiveGrid resolveActiveGrid(Scene *s, bool requireVisible = true) {
 			bestStack = s->surfStack; have = true;
 		}
 	}
+	// A VOLUME (88_volume.cpp) is a data layer too: it colours by its values through its own lut, so it
+	// owns the colour bar, the Z axis (its depth range, ex.zmin/zmax) and the VE handle exactly like a
+	// grid. It has no 2-D heightfield, so ag.z stays null -- the readout then falls back, as for a cloud.
 	for (auto &ex : s->extras) {
-		if (ex.isImage || ex.gridZ.empty() || !vis(ex.actor.Get())) continue;
+		if (ex.isImage || (ex.gridZ.empty() && !ex.vol) || !vis(ex.actor.Get())) continue;
 		if (!have || ex.gstack >= bestStack) {                 // ties impossible (ranks normalized unique)
 			bestStack = ex.gstack; have = true; ag.valid = true;
-			ag.z = &ex.gridZ; ag.nx = ex.gnx; ag.ny = ex.gny;
+			ag.z = ex.gridZ.empty() ? nullptr : &ex.gridZ; ag.nx = ex.gnx; ag.ny = ex.gny;
 			ag.x0 = ex.gx0; ag.x1 = ex.gx1; ag.y0 = ex.gy0; ag.y1 = ex.gy1;
 			ag.zmin = ex.zmin; ag.zmax = ex.zmax; ag.lut = ex.lut; ag.showBar = ex.showBar;
 			ag.geog = ex.geog;
@@ -1934,6 +1948,7 @@ static void refreshGridColorbar(Scene *s) {
 	//           own checkbox, and unchecking "Surface" hides the surface and NOTHING ELSE
 	//           (SACRED_LAW.md). The bar used to vanish with the surface purely because this asked the
 	//           visible-only question and got "no grid".
+	volumeSlicesFollow(s);                     // the one slices dialog follows the SAME active layer as this bar
 	ActiveGrid vis = resolveActiveGrid(s);
 	ActiveGrid ag  = vis.valid ? vis : resolveActiveGrid(s, /*requireVisible=*/false);
 	// A window BUILT from a bare image is a bare image only while no grid is displayed IN it. The moment
@@ -3669,7 +3684,7 @@ static void rebuildSceneObjects(Scene *s) {
 		            double zmn = s->zmin, zmx = s->zmax;
 		            if (gridSel >= 0)
 		                for (auto &ex : s->extras)
-		                    if (!ex.isImage && ex.tag == gridSel) { zmn = ex.zmin; zmx = ex.zmax; break; }
+		                    if (!ex.isImage && ex.tag == gridSel) { layerValueRange(ex, zmn, zmx); break; }
 		            const std::string *slot = gridCptNameSlot(s, gridSel);
 		            const QString inUse = cptNameShown(slot ? *slot : std::string());
 		            chooseColormap(s, g, [s, gridSel](const QString &nm) { applyColormap(s, nm, gridSel); },
@@ -3915,7 +3930,7 @@ static void rebuildSceneObjects(Scene *s) {
 		vtkProp3D *a = ex.actor.Get();
 		const bool v = a && a->GetVisibility() != 0;
 		return ex.isImage ? (v || ex.ax.shown || (ex.palette.n > 0 && ex.palette.show))
-		                  : (v || ex.ax.shown || (!ex.isMesh && ex.showBar) ||
+		                  : (v || ex.ax.shown || ((!ex.isMesh || ex.vol) && ex.showBar) ||
 		                     (ex.drape && ex.drape->GetVisibility() != 0));
 	};
 	// The base relief group. The two Aquamoto colour-bar rows show their bar ACTORS (one of the pair
@@ -4104,8 +4119,10 @@ static void rebuildSceneObjects(Scene *s) {
 			if (ex.drape) addRow("Image drape", ex.drape, IC_Image);
 			// A MESH layer (VTK .vtp/.vtu surface, GMTfv solid) carries no z data layer and no LUT, so
 			// it never resolves as the active grid -- a Color Bar row would be permanently inert. Every
-			// other row is identical to a grid's.
-			if (!ex.isMesh) colorbarRow(&ex.showBar, ex.tag);   // resolve by the grid's UNIQUE tag, not its (shifting) index
+			// other row is identical to a grid's. A VOLUME is the exception that is no exception: it IS
+			// coloured by its values through its own CPT and owns the colour bar (resolveActiveGrid), so
+			// it gets the SAME Color Bar row a grid gets.
+			if (!ex.isMesh || ex.vol) colorbarRow(&ex.showBar, ex.tag);   // resolve by the grid's UNIQUE tag, not its (shifting) index
 			axesRow(&ex.ax);                         // THIS grid/mesh's OWN set
 		}
 		sourceFileRows(ex.name);

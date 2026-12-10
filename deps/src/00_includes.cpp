@@ -200,6 +200,7 @@
 #include <vtkDataSet.h>
 #include <vtkImageData.h>
 #include <vtkRectilinearGrid.h>
+#include <vtkRectilinearGridGeometryFilter.h>   // 88_volume.cpp: a volume's slice planes
 #include <vtkContourFilter.h>        // gmtvtk_add_isosurface_h
 #include <vtkStructuredGrid.h>
 #include <vtkUnstructuredGrid.h>

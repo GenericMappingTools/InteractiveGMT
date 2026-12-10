@@ -105,8 +105,15 @@ function _rename_object!(scene::Ptr{Cvoid}, old::AbstractString, new::AbstractSt
 	b === nothing || for i in eachindex(b)
 		b[i][2] == o && (b[i] = (b[i][1], n))
 	end
+	# A renamed cube is the same cube: its own state (whose `info.name` every layer switch addresses its
+	# element by) and its picture series follow the new name.
 	c = get(_CUBES, scene, nothing)
-	(c !== nothing && haskey(c, o)) && (c[n] = pop!(c, o))
+	if c !== nothing && haskey(c, o)
+		st = pop!(c, o)
+		st.info = merge(st.info, (name = n,))
+		c[n] = st
+	end
+	haskey(_CUBE_IMAGES, (scene, o)) && (_CUBE_IMAGES[(scene, n)] = pop!(_CUBE_IMAGES, (scene, o)))
 	get(_CUBE_ACTIVE, scene, "") == o && (_CUBE_ACTIVE[scene] = n)
 	return nothing
 end
@@ -443,7 +450,6 @@ function _on_move(scene::Ptr{Cvoid}, req::Cstring)::Cint
 		# A CUBE moves WHOLE: its row's grid is only the layer on show, so re-opening that grid moved one
 		# frame. The new window opens the cube's own source through the open-a-file door every cube
 		# takes (`_open_spec_into` -> `_on_3d_cube_dropped`): every layer, its slider, its range.
-		_snapshot_cube!(scene)                     # the active cube's latest state into the registry
 		cubes = get(_CUBES, scene, nothing)
 		if kind == "grid" && cubes !== nothing && haskey(cubes, name)
 			info = cubes[name].info
@@ -653,6 +659,18 @@ function _forget_window!(scene::Ptr{Cvoid})
 		delete!(d, scene)
 	end
 	delete!(_BM1_SCENES, scene)          # a Set, not a Dict -- same purge, its own call
+	# THE CUBES. Left behind, the next window opened at the same address held a closed window's cubes as
+	# its own — the point series, the grid calculator and the slider saw ghost cubes beside the real ones
+	# (each cube its own, never another window's). A cube's layer views ALIAS its RAM cube with no copy
+	# and the viewer may still hold a pin on one while this window is torn down, so the cubes are RETIRED
+	# here (kept referenced) and only let go at the NEXT window's death, when this window is long gone.
+	empty!(_CUBES_RETIRED)
+	reg = pop!(_CUBES, scene, nothing)
+	reg === nothing || append!(_CUBES_RETIRED, values(reg))
+	for k in collect(keys(_CUBE_IMAGES))
+		k[1] == scene && push!(_CUBES_RETIRED, pop!(_CUBE_IMAGES, k))
+	end
+	delete!(_CUBE_ACTIVE, scene)
 	# THE CLOSED VIEWER'S OWN FIGURE in `_FIGREG` -- and ONLY that: a viewer figure whose own handle is
 	# this window. The keyspace rule above still holds (an X,Y plot is registered under its own XYPlot*
 	# and is never touched here), and this callback runs while the dying window still owns its address,

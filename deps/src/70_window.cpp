@@ -29965,15 +29965,20 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 		auto *spn = ctrls->findChild<QSpinBox  *>("layerSpin");
 		auto *chk = s->cubeDlg->findChild<QCheckBox  *>("globalScaleCheck");
 		auto *lbl = s->cubeDlg->findChild<QLabel     *>("infoLabel");   // optional (absent in current .ui)
+		// The dock's target FIRST, and the controls moved with their signals blocked: a setValue(1) with
+		// the signals live fired a layer load at the cube the dock drove BEFORE, resetting that other cube
+		// to layer 1. The one load below is aimed at the new cube, by name.
+		s->cubeTarget = cubeName.toStdString();
+		for (QWidget *w : std::initializer_list<QWidget *>{ sb, spn, chk }) if (w) w->blockSignals(true);
 		if (sb)  { sb->setRange(1, nLayers);  sb->setValue(1); }
 		if (spn) { spn->setRange(1, nLayers); spn->setValue(1); }
+		for (QWidget *w : std::initializer_list<QWidget *>{ sb, spn, chk }) if (w) w->blockSignals(false);
 		if (lbl) lbl->setText(QString("3D Cube: %1 (%2 layers)").arg(cubeName).arg(nLayers));
 		s->cubeDlg->setWindowTitle(QString("%1  (%2 layers)").arg(cubeName).arg(nLayers));
 		unparkTool(s, s->cubeDlg);        // a re-drop brings it back on screen, so it is not parked
-		s->cubeTarget = cubeName.toStdString();
 		s->cubeVisPrev = cubeVisibleElements(s);
-		// New cube in this dock: it is NOT in RAM yet (Julia cleared _CUBE_RAM on the fresh drop),
-		// so re-enable the "Load all in RAM" button.
+		// The "Load all in RAM" button is set for this cube by Julia (gmtvtk_cube_dock_inram_h); until
+		// then it offers the load.
 		if (auto *rb = s->cubeDlg->findChild<QPushButton *>("loadRamBtn")) {
 			rb->setText("Load all in RAM");
 			rb->setEnabled(true);
@@ -29982,13 +29987,16 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 			s->cubeDlg->show();
 			s->cubeDlg->raise();
 		}
-		if (sb && chk && g_juliaCubeLayer) g_juliaCubeLayer(s, sb->value() - 1, chk->isChecked() ? 1 : 0);   // show layer 1 of the new cube
+		const std::string tgt = s->cubeTarget;   // a copy: the callback may retarget the dock
+		if (sb && chk && g_juliaCubeLayer) g_juliaCubeLayer(s, tgt.c_str(), sb->value() - 1, chk->isChecked() ? 1 : 0);   // show layer 1 of the new cube
 		return;
 	}
 
 	QMainWindow *mw = s->win;   // the viewer window is a QMainWindow (hosts objDock etc.)
 
-	if (g_juliaCubeLayer) g_juliaCubeLayer(s, 0, 0);   // display layer 1 BEFORE building the panel
+	const std::string first = cubeName.toStdString();
+	s->cubeTarget = first;            // the dock's target from its very first load (every fire names it)
+	if (g_juliaCubeLayer) g_juliaCubeLayer(s, first.c_str(), 0, 0);   // display layer 1 BEFORE building the panel
 
 	QUiLoader loader;
 	QFile f(gmtvtkUiDir() + "/cube_layer_selector.ui");
@@ -30102,7 +30110,8 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 				: QString("Cube layer %1  —  colour scale: %2")
 					.arg(sb->value())
 					.arg(chk->isChecked() ? "GLOBAL cube min/max" : "this layer's range"), 5000);
-		if (g_juliaCubeLayer) g_juliaCubeLayer(s, sb->value() - 1, chk->isChecked() ? 1 : 0);
+		const std::string tgt = s->cubeTarget;   // THE cube this dock drives; a copy, the callback may retarget it
+		if (g_juliaCubeLayer) g_juliaCubeLayer(s, tgt.c_str(), sb->value() - 1, chk->isChecked() ? 1 : 0);
 	};
 
 	// Scrollbar <-> spinbox two-way sync; a shared heap `guard` bool (owned by the dock, freed with
@@ -30129,7 +30138,8 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 			if (!sceneAlive(s) || !g_juliaCubeLoadAll) return;
 			QApplication::setOverrideCursor(Qt::WaitCursor);
 			QApplication::processEvents();               // let the cursor paint before we block
-			int rc = g_juliaCubeLoadAll(s);
+			const std::string tgt = s->cubeTarget;   // THE cube this dock drives
+			int rc = g_juliaCubeLoadAll(s, tgt.c_str());
 			QApplication::restoreOverrideCursor();
 			if (rc == 0) {
 				ramBtn->setText("In RAM ✓");
@@ -30178,7 +30188,8 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 			if (!sceneAlive(s) || !g_juliaCubeSave) return;
 			// The name of the cube the dock is driving RIGHT NOW (the dock is retargeted when another
 			// cube is opened), not the one it was built for.
-			QString suggested = QFileInfo(QString::fromStdString(s->surfName)).completeBaseName();
+			const std::string tgt = s->cubeTarget;   // THE cube this dock drives (never the base, unless it is)
+			QString suggested = QFileInfo(QString::fromStdString(tgt)).completeBaseName();
 			if (suggested.isEmpty()) suggested = "cube";
 			QString fn = QFileDialog::getSaveFileName(dock, "Save cube as 3-D netCDF",
 			                                          prefStartDir(suggested + "_cube.nc"),
@@ -30187,7 +30198,7 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 			rememberStartDir(fn);
 			QApplication::setOverrideCursor(Qt::WaitCursor);
 			QApplication::processEvents();               // let the cursor paint before we block
-			int rc = g_juliaCubeSave(s, fn.toUtf8().constData());
+			int rc = g_juliaCubeSave(s, tgt.c_str(), fn.toUtf8().constData());
 			QApplication::restoreOverrideCursor();
 			if (rc == 0) {
 				if (s->win) s->win->statusBar()->showMessage("Cube written to " + fn, 5000);
@@ -35967,6 +35978,9 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	// Pick two diagonal tiles, hit GO -> Julia builds the mosaic (GMT.mosaic) in a new viewer. Non-modal
 	// (stays open for repeated picks); closing PARKS it in Scene Objects (tilesToolShow brings it back).
 	mTools->addAction("Tiles Tool", [s]() { tilesToolShow(s); });   // parked -> the SAME picker comes back
+	// Notebook (86_notebook.cpp): a .jl file cut into `# %%` cells, run one by one through this
+	// window's Julia console door (`fig` = this window). Parks like every tool window.
+	mTools->addAction("Notebook", [s]() { notebookOpen(s); });
 	// Empilhador (port of Mirone's empilhador.m): stack a list of grids, or of MODIS/VIIRS/SeaWiFS L2
 	// scenes, into one 3-D netCDF/VTK/multi-band TIFF/VRT. Non-modal, stays open for a second stack.
 	mTools->addAction("Empilhador", [win, s]() {

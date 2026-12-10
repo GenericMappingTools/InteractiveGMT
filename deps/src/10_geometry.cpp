@@ -1038,8 +1038,25 @@ struct FlatPic {
 	double nan[3] = { -1, -1, -1 }, ve = 0.0;
 };
 
+// A VOLUME LAYER'S MODEL (a 3-D Earth model, 88_volume.cpp): the nodes as the host lent them, and the
+// three slice planes cut out of them. The layer itself is an ordinary mesh extra (isMesh) whose actor
+// draws the slices, so it has its row, its checkbox, its VE, its own axes and its Remove like any mesh.
+// `pin` is declared BEFORE `rg` so the VTK array borrowing the host's buffer goes first.
+struct VolumeSlices {
+	std::shared_ptr<GridPin> pin;            // the host's pin on the values `rg` reads (null: VTK copied them)
+	vtkSmartPointer<vtkRectilinearGrid> rg;  // the model's nodes, x fastest, then y, then z (z up)
+	int n[3]  = { 0, 0, 0 };                 // nodes along x, y, z
+	int at[3] = { 0, 0, 0 };                 // node index of the x, y and z slice
+	bool on[3] = { true, true, true };       // which of the three slices are drawn
+	std::string label;                       // the quantity, for the dialog title ("dvs (%)")
+	// The model's VALUE range -- what its Color Bar row recolours over. ExtraObj::zmin/zmax hold its
+	// DEPTH range (the vertical frame), which for a grid is the same thing and for a volume is not.
+	double vmin = 0.0, vmax = 1.0;
+};
+
 struct ExtraObj {
 	vtkSmartPointer<vtkActor> actor;
+	std::shared_ptr<VolumeSlices> vol;       // a VOLUME layer's model + slices (88_volume.cpp); null otherwise
 	ImgDN dn;                                // an image's pixel values for the readout (see ImgDN)
 	// This raster's OWN axes (Raster-own-axes law above). Built when the extra is adopted; torn
 	// down with it. NEVER shared with, and never driven by, any other handle in the window.

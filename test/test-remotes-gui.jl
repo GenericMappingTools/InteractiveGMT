@@ -306,9 +306,9 @@ end
 		h = RemoteSGui.open_empty("hls cube")
 		dir = mktempdir()
 		try
-			run(from, to, save) = RemoteSGui.rs(h, ["tool=hls", "what=compute", "p_index_idx=0", "p_products_idx=0",
+			run(from, to, save; mc = 80) = RemoteSGui.rs(h, ["tool=hls", "what=compute", "p_index_idx=0", "p_products_idx=0",
 				"p_rg_w=-7.98", "p_rg_e=-7.95", "p_rg_s=37.08", "p_rg_n=37.10", "p_from=$from", "p_to=$to",
-				"p_maxcloud=80", "p_minclear=80", "p_poly=", "p_save=$save"])
+				"p_maxcloud=$mc", "p_minclear=80", "p_poly=", "p_save=$save"])
 			# Empty Save: nothing written, the cube is the window's base, held in memory.
 			ok, r = run("2024-04-13", "2024-04-16", "")
 			@test ok == 1 && occursin("kept in memory", r)
@@ -326,10 +326,19 @@ end
 			n2 = only(setdiff(keys(IG._CUBES[h]), [n1]));  e2 = IG._CUBES[h][n2]
 			@test !e2.info.isbase && isempty(e2.info.path) && e2.ram isa IG.GMTgrid
 			@test IG._CUBE_ACTIVE[h] == n2
-			# A folder: cube.nc + series.csv, nothing per date.
+			# THE SAME REQUEST AGAIN is never downloaded again (user's order, 2026-12-10), wherever it would be
+			# saved: refused, naming the dataset already present, nothing written, no third cube.
 			ok, r = run("2024-04-13", "2024-04-16", dir)
-			@test ok == 1
+			@test ok == 0 && occursin("Dataset already present", r) && occursin(n1, r)
+			@test isempty(readdir(dir)) && length(IG._CUBES[h]) == 2
+			@test any(e -> occursin("Dataset already present", e), IG._take_tool_errors!())   # the refusal, claimed
+			# A folder: cube.nc + series.csv, nothing per date (a request of its own: another cloud limit). It
+			# brings back the SAME dataset (same tile and dates): written, but not added to the window again.
+			ok, r = run("2024-04-13", "2024-04-16", dir; mc = 79)
+			@test ok == 0 && occursin("Dataset already present", r) && occursin(n1, r)
+			@test length(IG._CUBES[h]) == 2
 			@test sort(readdir(dir)) == ["cube.nc", "series.csv"]
+			@test any(e -> occursin("Dataset already present", e), IG._take_tool_errors!())   # the refusal, claimed
 			# A relative name is never written in the current folder: the dialog is told to ask where.
 			ok, r = run("2024-04-13", "2024-04-16", "faro")
 			@test ok == 1 && occursin("askdir:p_save=compute\tfaro", r)
@@ -387,6 +396,15 @@ end
 		IG._rename_object!(h, nm, "renamed cube")
 		@test haskey(IG._SRC_TABLES, (h, "renamed cube")) && !haskey(IG._SRC_TABLES, (h, nm))
 	finally
+		# The X,Y window "Plot" opened is THE X,Y window of the session (one window, new page): left open, the
+		# next test's xyplot()/feather() lands as a page in it, behind this test's series.
+		# (Read from _XY_CURRENT, not from `p`: a testitem body is top-level code, so `p` assigned inside
+		# `try` is a local of that block and is not visible here.)
+		q = IG._XY_CURRENT[]
+		if q != C_NULL
+			ccall(IG._fn(:gmtvtk_xyplot_close), Cvoid, (Ptr{Cvoid},), q)
+			IG._XY_CURRENT[] = C_NULL
+		end
 		RemoteSGui.close_win(h)
 	end
 end
@@ -425,9 +443,10 @@ end
 		end
 		@test cube_on_rgb_off(checks())
 		for k in (1, 2, 0)                             # the slider: layers 2, 3, back to 1
-			IG._on_load_cube_layer(h, Cint(k), Cint(0))
+			nm = IG._CUBE_ACTIVE[h]                    # the cube the dock names
+			GC.@preserve nm IG._on_load_cube_layer(h, Base.unsafe_convert(Cstring, nm), Cint(k), Cint(0))
 			@test cube_on_rgb_off(checks())
-			@test IG._CUBE_CUR[h].layer == k + 1
+			@test IG._active_cube(h).cur.layer == k + 1
 		end
 	finally
 		RemoteSGui.close_win(h)
@@ -460,12 +479,12 @@ end
 			Tuple(Int.(A3[size(A3, 1) ÷ 2, size(A3, 2) ÷ 2, 1:3]))
 		end
 		@test centre(0) == cols[1]
-		IG._on_load_cube_layer(h, Cint(1), Cint(0))           # the slider, layer 2
+		GC.@preserve name IG._on_load_cube_layer(h, Base.unsafe_convert(Cstring, name), Cint(1), Cint(0))   # the slider, layer 2
 		@test centre(1) == cols[2]
 		@test IG.nlayers(fig) == 3                             # Make movie's layer source sees the series
 		IG.set_layer!(fig, 3)
 		@test centre(2) == cols[3]
-		@test IG._CUBE_CUR[h].layer == 3
+		@test IG._CUBES[h][name].cur.layer == 3
 		# ONE element: no per-date rows, the series' own image is still the one in the registry
 		objs = [o[2] for o in IG._SCENE_OBJS[h] if o[1] === :image]
 		@test objs == [name]
@@ -550,6 +569,76 @@ end
 	end
 end
 
+@testitem "Two cubes in one window: EACH CUBE IS ITS OWN -- its slider, layer, palette, colours, RAM, save never touch the other (SACRED_LAW)" tags=[:gui, :remotes] setup=[RemoteSGui] begin
+	IG = InteractiveGMT
+	GMT = IG.GMT
+	using Libdl
+	tl = Libdl.dlopen(joinpath(pkgdir(IG), "deps", "build", "gmtvtk_test.dll"))
+	w(f, nm) = ccall(Libdl.dlsym(tl, f), Cint, (Cstring,), nm)
+	pump() = for _ in 1:15; IG._pump_once(); sleep(0.02); end
+	step(k) = (ccall(Libdl.dlsym(tl, :gmtvtk_widget_set_value_test), Cint, (Cstring, Cint), "layerSpin", Cint(k)); pump())
+	cube(G, scale, n) = (z3 = Array{Float32,3}(undef, size(G.z)..., n);
+	                     for k in 1:n; z3[:, :, k] .= G.z .* scale .* k; end;
+	                     C = IG._cube_from_slabs(z3, G); C.v = collect(2025.0 .+ (1:n) ./ 10); C)
+	h = RemoteSGui.open_empty("two cubes")
+	try
+		G = GMT.mat2grid(0.1f0 .+ rand(Float32, 12, 15); x = [0.0, 14.0], y = [0.0, 11.0])
+		# cube A (NDVI-like, values ~0..2): the window's base, its slider on layer 2
+		A = cube(G, 1f0, 4);  na = "NDVI cube A"
+		IG._open_ram_cube!(h, A, na, true)
+		pump();  step(2)
+		@test IG._CUBE_ACTIVE[h] == na && IG._CUBES[h][na].cur.layer == 2
+		rgbA = IG._grid_rgb_at(h, -1, 0.5)                  # cube A's own colours (the base LUT)
+		@test rgbA !== nothing
+		# cube B (values ~100..800), an EXTRA, the HLS non-empty branch verbatim
+		B = cube(G, 100f0, 3);  nb = "EVI cube B"
+		IG._open_ram_cube!(h, B, nb, false)
+		IG._adopt_derived!(h, nb, IG._cube_layer_view(B, 1))
+		IG._unshade_grid!(h, nb)
+		pump()
+		@test IG._CUBES[h][na].cur.layer == 2               # mounting B left A where it was
+		GC.@preserve nb IG._on_cube_slider(h, Base.unsafe_convert(Cstring, nb))
+		pump()
+		# pointing the slider at B must not fire a layer load at A (the old setValue(1) reset A to 1)
+		@test IG._CUBE_ACTIVE[h] == nb && IG._CUBES[h][na].cur.layer == 2
+		@test w(:gmtvtk_widget_enabled_test, "loadRamBtn") == 0   # B is in RAM: the button says so
+		tagB = ccall(IG._fn(:gmtvtk_active_grid_tag_h), Cint, (Ptr{Cvoid},), h)
+		@test tagB >= 0
+		# B's slider + "global min/max": B's own LUT goes to B's whole range, A's LUT is untouched
+		step(3)
+		GC.@preserve nb IG._on_load_cube_layer(h, Base.unsafe_convert(Cstring, nb), Cint(2), Cint(1))
+		pump()
+		@test IG._CUBES[h][nb].cur.layer == 3 && IG._CUBES[h][na].cur.layer == 2
+		@test IG._grid_rgb_at(h, -1, 0.5) == rgbA           # B's colours never land on A
+		lo, hi = IG._CUBES[h][nb].info.zmin, IG._CUBES[h][nb].info.zmax
+		@test IG._grid_rgb_at(h, tagB, lo) != IG._grid_rgb_at(h, tagB, hi)
+		# a palette applied to B (the real road: gmtvtk_set_cpt_grid names the grid) is B's, not A's
+		cz, crgb, n = IG._cpt_nodes_range(lo, hi, :gray)
+		ccall(IG._fn(:gmtvtk_set_cpt_grid), Cvoid, (Ptr{Cvoid}, Cint, Ptr{Float64}, Ptr{Float64}, Cint),
+		      h, tagB, cz, crgb, Cint(n))
+		@test IG._CUBES[h][nb].cpt !== nothing && IG._CUBES[h][na].cpt === nothing
+		@test IG._grid_rgb_at(h, -1, 0.5) == rgbA
+		# B's next layer wears B's palette (grey), on B's own LUT
+		step(1)
+		g = IG._grid_rgb_at(h, tagB, (lo + hi) / 2)
+		@test g !== nothing && g[1] ≈ g[2] ≈ g[3]
+		@test IG._grid_rgb_at(h, -1, 0.5) == rgbA
+		# back to A: A's own layer and state, B keeps its own
+		GC.@preserve na IG._on_cube_slider(h, Base.unsafe_convert(Cstring, na))
+		pump()
+		@test IG._CUBE_ACTIVE[h] == na
+		@test IG._CUBES[h][nb].cur.layer == 1 && IG._CUBES[h][nb].cpt !== nothing
+		@test IG._CUBES[h][na].cpt === nothing
+		# the dock's Save writes THE CUBE IT NAMES: A's layers, not B's
+		p = joinpath(mktempdir(), "a.nc")
+		@test GC.@preserve p na IG._on_cube_save(h, Base.unsafe_convert(Cstring, na), Base.unsafe_convert(Cstring, p)) == 0
+		@test IG._cube_probe(p)[1] == 4
+		@test isequal(collect(IG._zmat(IG._read_cube_layer(p, 2))), collect(IG._zmat(IG._cube_layer_view(A, 2))))
+	finally
+		RemoteSGui.close_win(h)
+	end
+end
+
 @testitem "Cube dock 'Save as 3-D netCDF': a row-major cube kept in memory is written exact, dates kept, and left untouched" tags=[:gui, :remotes] setup=[RemoteSGui] begin
 	IG = InteractiveGMT
 	GMT = IG.GMT
@@ -567,7 +656,7 @@ end
 		IG._open_ram_cube!(h, C, name, true)
 		GC.@preserve name IG._on_cube_slider(h, Base.unsafe_convert(Cstring, name))
 		p = joinpath(mktempdir(), "saved.nc")
-		@test GC.@preserve p IG._on_cube_save(h, Base.unsafe_convert(Cstring, p)) == 0
+		@test GC.@preserve p name IG._on_cube_save(h, Base.unsafe_convert(Cstring, name), Base.unsafe_convert(Cstring, p)) == 0
 		@test isequal(C.z, z0) && C.layout == "TRB"              # the cube on screen is untouched
 		@test IG._cube_probe(p)[1] == n
 		for k in 1:n

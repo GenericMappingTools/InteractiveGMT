@@ -227,26 +227,28 @@ function _es_item(f)::Union{HLSItem,Nothing}
 	return HLSItem(id, String(m[1]), tile, t, isa(cc, Real) ? Float64(cc) : NaN, assets, scale, offset, 0f0)
 end
 
-# Run `f()` with the GDAL settings an Earthdata COG read needs, set on THIS thread only so no other
-# /vsicurl/ user of the session (EMODnet's zips, IPMA's radar) is touched.
-function _hls_with_gdal(f::F) where {F}
-	opts =["GDAL_HTTP_NETRC" => "YES",
-	        "GDAL_HTTP_NETRC_FILE" => InteractiveGMT._rs_netrc_path(),
-	        "GDAL_HTTP_COOKIEFILE" => joinpath(homedir(), ".urs_cookies"),
-	        "GDAL_HTTP_COOKIEJAR" => joinpath(homedir(), ".urs_cookies"),
+# The GDAL settings an Earthdata COG read needs. The .netrc and cookie paths go through
+# `_gmt_safe_path` (the 8.3 short form when the real one has non-ASCII characters or spaces): GDAL hands
+# them to its curl, which on Windows opens a file by its ANSI name, so C:\Users\João\.netrc is a file it
+# never finds — no login is sent and every open fails, while Julia (wide-character paths) reads the same
+# file fine. `gdaldiag.jl` reports the path exactly as handed over.
+function _hls_gdal_opts()::Vector{Pair{String,String}}
+	ck = InteractiveGMT._gmt_safe_path(joinpath(homedir(), ".urs_cookies"); quoted = false)
+	return ["GDAL_HTTP_NETRC" => "YES",
+	        "GDAL_HTTP_NETRC_FILE" => InteractiveGMT._gmt_safe_path(InteractiveGMT._rs_netrc_path(); quoted = false),
+	        "GDAL_HTTP_COOKIEFILE" => ck,
+	        "GDAL_HTTP_COOKIEJAR" => ck,
 	        "GDAL_DISABLE_READDIR_ON_OPEN" => "EMPTY_DIR",
 	        "GDAL_HTTP_MAX_RETRY" => "3", "GDAL_HTTP_RETRY_DELAY" => "2"]
-	for (k, v) in opts
-		ccall((:CPLSetThreadLocalConfigOption, GMT.Gdal.libgdal), Cvoid, (Cstring, Cstring), k, v)
-	end
-	try
-		return f()
-	finally
-		for (k, _) in opts
-			ccall((:CPLSetThreadLocalConfigOption, GMT.Gdal.libgdal), Cvoid, (Cstring, Ptr{Cchar}), k, C_NULL)
-		end
-	end
 end
+
+# Run `f(opts)` with those settings, set on THIS thread only so no other /vsicurl/ user of the session
+# (EMODnet's zips, IPMA's radar) is touched.
+_hls_with_gdal(f::F) where {F} = (opts = _hls_gdal_opts(); InteractiveGMT._gdal_with_config(() -> f(opts), opts))
+
+# THE open of an HLS / Earth Search COG: a failure is a `GdalOpenError` carrying the whole call and GDAL's
+# own reason, which the dialog turns into its diagnosis window (gdaldiag.jl).
+_hls_open(href::String, opts::Vector{Pair{String,String}})::Ptr{Cvoid} = InteractiveGMT._gdal_open_remote("/vsicurl/" * href, opts)
 
 # One band of one item over the box, as Float32 (raw DNs; scaling is the caller's). The reads run in
 # parallel, so this is NOT GMT.gdaltranslate (whose wrapper shares a /vsimem/ destination and global
@@ -273,9 +275,8 @@ end
 # The tile's whole raster extent (x0, x1, y0, y1) in its own CRS: the header only, no pixel read.
 function _hls_extent(href::String)::NTuple{4,Float64}
 	G = GMT.Gdal
-	return _hls_with_gdal() do
-		ds = G.GDALOpenEx("/vsicurl/" * href, G.GDAL_OF_READONLY | G.GDAL_OF_RASTER, C_NULL, C_NULL, C_NULL)
-		ds == C_NULL && error("GDAL could not open $href (is the Earthdata login right?)")
+	return _hls_with_gdal() do opts
+		ds = _hls_open(href, opts)
 		try
 			gt = zeros(Float64, 6)
 			ccall((:GDALGetGeoTransform, GMT.libgdal), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), ds, gt)
@@ -309,9 +310,8 @@ end
 
 function _hls_translate(href::String, opts::Vector{String})::GMTgrid
 	G = GMT.Gdal
-	return _hls_with_gdal() do
-		ds = G.GDALOpenEx("/vsicurl/" * href, G.GDAL_OF_READONLY | G.GDAL_OF_RASTER, C_NULL, C_NULL, C_NULL)
-		ds == C_NULL && error("GDAL could not open $href (is the Earthdata login right?)")
+	return _hls_with_gdal() do cfg
+		ds = _hls_open(href, cfg)
 		try
 			o = G.GDALTranslateOptionsNew(opts, C_NULL)
 			r = G.GDALTranslate("", ds, o, Ref{Cint}(0))

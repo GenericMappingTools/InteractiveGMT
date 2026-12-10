@@ -1718,26 +1718,28 @@ static JuliaDimFunFn g_juliaDimFun = nullptr;
 // toggles the "Scale color to global min/max" checkbox (useGlobalScale != 0 -> colour by the
 // whole cube's z-range instead of this slice's own). The dialog is non-modal, so the user can
 // switch between layers while keeping the dialog open.
-typedef void (*JuliaCubeLayerFn)(void *scene, int layerIndex, int useGlobalScale);
+// `name` = THE CUBE the slider drives (s->cubeTarget): every cube callback names its cube, so one
+// cube's slider, RAM button, save or palette can never act on another cube in the same window.
+typedef void (*JuliaCubeLayerFn)(void *scene, const char *name, int layerIndex, int useGlobalScale);
 static JuliaCubeLayerFn g_juliaCubeLayer = nullptr;
 
 // "Load all in RAM" button in the cube layer dock: load the whole cube into memory so subsequent
 // layer switches are instant (memory slice) instead of a per-layer disk read. Returns a status:
 // 0 = loaded OK, 1 = not enough free RAM (nothing loaded), 2 = error. Julia does the RAM check.
-typedef int (*JuliaCubeLoadAllFn)(void *scene);
+typedef int (*JuliaCubeLoadAllFn)(void *scene, const char *name);
 static JuliaCubeLoadAllFn g_juliaCubeLoadAll = nullptr;
 
 // "Save as 3-D netCDF…" button in the same dock: write every layer of the cube, in order, as one
 // 3-D netCDF at `path`. Returns 0 = written, 1 = the layers are not all the same size (not a cube,
 // nothing written), 2 = failed. Julia reads whatever is not already in RAM.
-typedef int (*JuliaCubeSaveFn)(void *scene, const char *path);
+typedef int (*JuliaCubeSaveFn)(void *scene, const char *name, const char *path);
 static JuliaCubeSaveFn g_juliaCubeSave = nullptr;
 
 // A palette was applied to a CUBE's base grid (Color Palettes, the Scene Objects colormap chooser —
 // any road into gmtvtk_set_cpt_grid). The colour belongs to the CUBE, not to the layer that happened
 // to be on screen, so Julia is handed the nodes and colours every later layer with them instead of
 // the default colormap. `cz` is n values, `crgb` 3n (r,g,b in 0..1).
-typedef void (*JuliaCubeCptFn)(void *scene, const double *cz, const double *crgb, int n);
+typedef void (*JuliaCubeCptFn)(void *scene, const char *name, const double *cz, const double *crgb, int n);
 static JuliaCubeCptFn g_juliaCubeCpt = nullptr;
 
 // "Cube layers…" item in a cube element's Scene Objects menu. A window can hold several cubes (each a

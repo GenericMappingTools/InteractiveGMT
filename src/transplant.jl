@@ -298,9 +298,15 @@ end
 # heights IN PLACE (gmtvtk_replace_extra_grid_h), with the same CPT build. Its row, visibility, axes and
 # place in the pile stay as they are. Returns false when the viewer cannot do it in place (another size
 # or frame): the caller then rebuilds the grid.
-function _apply_host_extra_grid!(scene::Ptr{Cvoid}, G::GMTgrid, name::String; zrange=nothing)::Bool
-	cmap             = _default_cmap(G)
-	cz, crgb, ncolor = zrange !== nothing ? _cpt_nodes_range(zrange[1], zrange[2], cmap) : _cpt_nodes(G, cmap)
+function _apply_host_extra_grid!(scene::Ptr{Cvoid}, G::GMTgrid, name::String; zrange=nothing, nodes=nothing)::Bool
+	# `nodes` = (cz, crgb, n): the colours the caller has already chosen for THIS grid (a cube layer: its
+	# cube's palette, or the global min/max scale), put on the grid's OWN LUT. Else its default colormap.
+	cz, crgb, ncolor = if nodes !== nothing && nodes[3] >= 2
+		nodes
+	else
+		cmap = _default_cmap(G)
+		zrange !== nothing ? _cpt_nodes_range(zrange[1], zrange[2], cmap) : _cpt_nodes(G, cmap)
+	end
 	z, nx, ny, zlay = _grid_zbuf(G)
 	r  = G.range
 	ok = ccall(_fn(:gmtvtk_replace_extra_grid_h), Cint,

@@ -168,6 +168,7 @@ include("gravprisms.jl") # GMT menu > gravprisms: the field of a body made of re
 include("grdvector.jl")  # GMT menu > grdvector: the vector field of two grids, drawn as an overlay
 include("earthregions.jl")# Tools > Earth regions: a named region's raster or boundaries (GMT.jl earthregions)
 include("emodnet.jl")     # Tools > EMODNET: EMODnet Bathymetry DTM over a drawn region (GDAL /vsicurl subsets)
+include("gdaldiag.jl")    # a remote file GDAL could not open: GdalOpenError + the diagnosis window (the call, tests, how to repeat it)
 include("mbgrid.jl")     # MBGRID: Gaussian binning + zgrid/surface gap fill, via deps/src/mbgrid.c
 include("cube.jl")       # CUBE (Combined Uncertainty and Bathymetry Estimator), via deps/src/cube/mb_cube.c
 include("interpolate.jl")# GMT menu > Interpolate: grid an x,y,z table (surface, nearneighbor, mbgrid, block*, …)
@@ -182,6 +183,7 @@ include("benchmark1_analytic.jl") # Carrier--Greenspan analytic solution of benc
 include("benchmark1.jl") # Geophysics > Tsunamis > Catalina benchmark 1 (NSWING demo; needs shapenc's MDArray helpers)
 include("ipmaradar.jl")  # Tools > PT Tools > IPMA radar rain: IPMA's 5-min radar frames (cube save needs shapenc's MDArray helpers)
 include("gmtedit.jl")    # Geophysics > Magnetics > gmtedit: the MGD77 track editor (port of Mirone src_figs/gmtedit.m)
+include("volume.jl")     # 3-D Earth models (EMC tomography netCDF) as a volume layer with slice planes (gmtedit's MDArray helpers)
 # EXPERIMENTAL swath editor (MB-System's mbedit, deps/src/mbedit/): comment this line out to drop its
 # Julia side (`mbedit`, exported from the file itself). The C side is switched by IGMT_WITH_MBEDIT in
 # deps/CMakeLists.txt; its exports are optional (_LIB_OPTIONAL), so either side may be off alone.
@@ -226,11 +228,12 @@ include("s1orbits.jl")   # Geophysics > GMTSAR > Sentinel-1 orbits: ESA POEORB/R
 include("mbmesh_dialog.jl") # Geophysics > MB-System > 3-D mesh (mbmesh): MB-System's mbmesh on any point data (a Remote sensing dialog tool)
 include("RemoteS/remotes_gui.jl") # Satellite > Remote sensing: the dialogs over that submodule
 include("crsselect.jl")   # the Coordinate Reference System selector (PROJ catalogue; 73_crsselect.cpp)
+include("notebook.jl")    # Tools > Notebook: a cell's classic GMT.jl figure opens in iGMT (GMT.SHOW_HOOK)
 include("gmtsyntax.jl")   # ONE NAME PER JOB: plot/plot!/feather/viz/scatter!/orbits! in GMT.jl's syntax
 
 export gmtscript, gmtreplay,
        plot, plot!, feather, biplot, viz, view_demo, iview, iview_recipe,
-       add!, setvisible!, setopacity!, add_curtain!, add_isosurface!, show_table, selection, selection_ids, isalive,
+       add!, setvisible!, setopacity!, add_curtain!, add_isosurface!, add_volume!, emcread, show_table, selection, selection_ids, isalive,
        poly2fv, colorize_by_z!, save_png, wait_windows, stereo!, movie, MovieFrame, orbit!, replace_grid!,
        set_layer!, nlayers, add_label!, add_progress!, remove_annotation!, movie_annotations,
        clear!, profile_to_xyplot, xtime!, logscale!, xyinfo!, xynowcross!,
