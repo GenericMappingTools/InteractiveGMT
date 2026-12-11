@@ -272,7 +272,7 @@ function _ng_proj_choices(region)
 	lon0 = _ng_fmt(round((w + e) / 2; digits = 3)); lat0 = _ng_fmt(round((s + n) / 2; digits = 3))
 	p1 = _ng_fmt(round(s + (n - s) / 6; digits = 3)); p2 = _ng_fmt(round(n - (n - s) / 6; digits = 3))
 	geog = -360 <= w <= 360 && -360 <= e <= 360 && -90 <= s <= 90 && -90 <= n <= 90
-	auto = geog ? String(strip(GMT.guess_proj([w, e], [s, n]))[3:end]) : "X"
+	auto = geog ? _script_guess_proj(w, e, s, n) : "X"
 	return [("Automatic — GMT.jl picks for this region (" * _script_proj_name(auto) * ")", repr(auto)),
 	        ("Mercator", repr("M")), ("Miller cylindrical", repr("J$lon0")), ("Robinson", repr("N$lon0")),
 	        ("Mollweide", repr("W$lon0")), ("Equidistant conic", repr("D$lon0/$lat0/$p1/$p2")),

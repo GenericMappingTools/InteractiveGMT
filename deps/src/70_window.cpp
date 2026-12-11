@@ -816,14 +816,86 @@ protected:
 	void reject() override { close(); }
 public:
 	QComboBox    *cboProvider;
+	QComboBox    *cboRelease;                         // Esri Wayback release (date), shown only for that provider
 	QComboBox    *cboCache;                           // editable cache-dir box + remembered MRU
 	QRadioButton *rMerc;
 	QSlider      *slZoom;
 	QLabel       *lblZoom;
 	QTimer       *bgTimer;                            // debounces the high-zoom background refetch
 	QPlainTextEdit *dlLog;                            // collapsible per-tile download/cache console
-	// The three tool-specific halves of the shared background fetch (TilesBgHost).
-	QString bgProvider() const override { return cboProvider->currentText(); }
+	static QString waybackLabel() { return QStringLiteral("Esri Wayback"); }
+	bool isWayback() const { return cboProvider->currentText() == waybackLabel(); }
+	// Google Earth's historical imagery (gehistory.jl): the box beside the provider holds the CAPTURE
+	// dates Google has under the view ("Latest" first), refilled by every background fetch.
+	static QString geHistLabel() { return QStringLiteral("Google Earth history"); }
+	bool isGeHist() const { return cboProvider->currentText() == geHistLabel(); }
+	int datedKind = 0;                                // what the date box holds: 0 nothing, 1 Wayback, 2 Google Earth
+	const QString relTip = "<html>Esri Wayback release: the date Esri PUBLISHED this version of its imagery.<br>"
+	                       "The pictures in it were taken earlier — after GO, Downloads info lists their real "
+	                       "capture dates, sensors and resolutions.<br>Tiles shared by several releases are "
+	                       "downloaded and stored only once.</html>";
+	// The three tool-specific halves of the shared background fetch (TilesBgHost). Wayback is sent as
+	// "Wayback:<release number>": the release is part of the provider, so it is part of every request
+	// and of the background memory key (bgRequest) too — two releases never share a background.
+	// Google Earth history likewise as "GEHist:<packed date>" (0 = the latest picture of every tile).
+	QString bgProvider() const override {
+		if (isWayback()) return QString("Wayback:%1").arg(cboRelease->currentData().toInt());
+		if (isGeHist())  return QString("GEHist:%1").arg(cboRelease->currentData().toInt());
+		return cboProvider->currentText();
+	}
+	// Fill the release box (gmtvtk_tiles_set_releases, answer to op "wbreleases"): "number|date" lines,
+	// newest first. The release on show is kept if it is still in the list.
+	void setReleases(const QString &list) {
+		QSignalBlocker b(cboRelease);
+		const int keep = cboRelease->currentData().toInt();
+		cboRelease->clear();
+		for (const QString &ln : list.split('\n', Qt::SkipEmptyParts)) {
+			const QStringList f = ln.split('|');
+			if (f.size() >= 2) cboRelease->addItem(f[1], f[0].toInt());
+		}
+		int k = cboRelease->findData(keep);
+		// Google Earth history: the date the user PICKED is never dropped by a refresh. The list follows
+		// the view (and is cut short when Google refuses), so a date missing from the new one is put back
+		// in its place, newest first, marked — the box falling back to "Latest" sent GO off with Latest.
+		if (k < 0 && datedKind == 2 && keep != 0) {
+			const QString lab = QString("%1-%2-%3  (not under this view)").arg(keep >> 9)
+				.arg((keep >> 5) & 15, 2, 10, QChar('0')).arg(keep & 31, 2, 10, QChar('0'));
+			int at = cboRelease->count();
+			for (int i = 1; i < cboRelease->count(); ++i)
+				if (cboRelease->itemData(i).toInt() < keep) { at = i; break; }
+			cboRelease->insertItem(at, lab, keep);
+			k = at;
+		}
+		cboRelease->setCurrentIndex(k >= 0 ? k : 0);
+	}
+	// Google Earth history: ask Julia (op "gedates") for the capture dates under the view, for the date
+	// box. Its OWN request, at any zoom: the background is skipped below bgZoomMin, and the dates must not
+	// be. The view's zoom goes with it (Julia reads the dates at the level a GO would use).
+	QString lastDatesReq;                             // the view last asked for: the same view never twice
+	void requestDates() {
+		if (!isGeHist() || inFetch || !map) return;
+		const QString req = QString("gedates;%1/%2/%3/%4;%5;;%6")
+			.arg(std::max(map->vW, -180.0), 0, 'f', 6).arg(std::min(map->vE, 180.0), 0, 'f', 6)
+			.arg(std::max(map->vS, -85.0), 0, 'f', 6).arg(std::min(map->vN, 85.0), 0, 'f', 6)
+			.arg(map->zoom).arg(cacheSendValue());
+		if (req == lastDatesReq && cboRelease->count() > 0) return;
+		lastDatesReq = req;
+		inFetch = true;
+		QApplication::setOverrideCursor(Qt::WaitCursor);  // a network read on the UI thread: say so
+		QPointer<QObject> alive = dynamic_cast<QObject *>(this);
+		juliaRequest(req);
+		QApplication::restoreOverrideCursor();
+		if (!alive) return;
+		inFetch = false;
+	}
+	// Ask Julia for the release list (one small file, kept a day in the cache) the first time Wayback is
+	// picked. Short, but a network read on the UI thread: the wait cursor says so.
+	void loadReleases() {
+		if (inFetch) return;
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		juliaRequest(QString("wbreleases;0/0/0/0;0;;%1").arg(cacheSendValue()));
+		QApplication::restoreOverrideCursor();
+	}
 	QString bgCache()    const override { return cacheSendValue(); }
 	bool    bgMerc()     const override { return rMerc->isChecked(); }
 	// Append one line to the Downloads-info console (called from Julia via gmtvtk_tiles_log).
@@ -882,8 +954,16 @@ public:
 		// --- top toolbar: provider drop-down, anchor, GO, help ---
 		auto *top = new QHBoxLayout();
 		cboProvider = new QComboBox(this);
-		cboProvider->addItems({"Bing", "Google", "OSM", "Esri"});
-		cboProvider->setToolTip("Web tile provider for the final mosaic (replaces the (1)(2)(3) image toggles)");
+		cboProvider->addItems({"Bing", "Google", "OSM", "Esri", waybackLabel(), geHistLabel()});
+		cboProvider->setToolTip("<html>Web tile provider for the final mosaic (replaces the (1)(2)(3) image toggles).<br>"
+		                        "<b>Esri Wayback</b>: dated satellite imagery — every version of Esri World Imagery "
+		                        "published since 2014. Pick the date in the box that appears beside this one.<br>"
+		                        "<b>Google Earth history</b>: Google Earth's historical imagery (its History slider), "
+		                        "back to the 1990s/2000s in many places. Pick a capture date in the box beside this "
+		                        "one. Not covered by Google's terms of use; Google may change or close it at any time.</html>");
+		cboRelease = new QComboBox(this);
+		cboRelease->setVisible(false);
+		cboRelease->setToolTip(relTip);
 		auto *btnAnchor = new QToolButton(this);
 		{                                                // icon = the SAME simple anchor as the map marker
 			QPixmap pm(18, 18); pm.fill(Qt::transparent);
@@ -899,7 +979,8 @@ public:
 		// Geocoder: a place name -> the map zoomed to its box with the tiles covering it selected.
 		auto *btnGeo = new QToolButton(this); btnGeo->setText("Geocoder…"); btnGeo->setObjectName("open_geocoder");
 		btnGeo->setToolTip("Find a place by name (Geocoder): the map zooms to its bounding box and selects the tiles covering it");
-		top->addWidget(new QLabel("Provider", this)); top->addWidget(cboProvider); top->addSpacing(12); top->addWidget(btnGeo);
+		top->addWidget(new QLabel("Provider", this)); top->addWidget(cboProvider); top->addWidget(cboRelease);
+		top->addSpacing(12); top->addWidget(btnGeo);
 		top->addStretch(); top->addWidget(btnAnchor); top->addWidget(btnGo); top->addWidget(btnHelp);
 		v->addLayout(top);
 		// --- the interactive map + pan scrollbars (vertical at the right, horizontal below) ---
@@ -976,7 +1057,7 @@ public:
 		QObject::connect(btnDlClr, &QToolButton::clicked, this, [this]() { dlLog->clear(); });
 		// --- wiring ---
 		bgTimer = new QTimer(this); bgTimer->setSingleShot(true);
-		QObject::connect(bgTimer, &QTimer::timeout, this, [this]() { requestBg(); });
+		QObject::connect(bgTimer, &QTimer::timeout, this, [this]() { requestBg(); requestDates(); });
 		// ANY view change (zoom OR pan) updates the zoom label, re-syncs the scrollbars, and (debounced
 		// 350 ms) refetches the high-zoom background, so the bg tracks both zoom and pan. reframe()/panTo()
 		// drop the stale bg meanwhile, so it never lags behind the view.
@@ -984,6 +1065,26 @@ public:
 		// A new provider repaints the background AT ONCE for the view on screen. The provider is part of
 		// the background key (bgRequest), so a provider already fetched for this view comes from memory.
 		QObject::connect(cboProvider, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		                 [this](int) {
+			const bool wb = isWayback(), ge = isGeHist();
+			const int kind = wb ? 1 : ge ? 2 : 0;
+			if (kind != datedKind) {                 // the box holds the other dated provider's list: empty it
+				QSignalBlocker b(cboRelease);
+				cboRelease->clear();
+				datedKind = kind;
+				cboRelease->setToolTip(ge ? QString("<html>Google Earth history: the CAPTURE date to show. Each tile shows "
+				                                    "its latest picture taken on or before it (the oldest it has when "
+				                                    "none is that old), as Google Earth's History slider does.<br>"
+				                                    "The list holds the dates Google has under the view, with how many "
+				                                    "of the tiles looked at carry each; it follows the view.</html>")
+				                          : relTip);
+			}
+			if (wb && cboRelease->count() == 0) loadReleases();
+			cboRelease->setVisible(wb || ge);
+			bgTimer->stop(); requestBg(); requestDates();
+		});
+		// Another release: the background repaints for it at once, like a new provider.
+		QObject::connect(cboRelease, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
 		                 [this](int) { bgTimer->stop(); requestBg(); });
 		QObject::connect(slZoom, &QSlider::valueChanged, this, [this](int z) { map->reframe(z); });
 		QObject::connect(btnZmDn, &QToolButton::clicked, this, [this]() { slZoom->setValue(slZoom->value() - 1); });
@@ -1009,7 +1110,14 @@ public:
 				"select them (yellow); click a selected tile again to deselect it. Hit GO to build the "
 				"mosaic of the selected tiles' bounding box (GMT.mosaic, two zoom levels coarser) in a new "
 				"window. Use the anchor button to fix the zoom centre. Provider, Cache directory and "
-				"Mercator/Geogs map to GMT.mosaic options.");
+				"Mercator/Geogs map to GMT.mosaic options.\n\n"
+				"Provider \"Esri Wayback\" gives dated imagery: pick a release date in the box beside it. "
+				"After GO, Downloads info lists the real capture date, sensor and resolution of the "
+				"imagery in the mosaic.\n\n"
+				"Provider \"Google Earth history\" gives Google Earth's historical imagery: pick a capture "
+				"date in the box beside it (the dates Google has under the view; \"Latest\" = the newest of "
+				"every tile). Each tile shows its latest picture taken on or before that date. After GO, "
+				"Downloads info lists the capture dates and providers in the mosaic.");
 		});
 		QObject::connect(btnDir, &QToolButton::clicked, this, [this]() {
 			QString start = cacheSendValue(); if (start == "gmt") start = QDir::homePath();
@@ -1033,7 +1141,7 @@ private:
 		double N = TilesArea::tileY2lat(ya, map->zoom), S = TilesArea::tileY2lat(yb + 1, map->zoom);
 		QString params = QString("go;%1/%2/%3/%4;%5;%6;%7;%8")
 			.arg(W, 0, 'f', 8).arg(E, 0, 'f', 8).arg(S, 0, 'f', 8).arg(N, 0, 'f', 8)
-			.arg(map->zoom).arg(cboProvider->currentText())
+			.arg(map->zoom).arg(bgProvider())
 			.arg(cacheSendValue()).arg(rMerc->isChecked() ? 1 : 0);
 		rememberCache(cboCache->currentText());          // persist a typed cache dir across sessions
 		// The fetch blocks the UI thread; note it in the Downloads console + paint before the blocking call
@@ -1046,6 +1154,7 @@ private:
 		closeBusyDialog();
 	}
 public:
+	void testGo() { doGo(); }                        // tests (gmtvtk_tiles_test): GO, as its button does
 	// Open ON a lon/lat box: the view zoomed to it (the map's own zoomToBox) and the tiles covering it,
 	// at that zoom, selected — what a user would click by hand. Call once the dialog is shown: the zoom
 	// is chosen from the map widget's real shape.
@@ -35978,9 +36087,13 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	// Pick two diagonal tiles, hit GO -> Julia builds the mosaic (GMT.mosaic) in a new viewer. Non-modal
 	// (stays open for repeated picks); closing PARKS it in Scene Objects (tilesToolShow brings it back).
 	mTools->addAction("Tiles Tool", [s]() { tilesToolShow(s); });   // parked -> the SAME picker comes back
-	// Notebook (86_notebook.cpp): a .jl file cut into `# %%` cells, run one by one through this
-	// window's Julia console door (`fig` = this window). Parks like every tool window.
-	mTools->addAction("Notebook", [s]() { notebookOpen(s); });
+	// Notebook > Jupyter / Basic. Jupyter (86_notebook.cpp): a .jl file cut into `# %%` cells, run one by
+	// one through this window's Julia console door (`fig` = this window). Parks like every tool window.
+	// Basic (86_notebook_basic.cpp): the original one -- one editor cut into `# %%` cells, output in its
+	// Julia console underneath.
+	QMenu *mNotebook = mTools->addMenu("Notebook");
+	mNotebook->addAction("Jupyter", [s]() { notebookOpen(s); });
+	mNotebook->addAction("Basic", [s]() { notebookBasicOpen(s); });
 	// Empilhador (port of Mirone's empilhador.m): stack a list of grids, or of MODIS/VIIRS/SeaWiFS L2
 	// scenes, into one 3-D netCDF/VTK/multi-band TIFF/VRT. Non-modal, stays open for a second stack.
 	mTools->addAction("Empilhador", [win, s]() {

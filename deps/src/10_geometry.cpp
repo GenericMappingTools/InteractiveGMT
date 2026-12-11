@@ -1052,6 +1052,15 @@ struct VolumeSlices {
 	// The model's VALUE range -- what its Color Bar row recolours over. ExtraObj::zmin/zmax hold its
 	// DEPTH range (the vertical frame), which for a grid is the same thing and for a volume is not.
 	double vmin = 0.0, vmax = 1.0;
+	// CUT MODE: a volume whose nodes are not a lattice (a curvilinear .vts, an unstructured .vtu, a
+	// rotated image) is sliced by axis-aligned cut planes through THIS dataset, values interpolated on
+	// the cut (88_volume.cpp). `rg` then carries no values: only the slider positions along each axis.
+	// Null = lattice mode, each slice is a node plane of `rg`.
+	vtkSmartPointer<vtkDataSet> ds;
+	// The vertical axis as the dialog names it. The default is an Earth model's: z = -depth, shown as
+	// a depth in km. A cube's time/level axis or a VTK model's z says what it is (gmtvtk_volume_zaxis_h).
+	std::string zname = "Depth", zunit = "km";
+	bool zdown = true;                       // show -z (a depth); false = z as it is
 };
 
 struct ExtraObj {

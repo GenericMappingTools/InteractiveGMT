@@ -74,6 +74,8 @@ include("paste.jl")      # Ctrl+V: clipboard image / numeric table -> the SAME b
 include("workspace.jl")  # View > Workspace Panel: Main's variables as tables / pictures (MATLAB's workspace)
 include("basemap.jl")    # World Topo Tiles picker (ported from Mirone bg_map.m)
 include("tilestool.jl")  # Tools > Tiles Tool (ported from Mirone tiles_tool.m; mosaic via GMT.mosaic)
+include("wayback.jl")    # Tiles Tool provider "Esri Wayback": dated imagery, one STORE file per real image
+include("gehistory.jl")  # Tiles Tool provider "Google Earth history": Google Earth's dated imagery (time machine)
 include("lidarpt.jl")    # Tools > LIDAR2011 PT (ported from Mirone cartas_militares.m 'nikles' mode)
 include("gadm.jl")      # Geography > Administrative units (GADM): GMT.jl gadm boundaries
 include("cartasmil.jl") # Tools > PT tools > Cartas Militares (Mirone cartas_militares.m, 1:25000 sheets)
@@ -182,6 +184,7 @@ include("shapenc.jl")    # write a SHAPENC netCDF file (port of Mirone utils/sha
 include("benchmark1_analytic.jl") # Carrier--Greenspan analytic solution of benchmark 1 (self-contained module)
 include("benchmark1.jl") # Geophysics > Tsunamis > Catalina benchmark 1 (NSWING demo; needs shapenc's MDArray helpers)
 include("ipmaradar.jl")  # Tools > PT Tools > IPMA radar rain: IPMA's 5-min radar frames (cube save needs shapenc's MDArray helpers)
+include("gsview.jl")     # GSview: PostScript in a window, Ghostscript's display device in-process (87_gsview.cpp)
 include("gmtedit.jl")    # Geophysics > Magnetics > gmtedit: the MGD77 track editor (port of Mirone src_figs/gmtedit.m)
 include("volume.jl")     # 3-D Earth models (EMC tomography netCDF) as a volume layer with slice planes (gmtedit's MDArray helpers)
 # EXPERIMENTAL swath editor (MB-System's mbedit, deps/src/mbedit/): comment this line out to drop its
@@ -237,8 +240,8 @@ export gmtscript, gmtreplay,
        poly2fv, colorize_by_z!, save_png, wait_windows, stereo!, movie, MovieFrame, orbit!, replace_grid!,
        set_layer!, nlayers, add_label!, add_progress!, remove_annotation!, movie_annotations,
        clear!, profile_to_xyplot, xtime!, logscale!, xyinfo!, xynowcross!,
-       QtFigure, QtPoints, QtFV, QtImage, QtEmpty, QtXYPlot, rtp3d, shapenc, isoc2shapenc, shapenc2isoc,
-       gmtedit, mbgrid, cubegrid, cubegrid_all, tsushade, tsupbr, aqua_shade_image,
+       QtFigure, QtPoints, QtFV, QtImage, QtEmpty, QtXYPlot, QtGsView, rtp3d, shapenc, isoc2shapenc, shapenc2isoc,
+       gmtedit, gsview, mbgrid, cubegrid, cubegrid_all, tsushade, tsupbr, aqua_shade_image,
        TLE, Satellite, read_tle, propagate, propagate_ecef, subpoint, groundtrack,
        crs_select
 
@@ -397,13 +400,13 @@ end
 # iview_splash.hta are still on disk — no longer on this path.)
 function _ensure_desktop_shortcut()
 	pkgroot = normpath(joinpath(@__DIR__, ".."))
-	# _BIN_DIR (libgmtvtk.jl) is THE answer to "where did the binaries actually land" -- the
+	# _bin_dir() (libgmtvtk.jl) is THE answer to "where did the binaries actually land" -- the
 	# package's own deps/build on a dev checkout, SHARED_ROOT (<depot>/gmtvtk_runtime/deps/build)
 	# on a plain install, where deps/build.jl extracts the release. igmt ships beside the library
 	# in both layouts, so it is found by the same resolver rather than a second guess: deriving the
 	# path from @__DIR__ found nothing on every non-dev machine and this function silently did
 	# nothing there -- no desktop icon, no error.
-	exe = joinpath(_BIN_DIR, Sys.iswindows() ? "igmt.exe" : "igmt")
+	exe = joinpath(_bin_dir(), Sys.iswindows() ? "igmt.exe" : "igmt")
 	isfile(exe) || return
 	julia = joinpath(Sys.BINDIR, Sys.iswindows() ? "julia.exe" : "julia")
 	run(`$exe --install-shortcut --root=$pkgroot --julia=$julia`)

@@ -46,6 +46,12 @@ function _on_drop(scene::Ptr{Cvoid}, path::AbstractString)::Cvoid
 			ccall(_fn(:gmtvtk_load_session_h), Cvoid, (Ptr{Cvoid}, Cstring), scene, String(path))
 			return
 		end
+		# PostScript is a PAGE to look at, not data for this window: it opens in a PostScript viewer window
+		# of its own (GSview, gsview.jl), independent of this one.
+		if lowercase(splitext(path)[2]) in (".ps", ".eps")
+			gsview(String(path))
+			return
+		end
 		# An MGD77 cruise (legacy *.gmt binary or MGD77+ netCDF) is TRACK data to be EDITED, not a
 		# grid to be displayed: route it to the track editor, the SAME window Geophysics > Magnetics
 		# > gmtedit opens (SACRED_LAW.md -- one operation, one function). Recognised by CONTENT, so a

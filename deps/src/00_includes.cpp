@@ -201,6 +201,10 @@
 #include <vtkImageData.h>
 #include <vtkRectilinearGrid.h>
 #include <vtkRectilinearGridGeometryFilter.h>   // 88_volume.cpp: a volume's slice planes
+#include <vtkCutter.h>               // 88_volume.cpp: cut-mode slices (a .vts/.vtu volume)
+#include <vtkGradientFilter.h>       // 88_volume.cpp: a cut slice's relief normals
+#include <vtkCellTypes.h>            // 87_vtkio.cpp: is a cell 3-D (a solid mesh = a volume)
+#include <vtkCellDataToPointData.h>  // 87_vtkio.cpp: a volume carrying its values per cell
 #include <vtkContourFilter.h>        // gmtvtk_add_isosurface_h
 #include <vtkStructuredGrid.h>
 #include <vtkUnstructuredGrid.h>

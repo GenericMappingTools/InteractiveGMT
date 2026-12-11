@@ -40,6 +40,16 @@ Declare how to answer "how is this ground tiled?" for `name`. Called from the ow
 """
 _fp_register(name::String, fn::Function) = (_FP_PROVIDERS[name] = fn; nothing)
 
+# The picker's provider name -> what GMT.mosaic takes. "Wayback:<release>" (the Tiles Tool's Esri
+# Wayback entry, wayback.jl) becomes that release's provider object; every other name goes as it is.
+function _tiles_provider(prov::String)
+	startswith(prov, "Wayback:") || return prov
+	rel = something(tryparse(Int, prov[9:end]), 0)
+	rel > 0 || error("no Wayback release chosen: the list of releases could not be read from Esri " *
+	                 "(see the message above); pick the provider again to retry")
+	return _wb_provider(rel)
+end
+
 # Append one line to the picker's collapsible "Downloads info" console (gmtvtk_tiles_log). Best-effort.
 _tiles_log(dlg::Ptr{Cvoid}, msg::AbstractString) = (try
 	ccall(_fn(:gmtvtk_tiles_log), Cvoid, (Ptr{Cvoid}, Cstring), dlg, String(msg))
@@ -53,14 +63,23 @@ catch; end; nothing)
 # "mosaic ready WxH" pair, and route GMT.mosaic's per-tile notes via TILE_LOGGER. Returns the GMTimage.
 function _mosaic_logged(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, lon, lat, kw::Dict{Symbol,Any})
 	z = get(kw, :zoom, 0)
-	n = try
+	qt = try
 		lock(_TILE_LOCK) do                       # GMT is not reentrant: this counts through it too
-			q  = GMT.mosaic(lon, lat; quadonly=true, kw...)
-			qt = q isa Tuple ? q[1] : q
-			qt isa AbstractString ? 1 : length(qt)
+			q = GMT.mosaic(lon, lat; quadonly=true, kw...)
+			q isa Tuple ? q[1] : q
 		end
 	catch
-		0
+		String[]
+	end
+	n = qt isa AbstractString ? 1 : length(qt)
+	# A dated (Wayback) request: put each tile's real image in the release's cache folder first, from
+	# the shared STORE (wayback.jl), so the mosaic below reads them all from disk. The SAME quadkeys
+	# mosaic just listed, so the two can never disagree about which tiles are meant.
+	rel = _wb_rel(kw)
+	if rel > 0 && n > 0
+		n_new, n_shared = _wb_prepare!(dlg, qt isa AbstractString ? [qt] : qt, z, rel, String(get(kw, :cache, "")))
+		(n_new + n_shared > 0) &&
+			_tiles_log(dlg, "Wayback: $n_new new image(s) downloaded, $n_shared already stored from an earlier release")
 	end
 	# "needs N tile(s)", NOT "downloading N": this count is pure quadtree math and knows nothing about
 	# what is already on disk. Saying "downloading" here is what made a fully cached view announce a
@@ -107,14 +126,62 @@ function _on_tiles(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, cparams::Cstring)::Cvoid
 		# Field 3 is ONE zoom for "go"/"bg"; a list for "prefill" and a provider name for "footprints",
 		# neither of which is a number.
 		zoom  = (op == "go" || op == "bg") ? parse(Int, fld(3)) : 0
-		if op == "go"
+		gT = _ge_req(prov)                                 # >= 0: Google Earth history (gehistory.jl)
+		if op == "gedates"
+			# The Google Earth history date box for the view: the capture dates Google has there, at the
+			# level a GO from this zoom reads. Field 3 is the picker's zoom. Always answers (gehistory.jl).
+			z = something(tryparse(Int, fld(3)), 0)
+			_ge_push_dates(dlg, W, E, S, N, min(22, z + 2), cache)
+		elseif op == "go" && gT >= 0
+			# Google Earth's dated imagery: its own plate-carrée tiling, which GMT.mosaic does not know, is
+			# assembled by gehistory.jl, already in lon/lat. Mercator on request, like every provider.
+			fz = min(22, zoom + 2)
+			I, used = _ge_mosaic(dlg, W, E, S, N, fz, gT, cache)
+			merc && (I = lock(_TILE_LOCK) do
+				GMT.gdalwarp(I, ["-t_srs", "EPSG:3857"])
+			end)
+			_tiles_log(dlg, "mosaic ready ($(size(I.image, 2))×$(size(I.image, 1)) px)")
+			_tiles_log(dlg, "Imagery in this mosaic (capture date, tiles, provider):\n  " * join(_ge_used_lines(used), "\n  "))
+			box  = "($(round(W;digits=2))/$(round(E;digits=2))/$(round(S;digits=2))/$(round(N;digits=2)))"
+			_place_image_in_window(scene, I, "Google Earth " * (gT == 0 ? "latest" : _ge_datestr(gT)) * " " * box;
+			                       geographic = !merc)
+			try ccall(_fn(:gmtvtk_raise), Cvoid, (Ptr{Cvoid},), scene) catch end
+		elseif op == "bg" && gT >= 0
+			# The picker's background for the date asked (the date box has its own request, "gedates").
+			off = length(parts) >= 7 ? something(tryparse(Int, parts[7]), 3) : 3
+			I = first(_ge_mosaic(dlg, W, E, S, N, max(1, zoom - off), gT, cache))
+			png = joinpath(tempdir(), "igmt_tiles_bg_$(time_ns()).png")
+			_gmtwrite(png, I)
+			isempty(_LAST_BG[]) || rm(_LAST_BG[]; force=true)
+			_LAST_BG[] = png
+			r = I.range
+			ccall(_fn(:gmtvtk_tiles_set_bg), Cvoid,
+			      (Ptr{Cvoid}, Cstring, Cdouble, Cdouble, Cdouble, Cdouble),
+			      dlg, png, Float64(r[1]), Float64(r[2]), Float64(r[3]), Float64(r[4]))
+		elseif op == "prefill" && gT >= 0
+			_tiles_log(dlg, "prefill: not available for Google Earth history (its pictures are fetched per date at GO)")
+		elseif op == "go"
 			fz = min(22, zoom + 2)                         # final mosaic is two zoom levels FINER than the picker mesh
 			kw = Dict{Symbol,Any}(:zoom => fz)
-			isempty(prov)  || (kw[:provider] = prov)
+			isempty(prov)  || (kw[:provider] = _tiles_provider(prov))
 			isempty(cache) || (kw[:cache]    = cache)
 			merc && (kw[:merc] = true)
 			I = _mosaic_logged(scene, dlg, [W, E], [S, N], kw)
-			name = "Tiles ($(round(W;digits=2))/$(round(E;digits=2))/$(round(S;digits=2))/$(round(N;digits=2)))"
+			box  = "($(round(W;digits=2))/$(round(E;digits=2))/$(round(S;digits=2))/$(round(N;digits=2)))"
+			name = "Tiles " * box
+			rel  = _wb_rel(kw)
+			if rel > 0
+				# A dated mosaic is named by its release, and the console says what it REALLY shows: the
+				# capture date, sensor and resolution of every source under the box (the release date
+				# is only when Esri published it).
+				r = findfirst(x -> x.num == rel, _WB_RELEASES[])
+				name = "Wayback " * (r === nothing ? string(rel) : _WB_RELEASES[][r].date) * " " * box
+				info = try _wb_capture_info(rel, fz, W, E, S, N) catch e
+					_tiles_log(dlg, "Wayback: capture dates unavailable ($(sprint(showerror, e)))");  String[]
+				end
+				isempty(info) || _tiles_log(dlg, "Imagery in this mosaic (capture date, provider, sensor, resolution):\n  " *
+				                                 join(info, "\n  "))
+			end
 			# The mosaic goes into the iGMT window the Tiles Tool was opened from — ALWAYS, whatever that
 			# window already shows (user's order, 2026-12-07): it is the base map the window's other tools
 			# (Landsat, Sentinel-2 region selection…) then work on. It is a raster, so it owns its axes
@@ -131,7 +198,7 @@ function _on_tiles(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, cparams::Cstring)::Cvoid
 			off = length(parts) >= 7 ? something(tryparse(Int, parts[7]), 3) : 3
 			bz = max(1, zoom - off)
 			kw = Dict{Symbol,Any}(:zoom => bz)
-			isempty(prov)  || (kw[:provider] = prov)
+			isempty(prov)  || (kw[:provider] = _tiles_provider(prov))
 			isempty(cache) || (kw[:cache]    = cache)
 			I = _mosaic_logged(scene, dlg, [W, E], [S, N], kw)
 			png = joinpath(tempdir(), "igmt_tiles_bg_$(time_ns()).png")   # unique name -> never a stale reload
@@ -142,6 +209,12 @@ function _on_tiles(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, cparams::Cstring)::Cvoid
 			ccall(_fn(:gmtvtk_tiles_set_bg), Cvoid,
 			      (Ptr{Cvoid}, Cstring, Cdouble, Cdouble, Cdouble, Cdouble),
 			      dlg, png, Float64(r[1]), Float64(r[2]), Float64(r[3]), Float64(r[4]))
+		elseif op == "wbreleases"
+			# The Esri Wayback release list for the picker's release box: "number|date" per line, newest
+			# first. Field 5 is the cache, where the list itself is kept (wayback.jl).
+			rels = _wb_releases(_wb_cache_root(cache))
+			ccall(_fn(:gmtvtk_tiles_set_releases), Cvoid, (Ptr{Cvoid}, Cstring),
+			      dlg, join(("$(r.num)|$(r.date)" for r in rels), '\n'))
 		elseif op == "footprints"
 			# "how is the data under this region tiled?" — the map itself has no idea, and must not:
 			# it is meant to be reused by other tools. Field 3 is "<provider>:<argument>", and the
@@ -196,7 +269,7 @@ function _on_tiles(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, cparams::Cstring)::Cvoid
 					                "($((tx1-tx0+1)*(ty1-ty0+1)) tiles)")
 					for (a, b, c, d) in pieces
 						kw = Dict{Symbol,Any}(:zoom => z)
-						isempty(prov)  || (kw[:provider] = prov)
+						isempty(prov)  || (kw[:provider] = _tiles_provider(prov))
 						isempty(cache) || (kw[:cache]    = cache)
 						try
 							_mosaic_logged(scene, dlg, [x2lon(a), x2lon(b + 1)], [y2lat(d + 1), y2lat(c)], kw)

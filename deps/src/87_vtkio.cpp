@@ -50,8 +50,14 @@
 // What a VTK file turned into, ready to hand to an existing iGMT builder. Exactly one of the four
 // kinds is filled; `detail` is a short human description for the status bar.
 struct VtkIoLoad {
-	enum Kind { None = 0, Grid, Mesh, Lines, Points };
+	enum Kind { None = 0, Grid, Mesh, Lines, Points, Volume };
 	Kind kind = None;
+	// Volume: the dataset the volume layer is built on (vtkioAsVolume). `lattice` = a vtkRectilinearGrid
+	// with increasing axes carrying the values (its slices are node planes); otherwise any 3-D dataset,
+	// sliced by cut planes. `vval` is the one-component point array it is coloured by.
+	vtkSmartPointer<vtkDataSet> vds;
+	vtkSmartPointer<vtkDataArray> vval;
+	bool lattice = false;
 	// Grid
 	std::vector<float> z;
 	int    nx = 0, ny = 0;
@@ -296,6 +302,114 @@ static bool vtkioAsGrid(vtkDataSet *ds, VtkIoLoad &out) {
 	return true;
 }
 
+// The value a volume is coloured by: a ONE-component point array, the active scalars first, else the
+// first such array that is not a colour. Null = none.
+static vtkDataArray *vtkioVolumeValues(vtkDataSet *ds) {
+	vtkPointData *pd = ds ? ds->GetPointData() : nullptr;
+	if (!pd) return nullptr;
+	if (vtkDataArray *a = pd->GetScalars())
+		if (a->GetNumberOfComponents() == 1) return a;
+	for (int i = 0; i < pd->GetNumberOfArrays(); ++i)
+		if (vtkDataArray *a = pd->GetArray(i))
+			if (a->GetNumberOfComponents() == 1) return a;
+	return nullptr;
+}
+
+// Is an axis strictly increasing? A vtkRectilinearGrid slice plane is a node plane only when it is.
+static bool vtkioAxisIncreasing(vtkDataArray *c) {
+	if (!c || c->GetNumberOfTuples() < 2) return false;
+	for (vtkIdType i = 1; i < c->GetNumberOfTuples(); ++i)
+		if (!(c->GetTuple1(i) > c->GetTuple1(i - 1))) return false;
+	return true;
+}
+
+// Try to read `ds` as a 3-D VOLUME, to be shown as a volume layer with its three slice planes
+// (88_volume.cpp) instead of being reduced to its outer skin:
+//   * a LATTICE -- vtkImageData (axis-aligned, positive spacing) or vtkRectilinearGrid with three axes
+//     of >= 2 increasing nodes. The image's axes are written out as coordinates and its value array is
+//     SHARED, not copied: the volume reads the reader's own buffer.
+//   * anything else with 3-D cells (a curvilinear .vts, an unstructured .vtu, a rotated image): sliced by
+//     axis-aligned CUT planes, values interpolated on the cut, nothing resampled.
+// The values are a one-component POINT array; a volume that only carries cell values gets them as point
+// values first (vtkCellDataToPointData, VTK's own averaging -- a cut interpolates point values).
+// false = not a volume (2-D, no 3-D cells, or no value to colour by) -> the caller's skin path.
+static bool vtkioAsVolume(vtkDataSet *ds, VtkIoLoad &out) {
+	if (!ds || vtkPolyData::SafeDownCast(ds) || ds->GetNumberOfCells() == 0) return false;
+	int dims[3] = { 0, 0, 0 };
+	vtkImageData *im = vtkImageData::SafeDownCast(ds);
+	vtkRectilinearGrid *rg = vtkRectilinearGrid::SafeDownCast(ds);
+	vtkStructuredGrid *sg = vtkStructuredGrid::SafeDownCast(ds);
+	if (im) im->GetDimensions(dims);
+	else if (rg) rg->GetDimensions(dims);
+	else if (sg) sg->GetDimensions(dims);
+	if (im || rg || sg) {
+		if (dims[0] < 2 || dims[1] < 2 || dims[2] < 2) return false;
+	}
+	else {
+		bool solid = false;                       // an unstructured dataset: any 3-D cell makes it a volume
+		for (vtkIdType i = 0; i < ds->GetNumberOfCells() && !solid; ++i)
+			solid = vtkCellTypes::GetDimension((unsigned char)ds->GetCellType(i)) == 3;
+		if (!solid) return false;
+	}
+	vtkSmartPointer<vtkDataSet> src = ds;
+	vtkDataArray *val = vtkioVolumeValues(ds);
+	if (!val) {
+		vtkCellData *cd = ds->GetCellData();
+		bool any = false;
+		for (int i = 0; cd && i < cd->GetNumberOfArrays() && !any; ++i)
+			any = cd->GetArray(i) && cd->GetArray(i)->GetNumberOfComponents() == 1;
+		if (!any) return false;
+		vtkNew<vtkCellDataToPointData> c2p;
+		c2p->SetInputData(ds);
+		c2p->Update();
+		src = vtkDataSet::SafeDownCast(c2p->GetOutputDataObject(0));
+		val = vtkioVolumeValues(src);
+		if (!val) return false;
+		im = vtkImageData::SafeDownCast(src);
+		rg = vtkRectilinearGrid::SafeDownCast(src);
+	}
+	src->GetPointData()->SetScalars(val);         // THE value: the one the cut interpolates and colours by
+	out.kind = VtkIoLoad::Volume;
+	out.vval = val;
+	double sp[3] = { 1, 1, 1 };
+	if (im) im->GetSpacing(sp);
+	const bool imLattice = im && sp[0] > 0 && sp[1] > 0 && sp[2] > 0 &&
+	                       (!im->GetDirectionMatrix() || im->GetDirectionMatrix()->IsIdentity());
+	const bool rgLattice = rg && vtkioAxisIncreasing(rg->GetXCoordinates()) &&
+	                       vtkioAxisIncreasing(rg->GetYCoordinates()) && vtkioAxisIncreasing(rg->GetZCoordinates());
+	if (imLattice) {
+		double org[3];
+		im->GetOrigin(org);
+		auto lat = vtkSmartPointer<vtkRectilinearGrid>::New();
+		lat->SetDimensions(dims);
+		vtkNew<vtkDoubleArray> ax[3];
+		for (int a = 0; a < 3; ++a) {
+			for (int i = 0; i < dims[a]; ++i) ax[a]->InsertNextValue(org[a] + i * sp[a]);
+		}
+		lat->SetXCoordinates(ax[0]);  lat->SetYCoordinates(ax[1]);  lat->SetZCoordinates(ax[2]);
+		lat->GetPointData()->SetScalars(val);         // the reader's own array: same point order (x fastest)
+		out.vds = lat;
+		out.lattice = true;
+	}
+	else if (rgLattice) {
+		out.vds = rg;
+		out.lattice = true;
+	}
+	else {
+		out.vds = src;
+		out.lattice = false;
+	}
+	double b[6];
+	out.vds->GetBounds(b);
+	out.x0 = b[0]; out.x1 = b[1]; out.y0 = b[2]; out.y1 = b[3]; out.z0 = b[4]; out.z1 = b[5];
+	out.detail = QString("%1 volume, %2 points, value \"%3\"%4")
+	             .arg(QString::fromLatin1(ds->GetClassName()))
+	             .arg((long long)ds->GetNumberOfPoints())
+	             .arg(val->GetName() ? val->GetName() : "(unnamed)")
+	             .arg(out.lattice ? "" : ", sliced by cut planes").toStdString();
+	return true;
+}
+
 // Reduce any dataset to the polydata every mesh/line/point path speaks. A polydata passes through
 // (triangulated only when it carries strips, which the flat sides/indices encoding cannot express).
 static vtkSmartPointer<vtkPolyData> vtkioAsPolyData(vtkDataSet *ds) {
@@ -481,6 +595,10 @@ static bool vtkioLoad(const std::string &path, VtkIoLoad &out, std::string &err)
 	                         : QString(merged ? " (%1 blocks merged)" : " (block 1 of %1)")
 	                           .arg(nblocks).toStdString();
 	if (!yUp && vtkioAsGrid(ds, out)) {           // a Y-up SCENE is never an iGMT grid
+		out.detail += blocks;
+		return true;
+	}
+	if (!yUp && !merged && vtkioAsVolume(ds, out)) {   // a 3-D volume: its slices, not its skin
 		out.detail += blocks;
 		return true;
 	}

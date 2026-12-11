@@ -18,6 +18,12 @@
 	@test f["EventID"] == "1000 (Application Error)"
 	g = Dict(CR._crash_event_fields(plain))
 	@test g["AppName"] == "julia.exe" && g["EventID"] == "1002 (Application Hang)"
+	# Windows reuses pids: a record OLDER than the session is another process's, never this one's
+	# (a 2-day-old Qt6Core crash was attached to a session that never crashed, 2026-12-10)
+	old = replace(named, "<System>" => "<System><TimeCreated SystemTime='2026-12-08T23:40:59.1409746Z'/>")
+	began = CR.GMT.Dates.datetime2unix(CR.GMT.Dates.DateTime("2026-12-10T21:30:51"))
+	@test CR._crash_event_for([old], 8000, began) === nothing
+	@test CR._crash_event_for([old], 8000, began - 3 * 86400) == old   # the session it really belongs to
 end
 
 @testitem "crash report: home paths scrubbed in every spelling" tags=[:unit, :fast] begin
@@ -118,7 +124,7 @@ end
 			# a fault in JIT code on a worker thread (the Grid calculator's kernel runs there)
 			ARGS[1] == "jit" && fetch(Threads.@spawn unsafe_load(Ptr{Int}(16)))
 			""")
-		path = join(unique([CR._VTK_BIN, CR._QT_BIN, dirname(dll), ENV["PATH"]]), ';')
+		path = join(unique([CR._toolchain_dirs(dirname(dll))[1:2]..., dirname(dll), ENV["PATH"]]), ';')
 		mkpath(sess)
 		p = run(pipeline(ignorestatus(addenv(`$(Base.julia_cmd()) --startup-file=no $script crash`, "PATH" => path));
 		                 stdout = devnull, stderr = devnull))

@@ -1381,12 +1381,12 @@ end
 # The cache is also the ANSWER TO BEING RATE-LIMITED: when a fetch fails, a stale copy is used and
 # the user is told how old it is. A failed download with a perfectly good yesterday's file on disk
 # helps nobody.
-const _TLE_CACHE_DIR = joinpath(tempdir(), "iGMT_tle")
+_tle_cache_dir() = joinpath(tempdir(), "iGMT_tle")    # a function: a const would freeze the PRECOMPILING process's TMP
 const _TLE_CACHE_SECS = 2 * 3600.0
 
 # One file per URL, named by a hash of it — a URL is not a filename (query strings, '?', '&', '/').
 _tle_cache_file(url::String)::String =
-	joinpath(_TLE_CACHE_DIR, string(hash(url), base = 16) * ".tle")
+	joinpath(_tle_cache_dir(), string(hash(url), base = 16) * ".tle")
 
 """
 The text of `url`, from the cache when the copy there is younger than `_TLE_CACHE_SECS`, otherwise
@@ -1406,7 +1406,7 @@ function _tle_fetch(url::String)::String
 		# and caching one would keep serving the failure for two hours.
 		if occursin(r"(?m)^1 \d{5}", txt)
 			try
-				mkpath(_TLE_CACHE_DIR)
+				mkpath(_tle_cache_dir())
 				write(f, txt)
 			catch                       # a cache that cannot be written is not a reason to fail
 			end

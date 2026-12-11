@@ -4468,16 +4468,93 @@ GMTVTK_API int gmtvtk_notebook_open_h(void *handle) {
 	return 1;
 }
 
-// Drive window `handle`'s notebook (tests). `text`: the argument of the action; `out`: what it reads.
-//  0 = put `text` in the editor (unmodified state), 1 = run the cell holding line `atoi(text)` (1-based)
-//  as its ▶ does, 2 = Run all, 3 = copy the CONSOLE's text into `out`, 4 = copy the EDITOR's text,
-//  5 = the window's X (parks), 6 = destroy it (the parked row's Delete), 7 = Shift+Enter with the
-//  cursor on line `atoi(text)`, then return the cursor's line (1-based).
-// Returns 1 (action 7: the line; 3/4: the byte length), -1 with no notebook for that window.
+// Drive window `handle`'s notebook (tests). `text`: the argument of the action (k = a 1-based cell
+// number); `out`: what it reads.
+//  0 = the cells of the .jl text `text` (clean state), 1 = run cell k as its ▶ does (1 ran, 0 nothing to
+//  run), 2 = Run all, 3 = cell k's output text into `out`, 4 = the notebook as .jl text into `out`,
+//  5 = the window's X (parks), 6 = destroy it (the parked row's Delete), 7 = Shift+Enter in cell k, then
+//  the selected cell's number, 8 = the cell count, 9 = cell k's figure count, 10 = cell k's "In [n]"
+//  number (0 = not run), 11 = save to file `text` (.ipynb or .jl), 12 = open file `text`, 13 = move cell
+//  k down, 14 = delete cell k, 15 = did cell k fail (1/0), 16 = is cell k a RENDERED text cell (1/0),
+//  17 = the selected cell's number.
+// Returns 1 (or the number asked for; 3/4: the byte length), 0 on failure, -1 with no notebook.
 GMTVTK_API int gmtvtk_notebook_test(void *handle, int action, const char *text, char *out, int cap) {
 	auto it = g_notebooks.find(static_cast<Scene *>(handle));
 	if (it == g_notebooks.end()) return -1;
 	NotebookWin *nb = it->second;
+	const QString arg = QString::fromUtf8(text ? text : "");
+	const int k = arg.toInt() - 1;
+	const bool okK = k >= 0 && k < (int)nb->cells.size();
+	auto copyOut = [out, cap](const QString &t) {
+		const QByteArray b = t.toUtf8();
+		if (out && cap > 0) {
+			const int n = std::min((int)b.size(), cap - 1);
+			memcpy(out, b.constData(), (size_t)n);
+			out[n] = '\0';
+		}
+		return (int)b.size();
+	};
+	switch (action) {
+	case 0:
+		nb->fromJl(arg);
+		nb->setClean();
+		return 1;
+	case 1: return okK && nb->runCell(k) ? 1 : 0;
+	case 2: nb->runAll(); QApplication::processEvents(); return 1;
+	case 3: return okK ? copyOut(nb->cells[k]->outText) : 0;
+	case 4: return copyOut(nb->toJl());
+	case 5:
+		nb->close();
+		QApplication::processEvents();
+		return 1;
+	case 6:
+		nb->reallyClose = true;
+		nb->setClean();
+		nb->close();
+		QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+		return 1;
+	case 7: {
+		if (!okK) return 0;
+		QKeyEvent ev(QEvent::KeyPress, Qt::Key_Return, Qt::ShiftModifier);
+		QApplication::sendEvent(nb->cells[k]->ed, &ev);
+		QApplication::processEvents();
+		return nb->cur + 1;
+	}
+	case 8:  return (int)nb->cells.size();
+	case 9:  return okK ? (int)nb->cells[k]->figs.size() : 0;
+	case 10: return okK ? nb->cells[k]->execCount : 0;
+	case 11: return nb->writeTo(arg, true) ? 1 : 0;
+	case 12: return nb->loadFile(arg, true) ? 1 : 0;
+	case 13: nb->moveCell(k, +1); return 1;
+	case 14: nb->removeCell(k); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); return 1;
+	case 15: return okK && nb->cells[k]->outErr ? 1 : 0;
+	case 16: return okK && nb->cells[k]->md && !nb->cells[k]->editing ? 1 : 0;
+	case 17: return nb->cur + 1;
+	default: break;
+	}
+	return 0;
+}
+
+// Tools > Notebook > Basic (86_notebook_basic.cpp), opened from viewer window `handle` as its menu entry
+// does. 1 = open.
+GMTVTK_API int gmtvtk_notebook_basic_open_h(void *handle) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (!sceneAlive(s)) return 0;
+	notebookBasicOpen(s);
+	return 1;
+}
+
+// Drive window `handle`'s basic notebook (tests). `text`: the argument of the action; `out`: what it reads.
+//  0 = put `text` in the editor (unmodified state), 1 = run the cell holding line `atoi(text)` (1-based)
+//  as its ▶ does, 2 = Run all, 3 = copy the CONSOLE's text into `out`, 4 = copy the EDITOR's text,
+//  5 = the window's X (parks), 6 = destroy it (the parked row's Delete), 7 = Shift+Enter with the
+//  cursor on line `atoi(text)`, then return the cursor's line (1-based), 8 = how many figures the Figures
+//  pane holds (0 when it is hidden).
+// Returns 1 (action 7: the line; 3/4: the byte length; 8: the count), -1 with no basic notebook for that window.
+GMTVTK_API int gmtvtk_notebook_basic_test(void *handle, int action, const char *text, char *out, int cap) {
+	auto it = g_notebooksBasic.find(static_cast<Scene *>(handle));
+	if (it == g_notebooksBasic.end()) return -1;
+	NotebookBasicWin *nb = it->second;
 	const QString arg = QString::fromUtf8(text ? text : "");
 	auto copyOut = [out, cap](const QString &t) {
 		const QByteArray b = t.toUtf8();
@@ -4514,9 +4591,22 @@ GMTVTK_API int gmtvtk_notebook_test(void *handle, int action, const char *text, 
 		QApplication::sendEvent(nb->ed, &ev);
 		return nb->ed->textCursor().blockNumber() + 1;
 	}
+	case 8: return nb->figArea->isHidden() ? 0 : (int)nb->figs.size();
 	default: break;
 	}
 	return 0;
+}
+
+// Is window `handle`'s basic notebook parked? 1 = yes, 0 = no, -1 = no basic notebook (tests).
+GMTVTK_API int gmtvtk_notebook_basic_parked_test(void *handle) {
+	Scene *s = static_cast<Scene *>(handle);
+	auto it = g_notebooksBasic.find(s);
+	if (it == g_notebooksBasic.end()) return -1;
+	bool row = false;
+	if (sceneAlive(s))
+		for (auto &pt : s->parkedTools)
+			if (pt.win == it->second) row = true;
+	return (!it->second->isVisible() && row) ? 1 : 0;
 }
 
 // Is window `handle`'s notebook parked (hidden, with its row in Scene Objects)? 1 = yes, 0 = no,
@@ -4644,6 +4734,77 @@ GMTVTK_API void gmtvtk_tiles_log(void *dlg, const char *msg) {
 	// this pointer is dead memory, so the host must be looked up, never merely null-checked.
 	if (!msg || !TilesBgHost::alive(dlg)) return;
 	reinterpret_cast<TilesBgHost*>(dlg)->logDownload(QString::fromUtf8(msg));
+}
+
+// Answer to op "wbreleases": the Esri World Imagery Wayback releases for the Tiles Tool's release box,
+// newest first, one "number|yyyy-mm-dd" per line. Only the Tiles Tool asks, so any other host drops it.
+GMTVTK_API void gmtvtk_tiles_set_releases(void *dlg, const char *list) {
+	if (!list || !TilesBgHost::alive(dlg)) return;
+	if (auto *p = dynamic_cast<TilesPicker *>(reinterpret_cast<TilesBgHost *>(dlg)))
+		p->setReleases(QString::fromUtf8(list));
+}
+
+// Drive window `handle`'s Tiles Tool (tests). `text`: the action's argument; `out`: what it reads.
+//  0 = open it (Tools > Tiles Tool), 1 = pick provider `text` in its box (as a user does: the background
+//  and, for a dated provider, its date box follow), 2 = focus on "W/E/S/N" (the Geocoder's door: view
+//  zoomed, tiles selected) and fetch its background, 3 = the date box as "data|label" lines into `out`,
+//  4 = pick date-box entry `atoi(text)` (0-based), 5 = GO, 6 = the Downloads info text into `out`,
+//  7 = hand the date box the list `text` (as a refresh does), 8 = the chosen entry's data.
+// Returns 1 (3/6: the byte length), 0 on failure, -1 with no Tiles Tool for that window.
+GMTVTK_API int gmtvtk_tiles_test(void *handle, int action, const char *text, char *out, int cap) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (action == 0) return tilesToolShow(s) ? 1 : 0;
+	auto it = g_tilesDlgs.find(s);
+	if (it == g_tilesDlgs.end()) return -1;
+	TilesPicker *p = it->second;
+	const QString arg = QString::fromUtf8(text ? text : "");
+	auto copyOut = [out, cap](const QString &t) {
+		const QByteArray b = t.toUtf8();
+		if (out && cap > 0) {
+			const int n = std::min((int)b.size(), cap - 1);
+			memcpy(out, b.constData(), (size_t)n);
+			out[n] = '\0';
+		}
+		return (int)b.size();
+	};
+	switch (action) {
+	case 1: {
+		const int k = p->cboProvider->findText(arg);
+		if (k < 0) return 0;
+		p->cboProvider->setCurrentIndex(k);
+		QApplication::processEvents();
+		return 1;
+	}
+	case 2: {
+		const QStringList f = arg.split('/');
+		if (f.size() != 4) return 0;
+		p->focusBox(f[0].toDouble(), f[1].toDouble(), f[2].toDouble(), f[3].toDouble());
+		p->bgTimer->stop();
+		p->requestBg();                              // what the view change's timer runs
+		p->requestDates();
+		QApplication::processEvents();
+		return 1;
+	}
+	case 3: {
+		QStringList l;
+		for (int i = 0; i < p->cboRelease->count(); ++i)
+			l << QString("%1|%2").arg(p->cboRelease->itemData(i).toInt()).arg(p->cboRelease->itemText(i));
+		return copyOut(l.join('\n'));
+	}
+	case 4: {
+		const int k = arg.toInt();
+		if (k < 0 || k >= p->cboRelease->count()) return 0;
+		p->cboRelease->setCurrentIndex(k);
+		QApplication::processEvents();
+		return 1;
+	}
+	case 5: p->testGo(); QApplication::processEvents(); return 1;
+	case 6: return copyOut(p->dlLog->toPlainText());
+	case 7: p->setReleases(arg); return 1;           // a refreshed list arrives (as gmtvtk_tiles_set_releases)
+	case 8: return p->cboRelease->currentData().toInt();   // the date / release now chosen
+	default: break;
+	}
+	return 0;
 }
 
 // Answer to op "footprints": how the data under the picked region is tiled. `rects` is 4*n doubles
@@ -11156,6 +11317,22 @@ GMTVTK_API int gmtvtk_objrow_hasdbl_test(void *handle, const char *label) {
 	return -1;
 }
 
+// test hook: grab iGMT window `handle` (a Scene*, from the production library) WHOLE -- docks included -- as
+// a PNG. 1 = written.
+GMTVTK_API int gmtvtk_scene_window_grab_test(void *handle, const char *path) {
+	Scene *s = static_cast<Scene *>(handle);
+	if (!s || !s->win || !path) return 0;
+	QApplication::processEvents();
+	return s->win->grab().save(QString::fromUtf8(path), "PNG") ? 1 : 0;
+}
+
+// test hook: the whole primary screen, as the user sees it, as a PNG. 1 = written.
+GMTVTK_API int gmtvtk_screen_grab_test(const char *path) {
+	QApplication::processEvents();
+	QScreen *sc = QGuiApplication::primaryScreen();
+	return (sc && path && sc->grabWindow(0).save(QString::fromUtf8(path), "PNG")) ? 1 : 0;
+}
+
 // test hook: grab a PT picker (Cartas Militares / LIDAR2011) by its window title, so a test -- or a
 // pair of eyes -- can SEE what the tile mesh actually paints (the sheet numbers, the selection, the
 // background placement) instead of trusting the paint code. Returns 1 when a window with that title
@@ -17421,6 +17598,8 @@ GMTVTK_API int gmtvtk_add_isosurface_h(void *handle, const float *cube, int nx, 
 // VTK keeps a copy. `cz`/`crgb`/`ncolor` are the CPT nodes (makeGridCTF: NaN colour by construction).
 // `label` is the quantity ("dvs (%)"). Starts HIDDEN, like every added layer: the caller's
 // gmtvtk_show_new_element_h puts it on screen. Returns 1 / 0.
+static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataArray *val,
+                          const double *cz, const double *crgb, int ncolor, int geog, const char *name);
 GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny, int nz,
                                    const double *xc, const double *yc, const double *zc,
                                    const double *cz, const double *crgb, int ncolor,
@@ -17454,6 +17633,21 @@ GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny,
 	// All three through the middle: a depth slice at the top would lid the box and hide the other two.
 	vol->at[0] = nx / 2;  vol->at[1] = ny / 2;  vol->at[2] = nz / 2;
 	vol->label = label ? label : "";
+	return volumeAddLayer(s, vol, val, cz, crgb, ncolor, geog, name);
+}
+
+// THE volume layer builder: `vol` (its rectilinear frame `rg`, and in cut mode its dataset `ds`) made
+// into a window layer -- palette, actor, own frame, own colour bar, own axes. Every volume, whatever
+// door it came in by (an Earth model or a cube from the host, gmtvtk_add_volume_h; a VTK file,
+// gmtvtk_open_vtk_h), is built HERE (SACRED_LAW.md: one element kind, one builder). `val` is the value
+// array the slices are coloured by. Starts HIDDEN: the caller adopts it. Returns 1 / 0.
+static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataArray *val,
+                          const double *cz, const double *crgb, int ncolor, int geog, const char *name) {
+	if (!sceneAlive(s) || !vol || !vol->rg || !val) return 0;
+	// The layer's frame: the box of what it is built on (the lattice's node box; in cut mode the
+	// dataset's bounds, which the slider positions lie inside).
+	double fb[6];
+	(vol->ds ? static_cast<vtkDataSet *>(vol->ds) : static_cast<vtkDataSet *>(vol->rg))->GetBounds(fb);
 
 	double vr[2] = { 0.0, 1.0 };
 	val->GetRange(vr);                                     // NaN-skipping
@@ -17487,8 +17681,8 @@ GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny,
 	// ITS OWN FRAME, as a grid's: the node box and the depth range. That is what its own vertical
 	// normaliser (sceneZRefForExtra) is measured from, so km of depth stand in proportion to degrees
 	// of footprint instead of being drawn as raw numbers.
-	ex.gx0 = xc[0];  ex.gx1 = xc[nx - 1];  ex.gy0 = yc[0];  ex.gy1 = yc[ny - 1];
-	ex.zmin = zc[0];  ex.zmax = zc[nz - 1];
+	ex.gx0 = fb[0];  ex.gx1 = fb[1];  ex.gy0 = fb[2];  ex.gy1 = fb[3];
+	ex.zmin = fb[4];  ex.zmax = fb[5];
 	// ITS OWN COLOUR BAR, as a grid's: the lut it is coloured with and the CPT nodes the bar reads its
 	// range from (refreshGridColorbar), labelled with the quantity along the bar and the unit on top
 	// ("dvs (%)" -> "dvs" / "%"). resolveActiveGrid hands the one bar on screen to the active layer.
@@ -17522,7 +17716,7 @@ GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny,
 	s->extras.push_back(ex);
 	{
 		ExtraObj &ne = s->extras.back();                   // its OWN axes: the model's node box
-		axesSetFrame(ne.ax, xc[0], xc[nx - 1], yc[0], yc[ny - 1], zc[0], zc[nz - 1], ne.geog);
+		axesSetFrame(ne.ax, fb[0], fb[1], fb[2], fb[3], fb[4], fb[5], ne.geog);
 		axesBuild(s, ne.ax, true);
 	}
 	// AN EMPTY LAUNCHER has no 3-D view to go back to: the one it keeps (sav_*) was primed for its 1x1
@@ -17532,11 +17726,11 @@ GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny,
 	// the user), 35 degrees up, far enough back to take the whole box in -- at the scale the adopt is
 	// about to give this layer (x: cos(mid-lat)).
 	if (s->emptyStart && s->flat2d) {
-		const double xf = geog ? std::max(1e-6, std::cos(0.5 * (yc[0] + yc[ny - 1]) * vtkMath::Pi() / 180.0)) : 1.0;
-		const double H  = std::max(std::fabs(xc[nx - 1] - xc[0]) * xf, std::fabs(yc[ny - 1] - yc[0]));
-		const double zs = std::fabs(zc[nz - 1] - zc[0]);
+		const double xf = geog ? std::max(1e-6, std::cos(0.5 * (fb[2] + fb[3]) * vtkMath::Pi() / 180.0)) : 1.0;
+		const double H  = std::max(std::fabs(fb[1] - fb[0]) * xf, std::fabs(fb[3] - fb[2]));
+		const double zs = std::fabs(fb[5] - fb[4]);
 		const double zf = ((zs > 0.0 && H > 0.0) ? kVEReference * H / zs : 1.0) * s->extras.back().ve;
-		const double f[3] = { 0.5 * (xc[0] + xc[nx - 1]) * xf, 0.5 * (yc[0] + yc[ny - 1]), 0.5 * (zc[0] + zc[nz - 1]) * zf };
+		const double f[3] = { 0.5 * (fb[0] + fb[1]) * xf, 0.5 * (fb[2] + fb[3]), 0.5 * (fb[4] + fb[5]) * zf };
 		const double el = 35.0 * vtkMath::Pi() / 180.0, dist = 3.0 * H;
 		for (int i = 0; i < 3; i++) s->sav_foc[i] = f[i];
 		const double h = dist * std::cos(el) / std::sqrt(2.0);
@@ -17550,7 +17744,7 @@ GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny,
 		// are -- they are what keeps its hidden placeholder plane OUT of Scene Objects. Clearing them
 		// put that plane up as a phantom "Surface" row no tool could find. The window already counts as
 		// holding data through the volume extra itself (sceneHasGrid).
-		s->x0 = xc[0];  s->x1 = xc[nx - 1];  s->y0 = yc[0];  s->y1 = yc[ny - 1];
+		s->x0 = fb[0];  s->x1 = fb[1];  s->y0 = fb[2];  s->y1 = fb[3];
 	}
 	applyGridStacking(s);
 	rebuildSceneObjects(s);
@@ -17565,6 +17759,23 @@ GMTVTK_API int gmtvtk_volume_slices_h(void *handle, const char *name) {
 	if (!sceneAlive(s) || !name) return 0;
 	for (auto &e : s->extras)
 		if (e.vol && e.name == name) { volumeSlicesOpen(s, e); return 1; }   // opens, or re-aims the window's one
+	return 0;
+}
+
+// Name the vertical axis of the volume layer `name`, as its slices dialog shows it: `zname` ("Time",
+// "Level", "Depth"), `zunit` ("days", "km", ""), `zdown` != 0 = the axis is a depth (z = -depth, shown
+// as the depth). Without this call a volume shows z as an Earth model's depth in km. Call it before
+// gmtvtk_volume_slices_h opens the dialog. Returns 1, 0 when there is no such volume.
+GMTVTK_API int gmtvtk_volume_zaxis_h(void *handle, const char *name, const char *zname, const char *zunit, int zdown) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &e : s->extras)
+		if (e.vol && e.name == name) {
+			e.vol->zname = (zname && zname[0]) ? zname : "Z";
+			e.vol->zunit = zunit ? zunit : "";
+			e.vol->zdown = zdown != 0;
+			return 1;
+		}
 	return 0;
 }
 
@@ -18502,6 +18713,41 @@ GMTVTK_API int gmtvtk_open_vtk_h(void *handle, const char *path, const char *nam
 	// file held a grid (category 0) or a mesh / vector dataset (category 2).
 	gmtvtk_add_recent(QFileInfo(QString::fromUtf8(path)).absoluteFilePath().toUtf8().constData(),
 	                  L.kind == VtkIoLoad::Grid ? 0 : 2);
+
+	// A 3-D VOLUME (.vti/.vtr, a solid .vts/.vtu, a 3-D legacy .vtk) is a volume layer with its three
+	// slice planes and the slices dialog, as an Earth model is -- THE volume builder (volumeAddLayer),
+	// never its outer skin. A lattice slices by node planes; anything else by cut planes, whose slider
+	// positions are spread evenly over the dataset's box.
+	if (L.kind == VtkIoLoad::Volume) {
+		auto vol = std::make_shared<VolumeSlices>();
+		if (L.lattice) {
+			vol->rg = vtkRectilinearGrid::SafeDownCast(L.vds);
+			if (!vol->rg) return fail("the volume could not be read as a lattice");
+			vol->rg->GetDimensions(vol->n);
+		}
+		else {
+			const int N = 101;
+			vol->ds = L.vds;
+			vol->rg = vtkSmartPointer<vtkRectilinearGrid>::New();
+			const double lo[3] = { L.x0, L.y0, L.z0 }, hi[3] = { L.x1, L.y1, L.z1 };
+			vtkNew<vtkDoubleArray> pos[3];
+			for (int a = 0; a < 3; a++)
+				for (int i = 0; i < N; i++) pos[a]->InsertNextValue(lo[a] + (i + 0.5) * (hi[a] - lo[a]) / N);
+			vol->rg->SetDimensions(N, N, N);
+			vol->rg->SetXCoordinates(pos[0]);  vol->rg->SetYCoordinates(pos[1]);  vol->rg->SetZCoordinates(pos[2]);
+			vol->n[0] = vol->n[1] = vol->n[2] = N;
+		}
+		for (int a = 0; a < 3; a++) vol->at[a] = vol->n[a] / 2;
+		vol->label = (L.vval && L.vval->GetName()) ? L.vval->GetName() : "";
+		vol->zname = "Z";  vol->zunit = "";  vol->zdown = false;      // a VTK model's z is a z, not a depth
+		if (!volumeAddLayer(s, vol, L.vval, nullptr, nullptr, 0, /*geog=*/0, nm))
+			return fail("the volume could not be added to the window");
+		const std::string vname = s->extras.back().name;
+		// SACRED_LAW.md raster-own-axes law: its own axes, unconditionally -- then its slices dialog.
+		gmtvtk_show_new_element_h(handle, vname.c_str(), L.x0, L.x1, L.y0, L.y1, L.z0, L.z1, 1, 0);
+		gmtvtk_volume_slices_h(handle, vname.c_str());
+		return 1;
+	}
 
 	if (L.kind == VtkIoLoad::Grid) {
 		const int ok = promote
@@ -19853,5 +20099,57 @@ GMTVTK_API void gmtvtk_xyplot_set_new_callback(JuliaXYNewFn fn) {
 // C++ AND registers the Julia mirror via the new-window callback). Returns the XYPlot *handle.
 GMTVTK_API void *gmtvtk_open_xyplot_from_host(void) {
 	return xyOpenBlankFromHost();
+}
+
+
+// ============================================================================
+//  GSview — the PostScript viewer (87_gsview.cpp): Ghostscript's display device
+//  drawing in-process, the way gs / gswin64 show a page, always in a window of
+//  its own (never docked in an iGMT window). Its opaque handle is a GsView*
+//  (NOT a Scene*).
+// ============================================================================
+
+// The Ghostscript library to load (the host passes GMT.gslib). Loaded on the first render.
+GMTVTK_API void gmtvtk_gsview_set_lib(const char *path) {
+	if (path && !g_gs.tried)
+		g_gsLibPath = path;
+}
+
+// Open a viewer in a window of its own (non-blocking; pump gmtvtk_process_events). Returns the GsView*.
+GMTVTK_API void *gmtvtk_gsview_open(const char *title) {
+	return buildGsView(title);
+}
+
+// Give the viewer its PostScript: `append` = 0 replaces the program, 1 adds `len` bytes to its end.
+// Renders at once, on the viewer's own Ghostscript thread. Returns 1, or 0 for a closed viewer.
+GMTVTK_API int gmtvtk_gsview_set_ps(void *handle, const char *buf, long long len, int append) {
+	GsView *v = static_cast<GsView*>(handle);
+	if (!gsvAlive(v))
+		return 0;
+	gsvSetPS(v, buf, len, append != 0);
+	return 1;
+}
+
+// Is a viewer handle still live? 1 = yes, 0 = closed/invalid.
+GMTVTK_API int gmtvtk_gsview_is_alive(void *handle) {
+	return gsvAlive(static_cast<GsView*>(handle)) ? 1 : 0;
+}
+
+// Close a viewer's window.
+GMTVTK_API void gmtvtk_gsview_close(void *handle) {
+	GsView *v = static_cast<GsView*>(handle);
+	if (gsvAlive(v) && v->root) v->root->close();
+}
+
+// Bring a viewer's window into view.
+GMTVTK_API void gmtvtk_gsview_raise(void *handle) {
+	GsView *v = static_cast<GsView*>(handle);
+	if (gsvAlive(v) && v->root) gsvRaise(v);
+}
+
+// The viewer window's title.
+GMTVTK_API void gmtvtk_gsview_set_title(void *handle, const char *title) {
+	GsView *v = static_cast<GsView*>(handle);
+	if (gsvAlive(v) && v->root && title) v->root->setWindowTitle(QString::fromUtf8(title));
 }
 

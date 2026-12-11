@@ -54,13 +54,72 @@ static void volumeSliceNormals(const VolumeSlices &v, int a, vtkPolyData *sp) {
 	sp->GetPointData()->SetNormals(nrm);
 }
 
+// The same relief normals for a CUT slice (cut mode: the plane's points are wherever the cut crossed the
+// cells, not a lattice). The value field's gradient over the cut polygons (vtkGradientFilter) gives
+// dv/du and dv/dw in world units; times the slider's own step along u and w they are the per-step
+// differences the lattice version takes between neighbouring nodes, so both modes shade alike.
+static void volumeCutNormals(const VolumeSlices &v, int a, vtkPolyData *sp) {
+	if (!sp || sp->GetNumberOfPoints() == 0 || !sp->GetPointData()->GetScalars()) return;
+	const int au = (a == 0) ? 1 : 0, aw = (a == 2) ? 1 : 2;
+	vtkDataArray *cu = (au == 0) ? v.rg->GetXCoordinates() : v.rg->GetYCoordinates();
+	vtkDataArray *cw = (aw == 1) ? v.rg->GetYCoordinates() : v.rg->GetZCoordinates();
+	const int nu = v.n[au], nw = v.n[aw];
+	if (nu < 2 || nw < 2) return;
+	const double du = (cu->GetTuple1(nu - 1) - cu->GetTuple1(0)) / (nu - 1);
+	const double dw = (cw->GetTuple1(nw - 1) - cw->GetTuple1(0)) / (nw - 1);
+	vtkNew<vtkGradientFilter> gr;
+	gr->SetInputData(sp);
+	gr->SetInputScalars(vtkDataObject::FIELD_ASSOCIATION_POINTS, sp->GetPointData()->GetScalars()->GetName());
+	gr->SetResultArrayName("volumeGrad");
+	gr->Update();
+	vtkDataArray *g = gr->GetOutput() ? gr->GetOutput()->GetPointData()->GetArray("volumeGrad") : nullptr;
+	if (!g || g->GetNumberOfTuples() != sp->GetNumberOfPoints()) return;
+	const double span = (v.vmax > v.vmin) ? v.vmax - v.vmin : 1.0;
+	const double k = 0.25 * std::max(nu, nw) / span;
+	vtkNew<vtkFloatArray> nrm;
+	nrm->SetName("Normals");
+	nrm->SetNumberOfComponents(3);
+	nrm->SetNumberOfTuples(sp->GetNumberOfPoints());
+	for (vtkIdType i = 0; i < sp->GetNumberOfPoints(); i++) {
+		double gu = g->GetComponent(i, au) * du, gw = g->GetComponent(i, aw) * dw;
+		if (std::isnan(gu)) gu = 0.0;
+		if (std::isnan(gw)) gw = 0.0;
+		const double n0 = -gu * k, n1 = -gw * k, n2 = 1.0;
+		const double len = std::sqrt(n0 * n0 + n1 * n1 + n2 * n2);
+		nrm->SetTuple3(i, n0 / len, n1 / len, n2 / len);
+	}
+	sp->GetPointData()->SetNormals(nrm);
+}
+
 // The slices that are switched on, as ONE polydata carrying the model's values (the actor's LUT colours
-// them). Each slice is the rectilinear grid's own node plane at that index -- exact values, no cut.
+// them). LATTICE mode: each slice is the rectilinear grid's own node plane at that index -- exact
+// values, no cut. CUT mode (`v.ds`): an axis-aligned plane at the slider's position cuts the dataset,
+// and the values on the cut are interpolated inside the cells it crosses -- the data is never resampled.
 static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v) {
 	vtkNew<vtkAppendPolyData> app;
 	int added = 0;
 	for (int a = 0; a < 3; a++) {
 		if (!v.on[a]) continue;
+		if (v.ds) {
+			vtkDataArray *c = (a == 0) ? v.rg->GetXCoordinates() : (a == 1) ? v.rg->GetYCoordinates() : v.rg->GetZCoordinates();
+			double org[3] = { 0.0, 0.0, 0.0 }, nrm[3] = { 0.0, 0.0, 0.0 };
+			org[a] = c->GetTuple1(std::clamp(v.at[a], 0, v.n[a] - 1));
+			nrm[a] = 1.0;
+			vtkNew<vtkPlane> pl;
+			pl->SetOrigin(org);
+			pl->SetNormal(nrm);
+			vtkNew<vtkCutter> cut;
+			cut->SetInputData(v.ds);
+			cut->SetCutFunction(pl);
+			cut->GenerateTrianglesOn();
+			cut->Update();
+			vtkPolyData *sp = cut->GetOutput();
+			if (!sp || sp->GetNumberOfPoints() == 0) continue;
+			volumeCutNormals(v, a, sp);
+			app->AddInputData(sp);
+			added++;
+			continue;
+		}
 		int ext[6] = { 0, v.n[0] - 1, 0, v.n[1] - 1, 0, v.n[2] - 1 };
 		ext[2 * a] = ext[2 * a + 1] = std::clamp(v.at[a], 0, v.n[a] - 1);
 		vtkNew<vtkRectilinearGridGeometryFilter> gf;
@@ -97,11 +156,15 @@ static void volumeRefresh(Scene *s, ExtraObj &ex) {
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 }
 
-// The coordinate a slice stands at, as the dialog shows it: lon/lat in degrees, z as a DEPTH (km down).
+// The coordinate a slice stands at, as the dialog shows it: lon/lat in degrees, z as the volume's own
+// vertical axis says (an Earth model's: a DEPTH, km down; a cube's time or level, a VTK model's z).
 static QString volumeSliceText(const VolumeSlices &v, int a, bool geog) {
 	vtkDataArray *c = (a == 0) ? v.rg->GetXCoordinates() : (a == 1) ? v.rg->GetYCoordinates() : v.rg->GetZCoordinates();
 	const double val = c->GetTuple1(std::clamp(v.at[a], 0, v.n[a] - 1));
-	if (a == 2) return QString("%1 km").arg(-val, 0, 'g', 6);
+	if (a == 2) {
+		const QString num = QString::number(v.zdown ? -val : val, 'g', 6);
+		return v.zunit.empty() ? num : num + " " + QString::fromStdString(v.zunit);
+	}
 	return geog ? QString::fromUtf8("%1°").arg(val, 0, 'f', 3) : QString::number(val, 'g', 6);
 }
 
@@ -138,7 +201,7 @@ public:
 		const bool geog = ex.geog != 0;
 		setWindowTitle(QString("Volume slices — %1").arg(QString::fromStdString(ex.name)));
 		head->setText(QString::fromStdString(v.label));
-		const char *names[3] = { geog ? "Longitude" : "X", geog ? "Latitude" : "Y", "Depth" };
+		const QString names[3] = { geog ? "Longitude" : "X", geog ? "Latitude" : "Y", QString::fromStdString(v.zname) };
 		for (int a = 0; a < 3; a++) {
 			QSignalBlocker b1(chk[a]), b2(sl[a]);
 			chk[a]->setText(names[a]);

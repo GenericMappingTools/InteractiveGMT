@@ -178,7 +178,8 @@ end
 	for (stmt, key, val, replays) in ((5, "continuous", "false", true),   # the drape ignores the palette
 	                                  (6, "view", "(150, 40)", false))     # the first call itself
 		nodes, _, _ = M._nodegraph_parse(src)
-		M._nodegraph_previews(src, nodes, h, true)
+		_, e0 = M._nodegraph_previews(src, nodes, h, true)
+		@test isempty(e0)                                          # the run the edit is compared against drew whole
 		s2 = M._nodegraph_rewrite(src, stmt, key, val)
 		n2, _, _ = M._nodegraph_parse(s2)
 		before = M._NG_RUNS[h]

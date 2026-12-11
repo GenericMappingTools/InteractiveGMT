@@ -110,13 +110,34 @@ end
 # The event log record of process `pid`, or nothing. Every <Data> value is compared, so the field
 # order (which differs between "Application Error" and "Application Hang", and between Windows
 # versions) does not matter.
-function _crash_event_for(events::Vector{String}, pid::Int)
+#
+# `after` (unix time) is when the session began: Windows REUSES pids, so a record of an older process
+# that happened to have the same pid is not this session's. Matching on the pid alone attached a
+# 2-day-old Qt6Core crash to a session that never crashed (2026-12-10), and that false record was
+# the only reason the session was reported at all.
+function _crash_event_for(events::Vector{String}, pid::Int, after::Float64 = 0.0)
 	want = "0x" * string(pid; base = 16)
 	for x in events
+		_crash_event_time(x) >= after - 2.0 || continue
 		vals = [lowercase(strip(m[1])) for m in eachmatch(r"<Data[^>]*>([^<]*)</Data>", x)]
 		want in vals && return x
 	end
 	return nothing
+end
+
+# When the record was written (unix time, UTC like mtime); Inf when it carries no time.
+function _crash_event_time(x::AbstractString)::Float64
+	m = match(r"TimeCreated SystemTime=['\"](\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", x)
+	m === nothing && return Inf
+	return GMT.Dates.datetime2unix(GMT.Dates.DateTime(m[1]))
+end
+
+# When session folder `sdir` began: info.txt is its first file; without it, its oldest file.
+function _crash_session_began(sdir::String)::Float64
+	info = joinpath(sdir, "info.txt")
+	isfile(info) && return mtime(info)
+	ts = [mtime(joinpath(sdir, f)) for f in readdir(sdir)]
+	return isempty(ts) ? time() : minimum(ts)
 end
 
 # "ModuleName: gmtvtk.dll" lines out of an event record (named fields on current Windows, the
@@ -235,7 +256,8 @@ end
 
 # Turn the dead session folder into igmt_crash_<time>.zip and offer to report it.
 function _crash_report(sdir::String, event; dialog::Bool = true)       # dialog=false: the tests
-	started = isfile(joinpath(sdir, "info.txt")) ? mtime(joinpath(sdir, "info.txt")) : 0.0
+	# never 0: a 0 here took ANY launcher log as this session's (the running session's empty one, 2026-12-10)
+	started = _crash_session_began(sdir)
 	fields  = event === nothing ? nothing : _crash_event_fields(event)
 	event === nothing || write(joinpath(sdir, "eventlog.xml"), event)
 	logtail = ""
@@ -278,7 +300,7 @@ function _crash_check_previous(; dialog::Bool = true)                   # dialog
 		(pid == getpid() || _crash_pid_alive(pid)) && continue
 		sdir = joinpath(root, d)
 		events === nothing && (events = _crash_events())
-		ev = _crash_event_for(events, pid)
+		ev = _crash_event_for(events, pid, _crash_session_began(sdir))
 		if !isfile(joinpath(sdir, "stack.txt")) && ev === nothing
 			rm(sdir; recursive = true, force = true)     # no sign of a crash: Windows shut down, Task Manager
 			continue

@@ -170,21 +170,45 @@ end
 	M = InteractiveGMT
 	ctx() = M.ScriptCtx(C_NULL, (-3.0, 3.0, -3.0, 3.0), true, :merc, 15.0, (135.0, 30.0), nothing,
 	                    false, Dict{String,Int}(), String[], false, 0, 96.0)
-	st  = Dict{String,Any}("zmin" => -6.0, "zmax" => 6.0)          # 12 units of z over 6 of x
-	stf = Dict{String,Any}("zfac" => 0.5, "xfac" => 1.0, "ve" => 1.0)
-	# figsize * (zext*zfac*ve) / (xext*xfac) = 15 * (12*0.5) / 6 = 15
-	@test M._script_zsize(ctx(), st, stf) == 15.0
-	# VE multiplies it, exactly as it does on screen.
-	@test M._script_zsize(ctx(), st, merge(stf, Dict("ve" => 2.0))) == 30.0
+	# One plotted grid: z -6..6 (12 units over 6 of x), its layer's zscale (zfac*ve) 0.5, xfac 1.
+	g = [(-6.0, 6.0, 0.5, 1.0)]
+	# figsize * (drawn z span) / (xext*xfac) = 15 * (12*0.5) / 6 = 15
+	@test M._script_zsize_of(ctx(), g) == 15.0
+	# The layer's VE (inside its zscale) multiplies it, exactly as it does on screen.
+	@test M._script_zsize_of(ctx(), [(-6.0, 6.0, 1.0, 1.0)]) == 30.0
+	# Several plotted grids: the drawn span runs from the lowest drawn bottom to the highest drawn top,
+	# each at its OWN zscale — -3..3 at 0.5 and 0..4 at 1.5 -> -1.5..6 = 7.5 drawn -> 15*7.5/6.
+	@test M._script_zsize_of(ctx(), [(-3.0, 3.0, 0.5, 1.0), (0.0, 4.0, 1.5, 1.0)]) == 18.75
 	# A top-down figure gets no -JZ.
 	c = ctx(); c.view = nothing
-	@test M._script_zsize(c, st, stf) === nothing
-	# A viewer build without the factors must REFUSE to guess, and say so in the notes.
-	c2 = ctx()
-	@test M._script_zsize(c2, st, Dict{String,Any}("ve" => 1.0)) === nothing
-	@test any(n -> occursin("zsize", n), c2.notes)
-	# A flat scene has no vertical extent to scale.
-	@test M._script_zsize(ctx(), Dict{String,Any}("zmin" => 0.0, "zmax" => 0.0), stf) === nothing
+	@test M._script_zsize_of(c, g) === nothing
+	# No plotted grid (images only) / a flat one: no vertical extent to scale.
+	@test M._script_zsize_of(ctx(), Tuple{Float64,Float64,Float64,Float64}[]) === nothing
+	@test M._script_zsize_of(ctx(), [(2.0, 2.0, 0.5, 1.0)]) === nothing
+end
+
+@testitem "gmtscript: region is the PLOTTED data's, never the window's first surface" tags=[:unit, :fast, :gmtscript] begin
+	M = InteractiveGMT
+	using GMT
+	st = Dict{String,Any}("x0" => -3.0, "x1" => 3.0, "y0" => -3.0, "y1" => 3.0)   # the window's first grid
+	r  = M.ElementRecipe(:grid, :derived; name = "crop")
+	# A plotted crop: the region is the crop's, not the parent's still in the scene state.
+	@test M._script_region(st, [(r, nothing, (-1.0, 1.0, -1.0, 1.0), false)]) == (-1.0, 1.0, -1.0, 1.0)
+	# Two plotted layers: their union.
+	@test M._script_region(st, [(r, nothing, (-1.0, 1.0, -1.0, 1.0), false),
+	                            (r, nothing, (0.0, 2.0, -2.0, 0.5), false)]) == (-1.0, 2.0, -2.0, 1.0)
+	# No layer box: the object's own range.
+	G = mat2grid(zeros(Float32, 3, 3), x = [10.0, 11, 12], y = [20.0, 21, 22])
+	@test M._script_region(st, [(r, G, nothing, false)]) == (10.0, 12.0, 20.0, 22.0)
+	# Nothing plotted: the window's limits.
+	@test M._script_region(st, []) == (-3.0, 3.0, -3.0, 3.0)
+end
+
+@testitem "gmtscript: polyconic projection keeps its slash" tags=[:unit, :fast, :gmtscript] begin
+	M = InteractiveGMT
+	@test M._script_guess_proj(-60.0, 15.0, 45.0, 90.0) == "Poly/-22.5/67.5"
+	@test M._script_proj(true, (-60.0, 15.0, 45.0, 90.0)) == "Poly/-22.5/67.5"
+	@test startswith(M._script_guess_proj(-10.0, 0.0, 35.0, 45.0), "D-5/40/")
 end
 
 @testitem "gmtscript: sizes and thicknesses in POINTS, as they were set" tags=[:unit, :fast, :gmtscript] begin

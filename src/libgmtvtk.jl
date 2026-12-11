@@ -39,12 +39,23 @@ const _LIB_NAME = Sys.iswindows() ? "gmtvtk.dll" : Sys.isapple() ? "libgmtvtk.dy
 # the population the check exists for.
 const _REQUIRES_MANIFEST = Sys.iswindows() ? ".dll_requires" : Sys.isapple() ? ".dylib_requires" : ".so_requires"
 const _LOCAL_LIB  = joinpath(_PKGROOT, "deps", _LIB_SUBDIR, _LIB_NAME)
-const _SHARED_LIB = joinpath(first(Base.DEPOT_PATH), "gmtvtk_runtime", "deps", _LIB_SUBDIR, _LIB_NAME)
-const _LIB_CANDIDATES = filter(isfile, unique([_LOCAL_LIB, _SHARED_LIB]))
-const _LIB      = isempty(_LIB_CANDIDATES) ? _SHARED_LIB : first(_LIB_CANDIDATES)
+# Everything below that looks at the DISK or the ENVIRONMENT is a FUNCTION, never a const: a const
+# is computed when the package is PRECOMPILED and frozen into the cache. These used to be consts,
+# so a precompile that ran while deps/build/gmtvtk.dll was briefly absent (renamed aside during a
+# relink) baked "only the shared runtime exists" into the cache, and every later `using` loaded
+# that old copy -- or nothing -- with the local build sitting right there. Julia does not
+# re-precompile when a DLL appears, so the bad answer outlived the condition that produced it.
+_shared_lib() = joinpath(first(Base.DEPOT_PATH), "gmtvtk_runtime", "deps", _LIB_SUBDIR, _LIB_NAME)
+_lib_candidates() = filter(isfile, unique([_LOCAL_LIB, _shared_lib()]))
 # Which one actually loaded -- set by _load_library, since that is only known at runtime.
 const _LIB_USED = Ref{String}("")
-const _BIN_DIR  = dirname(_LIB)
+# Where the binaries are: the folder of the library that LOADED, or before any load, of the one
+# that would be tried first.
+function _bin_dir()::String
+	isempty(_LIB_USED[]) || return dirname(_LIB_USED[])
+	c = _lib_candidates()
+	return dirname(isempty(c) ? _shared_lib() : first(c))
+end
 # The ordered-teardown atexit hook is registered once per session (see the end of _load_library).
 const _ATEXIT_DONE = Ref{Bool}(false)
 
@@ -56,11 +67,16 @@ const _ATEXIT_DONE = Ref{Bool}(false)
 # gmtvtk.dll itself -- that's the NSIS-installed / shared-runtime-cache layout, with no VTK/Qt
 # toolchain on the destination machine at all. Detect that bundle and point straight at it;
 # otherwise fall back to this dev machine's hard-coded toolchain paths (ENV overrides always
-# win either way).
-const _BUNDLED  = isdir(joinpath(_BIN_DIR, Sys.iswindows() ? "platforms" : joinpath("plugins", "platforms")))
-const _VTK_BIN = get(ENV, "INTERACTIVEGMT_VTK_BIN", _BUNDLED ? _BIN_DIR : raw"C:\programs\compa_libs\VTK-9.6.2\compileds\bin")
-const _QT_BIN  = get(ENV, "INTERACTIVEGMT_QT_BIN",  _BUNDLED ? _BIN_DIR : raw"C:\programs\Qt6\6.11.1\msvc2022_64\bin")
-const _QT_PLAT = get(ENV, "INTERACTIVEGMT_QT_PLAT", _BUNDLED ? joinpath(_BIN_DIR, "platforms") : raw"C:\programs\Qt6\6.11.1\msvc2022_64\plugins\platforms")
+# win either way). Read at LOAD time, for the library being loaded (ENV included: a const here read
+# the ENV of the precompiling process, so an override set before `using` was silently ignored).
+# Returns (vtk_bin, qt_bin, qt_platforms).
+function _toolchain_dirs(bin::String)::NTuple{3,String}
+	bund = isdir(joinpath(bin, "platforms"))
+	vtk  = get(ENV, "INTERACTIVEGMT_VTK_BIN", bund ? bin : raw"C:\programs\compa_libs\VTK-9.6.2\compileds\bin")
+	qt   = get(ENV, "INTERACTIVEGMT_QT_BIN",  bund ? bin : raw"C:\programs\Qt6\6.11.1\msvc2022_64\bin")
+	plat = get(ENV, "INTERACTIVEGMT_QT_PLAT", bund ? joinpath(bin, "platforms") : raw"C:\programs\Qt6\6.11.1\msvc2022_64\plugins\platforms")
+	return (vtk, qt, plat)
+end
 
 const _DLL     = Ref{Ptr{Cvoid}}(C_NULL)
 const _LIB_FNS = Dict{Symbol,Ptr{Cvoid}}()
@@ -150,7 +166,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_aqua_set_eta_curves_h,
 	:gmtvtk_aqua_set_benchmark_h,
 	:gmtvtk_remove_grid_h, :gmtvtk_remove_image_h, :gmtvtk_set_transplant_undo, :gmtvtk_unfold_scene_objects_h,
-	:gmtvtk_open_vtk_h, :gmtvtk_add_mesh_h, :gmtvtk_add_isosurface_h, :gmtvtk_add_volume_h, :gmtvtk_volume_slices_h, :gmtvtk_show_new_element_h, :gmtvtk_reframe_z_h,
+	:gmtvtk_open_vtk_h, :gmtvtk_add_mesh_h, :gmtvtk_add_isosurface_h, :gmtvtk_add_volume_h, :gmtvtk_volume_slices_h, :gmtvtk_volume_zaxis_h, :gmtvtk_show_new_element_h, :gmtvtk_reframe_z_h,
 	:gmtvtk_grow_z_frame_h,
 	:gmtvtk_reframe_named_h,
 	:gmtvtk_swipe_select_mode_h,
@@ -160,7 +176,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_set_title_h, :gmtvtk_set_surface_name_h,
 	:gmtvtk_set_basemap_callback, :gmtvtk_set_basemap_logo, :gmtvtk_set_basemap_icon, :gmtvtk_set_about_info,
 	:gmtvtk_set_tiles_callback, :gmtvtk_set_tiles_world, :gmtvtk_tiles_set_bg, :gmtvtk_tiles_log,
-	:gmtvtk_tiles_set_footprints,
+	:gmtvtk_tiles_set_footprints, :gmtvtk_tiles_set_releases, :gmtvtk_tiles_test,
 	:gmtvtk_set_lidar_callback, :gmtvtk_set_lidar_image, :gmtvtk_lidar_set_tiles, :gmtvtk_lidar_status,
 	:gmtvtk_set_oceancolor_callback, :gmtvtk_oc_set_tile, :gmtvtk_oc_status, :gmtvtk_oc_cache_info,
 	:gmtvtk_oc_ask_login, :gmtvtk_oc_message, :gmtvtk_oc_set_products,
@@ -309,6 +325,8 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_gmtedit_set_point, :gmtvtk_gmtedit_add_overlay, :gmtvtk_gmtedit_set_mark,
 	:gmtvtk_gmtedit_set_autop, :gmtvtk_gmtedit_set_navfound, :gmtvtk_gmtedit_log,
 	:gmtvtk_gmtedit_message,
+	:gmtvtk_gsview_set_lib, :gmtvtk_gsview_open, :gmtvtk_gsview_set_ps,       # GSview (gsview.jl)
+	:gmtvtk_gsview_is_alive, :gmtvtk_gsview_close, :gmtvtk_gsview_raise, :gmtvtk_gsview_set_title,
 	:gmtvtk_progress_show, :gmtvtk_progress_show_async, :gmtvtk_progress_update,
 	:gmtvtk_progress_status, :gmtvtk_progress_close,
 	:gmtvtk_script_editor_show_h, :gmtvtk_script_editor_text_h,   # File > Plot with GMT.jl editor text
@@ -342,7 +360,8 @@ const _LIB_OPTIONAL = (
 	:gmtvtk_set_craft_state,     # Plot with GMT.jl: VectorCraft / PhotoCraft install / edit / update (craftapps.jl)
 	:gmtvtk_set_mbprocess_callback, :gmtvtk_mbprocess_open, :gmtvtk_mbprocess_test,   # MB-System > mbprocess (mbprocess.jl)
 	:gmtvtk_mbprocess_set_par, :gmtvtk_mbprocess_open_h, :gmtvtk_mbprocess_parked_test,
-	:gmtvtk_notebook_open_h, :gmtvtk_notebook_test, :gmtvtk_notebook_parked_test,   # Tools > Notebook (86_notebook.cpp)
+	:gmtvtk_notebook_open_h, :gmtvtk_notebook_test, :gmtvtk_notebook_parked_test,   # Tools > Notebook > Jupyter (86_notebook.cpp)
+	:gmtvtk_notebook_basic_open_h, :gmtvtk_notebook_basic_test, :gmtvtk_notebook_basic_parked_test,   # Tools > Notebook > Basic
 	:gmtvtk_set_seisstations_callback, :gmtvtk_seisstations_open_h,   # Seismology > Seismic stations (seisstations.jl)
 	:gmtvtk_seisstations_parked_test, :gmtvtk_seisstations_test,
 	:gmtvtk_manual_url_test,          # tests: where a manual button (? / Tutorial) leads, no browser
@@ -461,7 +480,7 @@ const _LOAD_ERROR = Ref{String}("")
 # viewer imports, transitively. A dependency missing HERE is the one failure mode dlopen reports
 # with the useless "The specified module could not be found" -- naming no module. Returns the
 # missing names, or empty when there is no manifest to check against (a dev build).
-function _missing_runtime_modules(bin::String = _BIN_DIR)::Vector{String}
+function _missing_runtime_modules(bin::String = _bin_dir())::Vector{String}
 	man = joinpath(bin, _REQUIRES_MANIFEST)
 	isfile(man) || return String[]
 	miss = String[]
@@ -527,10 +546,7 @@ function _try_load(lib::String)::Union{Nothing,String}
 		ENV["QT_PLUGIN_PATH"] = joinpath(bin, "plugins")
 		ENV["QT_QPA_PLATFORM_PLUGIN_PATH"] = joinpath(bin, "plugins", "platforms")
 	end
-	bund = isdir(joinpath(bin, "platforms"))
-	vtk  = get(ENV, "INTERACTIVEGMT_VTK_BIN", bund ? bin : raw"C:\programs\compa_libs\VTK-9.6.2\compileds\bin")
-	qt   = get(ENV, "INTERACTIVEGMT_QT_BIN",  bund ? bin : raw"C:\programs\Qt6\6.11.1\msvc2022_64\bin")
-	plat = get(ENV, "INTERACTIVEGMT_QT_PLAT", bund ? joinpath(bin, "platforms") : raw"C:\programs\Qt6\6.11.1\msvc2022_64\plugins\platforms")
+	vtk, qt, plat = _toolchain_dirs(bin)
 	if Sys.iswindows()
 		ENV["PATH"] = vtk * ";" * qt * ";" * get(ENV, "PATH", "")
 		ENV["QT_QPA_PLATFORM_PLUGIN_PATH"] = plat
@@ -593,10 +609,11 @@ end
 # Idempotent.
 function _load_library()
 	_DLL[] == C_NULL || return                       # already loaded
-	isempty(_LIB_CANDIDATES) && error("$_LIB_NAME not found (looked in $(dirname(_LOCAL_LIB)) and $(dirname(_SHARED_LIB))) -- build it with " *
-	                                  (Sys.iswindows() ? "deps/build.bat" : Sys.isapple() ? "cmake -S deps -B deps/build" : "deps/build.sh"))
+	cands = _lib_candidates()
+	isempty(cands) && error("$_LIB_NAME not found (looked in $(dirname(_LOCAL_LIB)) and $(dirname(_shared_lib()))) -- build it with " *
+	                        (Sys.iswindows() ? "deps/build.bat" : Sys.isapple() ? "cmake -S deps -B deps/build" : "deps/build.sh"))
 	why = String[]
-	for lib in _LIB_CANDIDATES
+	for lib in cands
 		r = _try_load(lib)
 		r === nothing && break
 		push!(why, r)

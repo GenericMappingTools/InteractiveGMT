@@ -90,6 +90,13 @@ function launch(id, fs)
 	env["INTERACTIVEGMT_TEST_FILES"] = join(fs, ';')
 	env["INTERACTIVEGMT_TEST_LOG"]   = log
 	env["JULIA_GMT_MULTIFILE"]       = "1"     # GMTjl_<user>_<pid>.ps: this shard's own figure file
+	# ...and its own GMT SESSION. GMT names a modern-mode session after the PARENT pid unless
+	# GMT_SESSION_NAME says otherwise, and every shard has the same parent: this process. A modern figure
+	# in one shard (gmtbegin, subplot, inset) creates ~/.gmt/sessions/gmt_session.<ppid>, and while it
+	# exists EVERY shard's classic calls run in modern mode ("Option -O not allowed for modern GMT mode"):
+	# an overlay drawn in that window fails. That was the nodescript "same pictures as a full run" flake
+	# (shard 3 only, never reproducible alone). Read when GMT's session is created, so set it here.
+	env["GMT_SESSION_NAME"]          = "igmt_shard$(id)_$(getpid())"
 	cmd = setenv(`$(Base.julia_cmd()) $(joinpath(TESTDIR, "runtests.jl")) gui`, env; dir = mktempdir())
 	p = run(pipeline(cmd; stdout = out, stderr = out); wait = false)
 	return Shard(id, fs, log, out, p, 0, 0, 0)

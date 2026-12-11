@@ -24,7 +24,7 @@ using InteractiveGMT
 const _TEST_LIB_NAME = Sys.iswindows() ? "gmtvtk_test.dll" :
                        Sys.isapple()   ? "libgmtvtk_test.dylib" : "libgmtvtk_test.so"
 # ...and it is looked for in BOTH places its production twin is (libgmtvtk.jl's _LOCAL_LIB /
-# _SHARED_LIB): the package's own deps/build on a machine that built the repo, and the depot's
+# _shared_lib()): the package's own deps/build on a machine that built the repo, and the depot's
 # gmtvtk_runtime where a downloaded rolling archive extracts. Looking only in the package is why
 # this failed on every CI runner — nothing builds the library there, it is fetched, and a fetched
 # one never lands in the checkout.

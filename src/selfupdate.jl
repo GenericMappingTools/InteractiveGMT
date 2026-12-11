@@ -99,7 +99,7 @@ function update!()
 	let script = joinpath(_PKGROOT, "deps", "build.jl")
 		if isfile(script)
 			# build.jl reports nothing back: what it replaced is read off the two folders it may write.
-			bins = (_BIN_DIR, joinpath(first(DEPOT_PATH), "gmtvtk_runtime", "deps", "build"))
+			bins = (_bin_dir(), dirname(_shared_lib()))
 			sig0 = map(_dir_sig, bins)
 			try
 				run(`$(Base.julia_cmd()) --startup-file=no --color=no $script`)
@@ -320,12 +320,12 @@ end
 
 # The launcher that started this session, "" when it was not started by one (a REPL session, which
 # cannot be restarted from a window). iview_app.jl is the script the launcher runs (launcher.c); an
-# installer bundle keeps igmt.exe beside igmt_bundle.ini, anything else in _BIN_DIR.
+# installer bundle keeps igmt.exe beside igmt_bundle.ini, anything else in _bin_dir().
 function _restart_launcher()::String
 	basename(PROGRAM_FILE) == "iview_app.jl" || return ""
 	exe = Sys.iswindows() ? "igmt.exe" : "igmt"
 	r = Sys.iswindows() ? _julia_update_root() : ""
-	for d in (r, _BIN_DIR)
+	for d in (r, _bin_dir())
 		isempty(d) || !isfile(joinpath(d, exe)) || return joinpath(d, exe)
 	end
 	return ""

@@ -32,6 +32,52 @@ The mosaic opens in a new window.
 - **Parking** — The X, Esc and minimise park the tool as a Scene Objects row; *Show* brings it back
   with its view, zoom, anchor and selection, *Delete* closes it. One Tiles Tool per window.
 
+### Dated imagery (Esri Wayback)
+
+Provider **Esri Wayback** gives past satellite and aerial imagery: every version of Esri World
+Imagery published since 2014 (about 200 of them). Picking it shows a second box with the release
+dates, newest first; the map background and the GO mosaic follow the release chosen.
+
+- A release date is when Esri **published** that version, not when the pictures were taken. After
+  GO, *Downloads info* lists what the mosaic really contains: capture date, provider, sensor and
+  resolution of each source under the area (for example `2011-03-18  Microsoft UC-G  0.3 m`).
+- The mosaic's Scene Objects row is named after its release: `Wayback 2014-02-20 (W/E/S/N)`.
+- Most tiles of a release are copies of an older one. Esri says which release each tile really
+  comes from, and the cache keeps **one file per distinct image**:
+  `wayback/_tiles/<zoom>/<quadkey>/<release>.jpg`. The folder each release reads,
+  `wayback/<release>/<zoom>/`, holds hard links to those files (copies on a disk without hard
+  links), so a tile shared by many releases is downloaded and stored once.
+- The release list is kept in `wayback/releases.json` and refreshed once a day.
+- Older releases often stop short of the highest zoom levels (2014's Lisbon ends at zoom 18). Where
+  a release has no imagery at the zoom asked for, the tile is made from the nearest coarser one, as
+  Esri's own Wayback viewer shows it: enlarged together with its neighbours, so the mosaic has no
+  seams. These enlargements are cached too, as `<release>_z<zoom it came from>.jpg`.
+
+### Dated imagery (Google Earth history)
+
+Provider **Google Earth history** gives Google Earth's historical imagery, the pictures its
+*History* slider shows, going back to the 1990s or 2000s in many places. Picking it shows a second
+box with the **capture dates** Google has under the view, newest first, each followed by how many of
+the tiles looked at carry it (for example `2007-06-22  (25 of 25 tiles)`). **Latest** shows the newest
+picture of every tile. The box follows the view: pan or zoom and it lists that ground's dates.
+
+- A date asks each tile for its **latest picture taken on or before it**, as Google Earth's own
+  History slider does. A tile with nothing that old shows the oldest picture it has.
+- Where Google has no imagery at the level asked for, the tile is covered by its nearest coarser
+  ancestor, enlarged under it.
+- After GO, *Downloads info* lists what the mosaic really contains: each capture date, how many
+  tiles it fills, and the provider's copyright line (for example
+  `2007-06-22  96 tile(s)  Image © 2026 Aerodata International Surveys`).
+- The mosaic's Scene Objects row is named after its date: `Google Earth 2007-12-31 (W/E/S/N)`.
+- Google's tiles are not Web Mercator: they are a longitude/latitude grid, so the mosaic is built in
+  geographic coordinates with no warp. **Mercator** warps it afterwards, as for any provider.
+  *Prefill* does not apply to this provider.
+- The cache keeps **one file per real picture**, under the same cache directory as every provider:
+  `ge_tm/_tiles/<level>/<tile path>/<yyyymmdd>_<provider>.jpg`, plus Google's index
+  (`ge_tm/dbroot.bin`, refreshed once a day) and its quadtree packets (`ge_tm/_packets/`).
+- This uses Google Earth's own servers, which Google's terms of use do not provide for. Google can
+  change or close them at any time.
+
 The Tiles Tool can also be opened directly on a region: the **Tiles Tool…** button of the
 [Geocoder](71c-geocoder.md), or **Tiles Tool on this area…** in the menu of a region rectangle the
 Geocoder drew.

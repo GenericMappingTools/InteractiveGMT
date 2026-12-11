@@ -337,7 +337,7 @@ function _craft_shortcut(id::Integer)::Nothing
 	a = _craft_app(id)
 	exe = _craft_installed_exe(a)
 	isempty(exe) && error("$(a.title) is not installed in $(_craft_dir(a)).")
-	launcher = joinpath(_BIN_DIR, Sys.iswindows() ? "igmt.exe" : "igmt")
+	launcher = joinpath(_bin_dir(), Sys.iswindows() ? "igmt.exe" : "igmt")
 	isfile(launcher) || error("iGMT's launcher ($launcher) is not there, so no desktop icon can be made.")
 	png = joinpath(_craft_dir(a), a.name * ".png")      # Linux: taken from share/icons at install
 	icon = (Sys.islinux() && isfile(png)) ? ["--icon=$png"] : String[]

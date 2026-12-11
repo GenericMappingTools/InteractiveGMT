@@ -177,25 +177,38 @@ end
 
 # GMT's -JZ height, in the same units as `figsize`, for a 3-D view.
 #
-# The viewer scales its geometry by (xfac, 1, zfac*ve) — `applyVE`, 10_geometry.cpp — where `zfac`
-# is re-derived from the drawn geometry (`sceneZRef`), never from a unit assumption. So the DISPLAYED
-# z-to-x ratio is (zextent * zfac * ve) / (xextent * xfac), and the plot height that reproduces it is
-# that ratio times the plot width. Those two factors are read straight out of the scene state: an
-# earlier version re-derived the geographic case here from _DEG2M, which was a second copy of a
-# scaling the viewer already computes — precisely the fork SACRED_LAW.md forbids. A DLL that predates
-# the keys yields no zsize at all (and says so) rather than a guess.
-function _script_zsize(ctx::ScriptCtx, st, stf)
+# The viewer scales each layer's geometry by (xfac, 1, zscale), zscale = that LAYER's own zfac * ve
+# (`layerZScale`, 10_geometry.cpp; read per layer through gmtvtk_layer_pbr). So the DRAWN height of
+# the plotted pile runs from min(zlo*zscale) to max(zhi*zscale) over the grids the script PLOTS — their
+# own data ranges, never the window's primary surface's zmin/zmax, which stay at the first grid's
+# after a crop/derived grid/new file took the display over. The plot height that reproduces it is that
+# drawn height over the drawn x extent (xext * xfac), times the plot width.
+function _script_zsize(ctx::ScriptCtx, plotted)
 	ctx.view === nothing && return nothing
-	zext = Float64(get(st, "zmax", 0)) - Float64(get(st, "zmin", 0))
-	xext = ctx.region[2] - ctx.region[1]
-	(zext > 0 && xext > 0) || return nothing
-	if !haskey(stf, "zfac") || !haskey(stf, "xfac")
-		push!(ctx.notes, "zsize (-JZ) NOT exported: this viewer build predates the zfac/xfac scene-state keys")
-		return nothing
+	zs = Tuple{Float64,Float64,Float64,Float64}[]          # (zlo, zhi, zscale, xfac) per plotted grid
+	for (r, obj, _, isbase) in plotted
+		obj isa GMTgrid || continue
+		zr = _script_zrange(obj)
+		zr === nothing && continue
+		p = _script_layer_pbr(ctx.scene, isbase ? "" : r.name)
+		push!(zs, (zr[1], zr[2], Float64(get(p, "zscale", 0.0)), Float64(get(p, "xfac", 1.0))))
 	end
-	zfac = Float64(stf["zfac"]); xfac = Float64(stf["xfac"])
-	xfac > 0 || return nothing
-	h = ctx.figsize * (zext * zfac * Float64(get(stf, "ve", 1.0))) / (xext * xfac)
+	return _script_zsize_of(ctx, zs)
+end
+
+# The arithmetic, apart from the viewer reads (so it can be pinned by a unit test).
+function _script_zsize_of(ctx::ScriptCtx, zs::Vector{Tuple{Float64,Float64,Float64,Float64}})
+	ctx.view === nothing && return nothing
+	xext = ctx.region[2] - ctx.region[1]
+	xext > 0 || return nothing
+	lo, hi, xfac = Inf, -Inf, 0.0
+	for (zlo, zhi, zscale, xf) in zs
+		zscale > 0 || continue
+		xfac = xf
+		lo = min(lo, zlo * zscale); hi = max(hi, zhi * zscale)
+	end
+	(hi > lo && xfac > 0) || return nothing
+	h = ctx.figsize * (hi - lo) / (xext * xfac)
 	return (isfinite(h) && h > 0) ? round(h; sigdigits=4) : nothing
 end
 
@@ -209,8 +222,17 @@ end
 # alone preserves the region's aspect ratio.
 function _script_proj(geog::Bool, region::NTuple{4,Float64})
 	geog || return :X
-	j = strip(GMT.guess_proj([region[1], region[2]], [region[3], region[4]]))   # " -JD0/40/…"
-	return String(startswith(j, "-J") ? j[3:end] : j)
+	return _script_guess_proj(region[1], region[2], region[3], region[4])
+end
+
+# GMT.jl's `guess_proj` for a lon/lat box, as the -J argument with no "-J" — the ONE reader of it (the
+# script's PROJ and the Graph's "Automatic" both come from here). GMT.jl writes the polyconic with no
+# slash after the code (" -JPoly-22.5/67.5"), which GMT rejects: its syntax is -JPoly/lon0/lat0, so the
+# slash is put back here. Every other code takes its parameters glued on (-JD0/40/…, -JN-10).
+function _script_guess_proj(w::Real, e::Real, s::Real, n::Real)::String
+	j = String(strip(GMT.guess_proj(Float64[w, e], Float64[s, n])))   # " -JD0/40/…"
+	startswith(j, "-J") && (j = j[3:end])
+	return replace(j, r"^Poly(?=[-+.\d])" => "Poly/")
 end
 
 # A projection in plain words (the script's comment, the graph's Projection field).
@@ -1995,6 +2017,55 @@ function _script_layer_covered(h::Ptr{Cvoid}, layers::Vector{_ScriptLayer}, k::I
 	return false
 end
 
+# THE RASTERS THE SCRIPT PLOTS, decided ONCE, before anything figure-wide is set: every raster recipe
+# whose layer is checked and not buried under an opaque one (looking straight down), one per
+# (kind,name) — a re-logged recipe must not emit twice, the same dedup rule as Save Session's
+# generated-data packing. Each entry is (recipe, its live object, its layer's box or `nothing`, whether
+# it is the window's base surface).
+# Region, projection and -JZ height are all derived from THIS list, so the figure-wide settings
+# describe the data being plotted and nothing else.
+function _script_plotted_rasters(h::Ptr{Cvoid}, recipes, layers::Vector{_ScriptLayer}, topdown::Bool)
+	out = Tuple{ElementRecipe,Any,Union{Nothing,NTuple{4,Float64}},Bool}[]
+	seen = Set{Tuple{Symbol,String}}()
+	for r0 in recipes
+		r = _script_raster_recipe(r0)
+		_script_israster(r) || continue
+		k = _script_layer_of(layers, r)
+		k === nothing || (layers[k].vis && !(topdown && _script_layer_covered(h, layers, k))) || continue
+		key = (r.kind, r.name)
+		key in seen && continue
+		push!(seen, key)
+		push!(out, (r, _find_object(h, _script_obj_kind(r), r.name), k === nothing ? nothing : layers[k].box,
+		            k === nothing ? r.kind === :basegrid : layers[k].base))
+	end
+	return out
+end
+
+# The data's own x/y box: a layer's from the viewer's layer list; else the object's own range.
+function _script_data_box(obj, box)
+	box !== nothing && return box
+	(obj isa GMTgrid || obj isa GMTimage) && length(obj.range) >= 4 &&
+		return (Float64(obj.range[1]), Float64(obj.range[2]), Float64(obj.range[3]), Float64(obj.range[4]))
+	return nothing
+end
+
+# The map's region: the union of the boxes of the rasters the script PLOTS. Never the window's
+# primary-surface limits (scene state x0..y1), which stay at the FIRST grid's box after a crop, a
+# derived grid or a newly opened file has taken the display over — a script made then framed (and
+# projected) a map of data it was not even drawing. Only a window with no plotted raster at all
+# falls back to those limits.
+function _script_region(st, plotted)::NTuple{4,Float64}
+	boxes = NTuple{4,Float64}[]
+	for (_, obj, box, _) in plotted
+		b = _script_data_box(obj, box)
+		(b !== nothing && all(isfinite, b) && b[2] > b[1] && b[4] > b[3]) && push!(boxes, b)
+	end
+	isempty(boxes) && return (Float64(get(st, "x0", 0)), Float64(get(st, "x1", 0)),
+	                          Float64(get(st, "y0", 0)), Float64(get(st, "y1", 0)))
+	return (minimum(b[1] for b in boxes), maximum(b[2] for b in boxes),
+	        minimum(b[3] for b in boxes), maximum(b[4] for b in boxes))
+end
+
 """
 	_script_emit(h; figsize=15.0, recompute=false)
 
@@ -2007,14 +2078,20 @@ function _script_emit(h::Ptr{Cvoid}; figsize::Real=15.0, recompute::Bool=false, 
 	get(st, "alive", 0) == 1 || error("gmtscript: that window is closed")
 	crs = _window_crs(h)
 	geog = occursin("longlat", crs.proj4) || (isempty(crs.proj4) && get(st, "crs", 0) == 1)
-	ctx = ScriptCtx(h, (Float64(get(st, "x0", 0)), Float64(get(st, "x1", 0)),
-	                    Float64(get(st, "y0", 0)), Float64(get(st, "y1", 0))),
+	ctx = ScriptCtx(h, (0.0, 0.0, 0.0, 0.0),
 	                geog, nothing, Float64(figsize), nothing, nothing,
 	                recompute, Dict{String,Int}(), String[], false, 0, 96.0)
-	ctx.proj = _script_proj(geog, ctx.region)
 	ctx.dpi = _script_dpi(h, stf)
 	ctx.view  = _script_view(st, stf)
-	ctx.zsize = _script_zsize(ctx, st, stf)
+	# What gets plotted is decided FIRST; region, projection and -JZ height are then read off that data.
+	recipes = get(_SESSION_LOG, h, ElementRecipe[])
+	# Covering only proves anything looking STRAIGHT DOWN: under a tilted view a buried layer's relief
+	# can stand above the one stacked over it.
+	topdown = ctx.view === nothing || ctx.view[2] >= 90.0
+	plotted = _script_plotted_rasters(h, recipes, _script_raster_layers(h), topdown)
+	ctx.region = _script_region(st, plotted)
+	ctx.proj  = _script_proj(geog, ctx.region)
+	ctx.zsize = _script_zsize(ctx, plotted)
 	# The globe and the cube are 3-D BODIES, not maps, and GMT has no projection for either — so the
 	# whole window is captured and drawn as one image (see `_script_body_view!`). Checked BEFORE the
 	# backdrop branch below because it IS the backdrop for these two modes, correctly framed: that
@@ -2041,35 +2118,19 @@ function _script_emit(h::Ptr{Cvoid}; figsize::Real=15.0, recompute::Bool=false, 
 		                             :grdimage, var, kw, false)], ctx
 	end
 	steps = ScriptStep[]
-	seen = Set{Tuple{Symbol,String}}()
 	lastcpt = nothing
 	lastcls = false
-	recipes = get(_SESSION_LOG, h, ElementRecipe[])
-	layers  = _script_raster_layers(h)
-	# Covering only proves anything looking STRAIGHT DOWN: under a tilted view a buried layer's relief
-	# can stand above the one stacked over it.
-	topdown = ctx.view === nothing || ctx.view[2] >= 90.0
 	for r0 in recipes
 		r = _script_raster_recipe(r0)
-		if _script_israster(r)
-			k = _script_layer_of(layers, r)
-			k === nothing || (layers[k].vis && !(topdown && _script_layer_covered(h, layers, k))) || continue
-		end
-		if !_script_israster(r)
-			# These are all emitted by the vector pass below — :geography as a `coast!` call (its point
-			# layers as the symbol layers they became), :curtain as its 3-D outline, :focal as a real
-			# `meca!` from the stashed catalog — so none of them is a gap.
-			# :contour is `grdcontour` on its grid (`_script_emit_contours!`).
-			r.kind in (:geography, :curtain, :focal, :contour) ||
-				push!(ctx.notes, "NOT EXPORTED: $(r.kind)$(isempty(r.name) ? "" : " '" * r.name * "'")")
-			continue
-		end
-		# One Scene Objects element is one (kind,name); a re-logged recipe must not emit twice. Same
-		# dedup rule, for the same reason, as Save Session's generated-data packing.
-		key = (r.kind, r.name)
-		key in seen && continue
-		push!(seen, key)
-		obj = _find_object(h, _script_obj_kind(r), r.name)
+		_script_israster(r) && continue
+		# These are all emitted by the vector pass below — :geography as a `coast!` call (its point
+		# layers as the symbol layers they became), :curtain as its 3-D outline, :focal as a real
+		# `meca!` from the stashed catalog — so none of them is a gap.
+		# :contour is `grdcontour` on its grid (`_script_emit_contours!`).
+		r.kind in (:geography, :curtain, :focal, :contour) ||
+			push!(ctx.notes, "NOT EXPORTED: $(r.kind)$(isempty(r.name) ? "" : " '" * r.name * "'")")
+	end
+	for (r, obj, _, _) in plotted
 		step = _script_emit_raster!(ctx, r, obj, isempty(steps))
 		push!(steps, step)
 		for b in step.binds

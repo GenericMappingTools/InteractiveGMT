@@ -318,7 +318,7 @@ end
 	# were written to do. The hole this guard exists to close is a DEVELOPER with a working local
 	# build getting a green suite that never entered the DLL; that is not a CI situation.
 	         get(ENV, "CI", "") != ""
-	haslib = isfile(InteractiveGMT._LOCAL_LIB) || isfile(InteractiveGMT._SHARED_LIB)
+	haslib = isfile(InteractiveGMT._LOCAL_LIB) || isfile(InteractiveGMT._shared_lib())
 	if !_RUN_GUI && haslib && !waived
 		@error "The :gui tier was SKIPPED although gmtvtk is built and present. Those items are " *
 		       "the only cover for everything that lives in the DLL (the nested-grid quantization " *

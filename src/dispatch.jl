@@ -133,6 +133,8 @@ function viz(name::AbstractString; kwargs...)
 	# A real file -> read it (gmtread auto-detects format), record it in the Recent Files list,
 	# and dispatch by the returned type (grid -> view_grid, image -> view_image, dataset -> points/fv).
 	if isfile(name)
+		# PostScript is a page, shown by Ghostscript in GSview (gsview.jl), not data for a 3-D window.
+		lowercase(splitext(name)[2]) in (".ps", ".eps") && return gsview(String(name))
 		# Never open the same file twice: if it is already shown in a live window, raise that
 		# window and silently ignore this (and every later) request for the same path.
 		_open_window_for(name) != C_NULL && return nothing

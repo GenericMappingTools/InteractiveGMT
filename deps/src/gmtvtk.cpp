@@ -41,6 +41,7 @@
 //   76_hydrology   Grid Tools > Drainage analysis: basins, rivers, flow accumulation, TWI (src/hydrology.jl)
 //   80_rubberband  Ctrl+right-drag point-cloud selection
 //   85_polygon     toolbar polygon draw/edit tool (3-D vertices draped on the relief)
+//   87_gsview      GSview: PostScript viewer window, Ghostscript's display device in-process (gs / gswin64)
 //   87_vtkio       VTK's own file formats (.vtp/.vti/.vtu/... ) read + written natively by VTK
 //   88_volume      3-D volume layer (EMC Earth models): slice planes + their dialog
 //   90_c_api       extern "C" gmtvtk_ *exports (the host C API) + demo main()
@@ -74,7 +75,8 @@ static bool skyViewOpen(QWidget *parent, Scene *scene);
 static bool eclipseOpen(QWidget *parent, Scene *scene);
 static void workspaceShow(Scene *s);   // 77_workspace.cpp (status-corner Workspace button)
 static void workspaceToggle(Scene *s); // 77_workspace.cpp (that button: show <-> hide)
-static void notebookOpen(Scene *s);    // 86_notebook.cpp (Tools > Notebook)
+static void notebookOpen(Scene *s);    // 86_notebook.cpp (Tools > Notebook > Jupyter)
+static void notebookBasicOpen(Scene *s);   // 86_notebook_basic.cpp (Tools > Notebook > Basic)
 #include "70_window.cpp"
 #include "71_nodegraph.cpp"
 #include "77_workspace.cpp"
@@ -93,6 +95,8 @@ static void notebookOpen(Scene *s);    // 86_notebook.cpp (Tools > Notebook)
 #include "80_rubberband.cpp"
 #include "85_polygon.cpp"
 #include "86_notebook.cpp"
+#include "86_notebook_basic.cpp"
+#include "87_gsview.cpp"
 #include "87_vtkio.cpp"
 #include "88_volume.cpp"
 #include "90_c_api.cpp"

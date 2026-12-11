@@ -2524,6 +2524,18 @@ static void runGridInfo(Scene *s, const QString &nm) {
 	showInfoText(s->win, "Info — grdinfo — " + nm, txt);
 }
 
+// "Volume slices…" on a cube's handle: the cube's three slice planes, as a volume layer of its own
+// (Julia InteractiveGMT._on_cube_volume, volume.jl, which reports its own errors). Shared by the
+// base-surface and extra-grid handle menus.
+static void runCubeVolume(Scene *s, const QString &nm) {
+	if (!g_juliaEval) return;
+	const QString cmd = QString("InteractiveGMT._on_cube_volume(Ptr{Cvoid}(UInt(%1)),raw\"%2\")")
+		.arg((qulonglong)reinterpret_cast<uintptr_t>(s)).arg(nm);
+	std::vector<char> buf(1 << 12);
+	int n = g_juliaEval(s, cmd.toStdString().c_str(), buf.data(), (int)buf.size());
+	if (n < 0) sceneLogError(s, QString::fromUtf8(buf.data(), -n));   // Julia threw -> Errors tab
+}
+
 // Properties menu for the BASE relief surface row: Save, grid-pile stacking, and Remove.
 static void surfaceObjectMenu(Scene *s, const QPoint &gp) {
 	const QString nm = s->surfName.empty() ? QString("Surface") : QString::fromStdString(s->surfName);
@@ -2537,6 +2549,7 @@ static void surfaceObjectMenu(Scene *s, const QPoint &gp) {
 	QAction *aCube = nullptr;                                // present iff this base grid is a 3-D cube variable
 	if (s->cubeNLayers > 1 && g_juliaCubeSlider)
 		aCube = m.addAction("Cube layers…");
+	QAction *aVol = (s->cubeNLayers > 1 && g_juliaEval) ? m.addAction("Volume slices…") : nullptr;
 	QAction *aMovie = s->cubeNLayers > 1 ? m.addAction("Make movie…") : nullptr;
 	QAction *aAqua = nullptr;                                // present iff this surface is an Aquamoto layer
 	if (g_aquamotoReopen && g_aquamotoHasWindow && g_aquamotoHasWindow(s))
@@ -2555,6 +2568,7 @@ static void surfaceObjectMenu(Scene *s, const QPoint &gp) {
 	if (c == aInfo) { runGridInfo(s, nm); return; }
 	if (aTransplant && c == aTransplant) { runNestedTransplant(s, nm); return; }
 	if (aCube && c == aCube) { g_juliaCubeSlider(s, nm.toUtf8().constData()); return; }
+	if (aVol && c == aVol) { runCubeVolume(s, nm); return; }
 	if (aMovie && c == aMovie) { openMakeMovie(s); return; }
 	if (aAqua && c == aAqua) { g_aquamotoReopen(s); return; }
 	if (c == aMove) { if (moveObjectToNewWindow(s, "grid", nm)) sceneRemoveSurface(s); return; }
@@ -2633,6 +2647,7 @@ static void gridObjectMenu(Scene *s, vtkProp3D *actor, const QPoint &g) {
 	QAction *aCube = nullptr;                             // present iff this extra grid is a 3-D cube variable
 	if (s->extras[idx].cubeLayers > 1 && g_juliaCubeSlider)
 		aCube = m.addAction("Cube layers…");
+	QAction *aVol = (s->extras[idx].cubeLayers > 1 && g_juliaEval) ? m.addAction("Volume slices…") : nullptr;
 	QAction *aMovie = s->extras[idx].cubeLayers > 1 ? m.addAction("Make movie…") : nullptr;
 	m.addSeparator();
 	addGridStackActions(s, m, &s->extras[idx].gstack);   // grid-pile draw order (base relief + grids)
@@ -2645,6 +2660,7 @@ static void gridObjectMenu(Scene *s, vtkProp3D *actor, const QPoint &g) {
 	if (c == aInfo) { runGridInfo(s, nm); return; }
 	if (aTransplant && c == aTransplant) { runNestedTransplant(s, nm); return; }  // fill blank nested grid
 	if (aCube && c == aCube) { g_juliaCubeSlider(s, nm.toUtf8().constData()); return; }
+	if (aVol && c == aVol) { runCubeVolume(s, nm); return; }
 	if (aMovie && c == aMovie) { openMakeMovie(s); return; }
 	if (c == aMove || c == aDel) {
 		// Move = open this grid in a new window, then delete it from here; a failed move keeps it.
