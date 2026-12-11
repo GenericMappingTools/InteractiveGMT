@@ -43,6 +43,7 @@ const _TEST_SYMBOLS = (
 	:gmtvtk_set_flat2d_test, :gmtvtk_objrows_test, :gmtvtk_objtree_test, :gmtvtk_xyplot_mark_test, :gmtvtk_profile_marker_test, :gmtvtk_xyplot_linedot_test,
 	:gmtvtk_fft_dialog_test, :gmtvtk_fft_close_test, :gmtvtk_interp_options_roundtrip_test, :gmtvtk_profile_begin_test, :gmtvtk_profile_drag_test, :gmtvtk_objects_rebuild_test, :gmtvtk_transplant_cands_test, :gmtvtk_active_grid_name_test, :gmtvtk_fft_sizes_test, :gmtvtk_fft_park_test, :gmtvtk_scene_adopt_test,
 	:gmtvtk_ecmwf_dialog_test,
+	:gmtvtk_illum_ui_test, :gmtvtk_recent_menu_test, :gmtvtk_illum_dialog_test, :gmtvtk_volume_cube_test,          # Volume slices dialog, cube mode: clicks its widgets, reports the drawn block
 	:gmtvtk_set_fftstuff_callback,
 	:gmtvtk_fault_open_dialog_test, :gmtvtk_fault_close_dialog_test, :gmtvtk_trace_zbounds_test,
 	:gmtvtk_meca_drag_test,

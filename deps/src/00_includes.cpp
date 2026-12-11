@@ -237,6 +237,7 @@
 #include <vtkDataSetWriter.h>
 #include <vtkPolyDataWriter.h>
 #include <vtkDataSetSurfaceFilter.h>
+#include <vtkClipDataSet.h>        // 88_volume.cpp: cube mode on a non-lattice volume
 #include <vtkCellArrayIterator.h>
 #include <vtkTriangleFilter.h>
 

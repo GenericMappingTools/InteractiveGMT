@@ -157,6 +157,48 @@ _hs_declare_look(scene::Ptr{Cvoid}, side::Int = -1) =
 	ccall(_fn(:gmtvtk_set_relief_look_side_h), Cvoid, (Ptr{Cvoid}, Cint, Cint, Cint),
 	      scene, Cint(3), Cint(1), Cint(side))
 
+# ---------------------------------------------------------------------------------------------
+# ILLUMINATION METHODS 2/3/4 ON A VOLUME (an Earth model, a cube's volume). The window shows a STACK OF
+# MAPS: each slice plane, and each face of a cube block, is a map of the model's values. A map is lit from
+# its own relief -- so GMT's reflectance (the SAME `_hs_reflectance_rng` a plain grid goes through, never a
+# second implementation) is computed for EVERY node plane of the model, one per fixed axis, and the viewer
+# lights each slice from the plane it stands on. The value field is the relief, in the plane's own node
+# steps and scaled by the model's value span, exactly as the viewer's own slice normals read it
+# (88_volume.cpp volumeSliceNormals), so every method sees the same slope on a slice that the Shading dock's
+# light does. Handing GMT the 3-D model itself is what failed ("matrix is empty": grdgradient takes a map).
+_hs_is_volume(G) = G isa GMTgrid && ndims(G.z) == 3
+
+function _hs_volume_shade!(scene::Ptr{Cvoid}, name::AbstractString, G::GMTgrid, model::Int, d::Dict{String,String})
+	nx, ny, nz = length(G.x), length(G.y), size(G.z, 3)
+	(startswith(G.layout, "BR") && length(G.z) == nx * ny * nz) ||
+		error("Illumination of a volume needs its nodes x-fastest, south first; this one is laid out \"$(G.layout)\"")
+	V = reshape(vec(G.z), nx, ny, nz)
+	fin = Float64[x for x in view(V, 1:max(1, length(V) ÷ 50000):length(V)) if isfinite(x)]
+	isempty(fin) && error("Illumination of a volume: the model has no finite values")
+	sort!(fin)
+	span = fin[clamp(round(Int, 0.99 * length(fin)), 1, length(fin))] - fin[clamp(round(Int, 0.01 * length(fin)), 1, length(fin))]
+	span > 0 || (span = 1.0)
+	# one plane, lit: `P[iw, iu]` is the value field over the plane, in node steps (u, w = its free axes)
+	function lit(P::AbstractMatrix)
+		nw, nu = size(P)
+		Gp = GMT.mat2grid(Float32.(P) .* Float32(0.25 * max(nu, nw) / span); x = collect(1.0:nu), y = collect(1.0:nw))
+		R, _ = _hs_reflectance_rng(Gp, model, d)
+		size(R) == (nw, nu) || error("Illumination of a volume: a $(nu)x$(nw) slice came back as $(size(R))")
+		return R
+	end
+	out = [zeros(Float32, nx, ny, nz) for _ in 1:3]      # one reflectance cube per fixed axis, x fastest
+	for k in 1:nz; out[3][:, :, k] = permutedims(lit(permutedims(V[:, :, k]))); end
+	for j in 1:ny; out[2][:, j, :] = permutedims(lit(permutedims(V[:, j, :]))); end
+	for i in 1:nx; out[1][i, :, :] = permutedims(lit(permutedims(V[i, :, :]))); end
+	for a in 0:2
+		ok = GC.@preserve out ccall(_fn(:gmtvtk_volume_shade_h), Cint, (Ptr{Cvoid}, Cstring, Cint, Ptr{Cfloat}, Cint, Cint),
+		                            scene, name, Cint(a), out[a+1], Cint(length(out[a+1])), Cint(model))
+		ok == 1 || error("Illumination of a volume: the viewer refused the reflectance of the $("xyz"[a+1]) planes")
+	end
+	_hs_declare_look(scene)
+	return nothing
+end
+
 function _hs_push_grid(scene::Ptr{Cvoid}, G::GMTgrid, model::Int, d::Dict{String,String}, side::Int)
 	R, (x0, x1, y0, y1) = _hs_reflectance_rng(G, model, d)
 	_hs_push(scene, R, x0, x1, y0, y1, model, side)
@@ -433,6 +475,8 @@ function _on_hillshade(scene::Ptr{Cvoid}, raw::String)::Cint
 				# the tank: both its sides; any other grid: THAT layer's light only (side 2 = the active layer)
 				aimsTank ? _hs_push(scene, Matrix{Float32}(undef, 0, 0), 0.0, 0.0, 0.0, 0.0, -1) :
 				           _hs_push_named(scene, gname, Matrix{Float32}(undef, 0, 0), 0.0, 0.0, 0.0, 0.0, -1)
+				ccall(_fn(:gmtvtk_volume_shade_h), Cint, (Ptr{Cvoid}, Cstring, Cint, Ptr{Cfloat}, Cint, Cint),
+				      scene, gname, Cint(-1), C_NULL, Cint(0), Cint(-1))      # a volume's planes: every light off
 			end
 			# Removal undoes what the models did: an Aquamoto layer also stops re-lighting itself at
 			# every new timestep (the loaded model is what makes _aquamoto_slice do that).
@@ -469,6 +513,12 @@ function _on_hillshade(scene::Ptr{Cvoid}, raw::String)::Cint
 
 		G = _find_object(scene, :grid, gname)
 		(G isa GMTgrid) || error("Illumination works on the grid this window is showing, and this window is showing none")
+		# A VOLUME is lit plane by plane (`_hs_volume_shade!`): GMT lights a map, never the 3-D model.
+		if model in (2, 3, 4) && _hs_is_volume(G)
+			_hs_volume_shade!(scene, gname, G, model, d)
+			_session_record_illum!(scene, raw, side)
+			return Cint(1)
+		end
 
 		elev = num("elev", 30.0)                   # the false colour's own input; the reflectance models
 		                                           # read azim/elev inside `_hs_reflectance`

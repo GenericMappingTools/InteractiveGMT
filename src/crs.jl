@@ -260,7 +260,16 @@ function _wrap_lon!(M::Matrix{Float64}, srs::AbstractString, b)
 	_project_is_geog(srs) || return M
 	W0 = 0.5 * (b[1] + b[2]) - 180.0
 	for r in 1:size(M, 1)
-		isnan(M[r, 1]) || (M[r, 1] = _lon_into(M[r, 1], W0))
+		isnan(M[r, 1]) && continue
+		# A vertex exactly on the EAST edge of the turn (lon = +180 of a -180..180 frame: where GMT cuts a polygon
+		# at the date line) stays there. `_lon_into` maps the half-open turn [W0, W0+360), so it threw that vertex
+		# to the WEST edge (-180) while its neighbours stayed at ~179.9: a 360-degree jump, drawn as a straight line
+		# right across the map or the globe -- the stray horizontal lines through Fiji, Chukotka and Antarctica.
+		if abs(M[r, 1] - (W0 + 360.0)) < 1e-6         # (GMT writes it as 180.0000000001 as often as 180)
+			M[r, 1] = W0 + 360.0
+			continue
+		end
+		M[r, 1] = _lon_into(M[r, 1], W0)
 	end
 	return M
 end

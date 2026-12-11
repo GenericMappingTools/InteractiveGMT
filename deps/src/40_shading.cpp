@@ -1354,6 +1354,20 @@ static void hillshadeMapper(Scene *s, vtkActor *act) {
 	layerZOf(s, act, lzf, lve);                    // THIS actor's own normaliser + VE (VE is what we want)
 	// ...and THIS actor's own LIGHTING reference, from its own z range, in place of the geometry
 	// normaliser: see makeReliefLight. Each layer lights like terrain from its own numbers.
+	// A VOLUME's slice normals are the relief of its VALUE field (88_volume.cpp), shaded with the same drawn-scale
+	// factors the flat map uses. On the globe `lzf` is re-derived from the sphere's geometry and comes out so
+	// large that every normal's tilt is divided away -- a flat, uniform grey, the relief the same method shows on
+	// the flat map gone. So a volume on the globe is lit with ITS OWN flat-map factors: its own normaliser
+	// (a tenth of the model's width over its depth span, as the flat map derives it) and its own VE.
+	if (s->globe)
+		for (auto &ex : s->extras)
+			if (ex.vol && ex.actor.Get() == act && ex.vol->rg) {
+				double vb[6];                                  // the model's own box, in its own units
+				ex.vol->rg->GetBounds(vb);
+				if (vb[5] > vb[4]) lzf = 0.1 * (vb[1] - vb[0]) / (vb[5] - vb[4]);   // the flat map's normaliser: a tenth of the width over the depth span
+				lve = ex.ve;
+				break;
+			}
 	const ReliefLight L = makeReliefLight(s, lookOfActor(s, act), lzf, lve);
 
 	const vtkIdType n = perCell ? pd->GetNumberOfCells() : pd->GetNumberOfPoints();
@@ -1377,6 +1391,10 @@ static void hillshadeMapper(Scene *s, vtkActor *act) {
 	// not this layer's business (see externShadeOwns).
 	const ExternShade *extE = externShadeOfActor(s, act);   // THIS layer's own light, or none
 	const bool ext = extE != nullptr;
+	// A VOLUME's slice carries the reflectance of ITS OWN node plane as a point array (88_volume.cpp,
+	// volumeAttachShade): taken by node, since a vertical plane has no (x,y) map to sample.
+	vtkDataArray *illA = perCell ? nullptr : pd->GetPointData()->GetArray("illum");
+	const bool illOn = ext && illA && illA->GetNumberOfTuples() == pd->GetNumberOfPoints();
 	// A tsunami surface normally never reaches this loop: it wears the layer picture (above). This is
 	// only the case of no picture to wear yet, and then its nodes get their two bars' colours, unlit —
 	// there is no second tsunami light here.
@@ -1443,8 +1461,9 @@ static void hillshadeMapper(Scene *s, vtkActor *act) {
 		if (aqua) {
 			// colours only (see above)
 		}
-		else if (ext || lk.useHillshade) {
-			if (ext) { double p[3]; posOf(i, p); ei = externShadeAt(*extE, p[0], p[1]); }
+		else if (ext || illOn || lk.useHillshade) {
+			if (illOn) ei = illA->GetTuple1(i);
+			else if (ext) { double p[3]; posOf(i, p); ei = externShadeAt(*extE, p[0], p[1]); }
 			if (lk.useHillshade)                                         // colour only when the look is unlit
 				applyReliefShade(L, nv, c, std::isnan(ei) ? nullptr : &ei);  // SHARED shade (extern / grdimage / Lambert)
 		}

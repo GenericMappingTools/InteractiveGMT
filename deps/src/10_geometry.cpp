@@ -1061,6 +1061,29 @@ struct VolumeSlices {
 	// a depth in km. A cube's time/level axis or a VTK model's z says what it is (gmtvtk_volume_zaxis_h).
 	std::string zname = "Depth", zunit = "km";
 	bool zdown = true;                       // show -z (a depth); false = z as it is
+	// CUBE MODE (88_volume.cpp): instead of up to three planes, ONE axis (cubeAxis) is active and the
+	// volume from its begin up to the slider (cubeEnd[axis] false) or from the slider to its end (true)
+	// is drawn as a solid block, all six faces filled with the model's values. onSaved keeps the planes'
+	// switches while the mode is on (`on` mirrors the active axis, for whoever reads on[2]).
+	bool cube = false;
+	int cubeAxis = 2;
+	bool cubeEnd[3] = { false, false, false };
+	bool onSaved[3] = { true, true, true };
+	// CUT-AWAY (88_volume.cpp volumeCutawayPD): a box is taken out of the volume -- on each axis from the slider
+	// to the end (cutEnd[a]) or from the start to the slider -- and what is exposed is drawn: the three faces of
+	// the hole, and the top map everywhere except over it. Exclusive with the cube mode.
+	bool cut = false;
+	bool cutEnd[3] = { true, true, true };
+	// GMT illumination (methods 2/3/4) of every node plane, per fixed axis (gmtvtk_volume_shade_h): the
+	// reflectance bytes only, indexed by node (88_volume.cpp volumeAttachShade).
+	ExternShade shade[3];
+	// ON THE GLOBE (88_volume.cpp volumeSyncGlobe): the planes are drawn on the sphere, so their z is the
+	// radius: z is scaled by globeZ into the body mapping's units (physical depth at the Earth's scale, times
+	// the layer's own VE) and the horizontal slice stands ON the surface -- it is the map. 0 = flat view.
+	bool onGlobe = false;
+	double globeZ = 0.0;
+	double hk = 1.0;                  // the CUBE's own height factor (dialog): scales the vertical sections / block, not the horizontal slice
+	double rve = 1.0;                 // the layer's VE (gizmo) as last drawn: the relief of the horizontal layer's values (1 = flat)
 };
 
 struct ExtraObj {
@@ -1837,6 +1860,10 @@ struct Scene {
 		vtkMTimeType                 srcMTime = 0;
 	};
 	std::map<vtkActor *, GlobeHook> globeHooks;
+	// THE EARTH SHELL (88_volume.cpp earthShellSync): the faint sphere a volume on the globe is read against.
+	vtkSmartPointer<vtkActor> earthShell;
+	bool   earthOn = true;
+	double earthOpacity = 0.15;
 	// THE FAR SIDE IS ALWAYS HIDDEN. The terrain sphere occludes itself, but only where there IS
 	// terrain: a coastline (or any vector) on the back of the planet has nothing in front of it over a
 	// regional grid, and even over a global one a line riding sea level can graze past the limb. So
@@ -2488,6 +2515,7 @@ static double sceneZRefFor(Scene *s, double zlo, double zhi,   // this file, bel
 static double sceneZRefForExtra(Scene *s, const ExtraObj &ex); // ...asked about a dropped layer's own frame
 static void sceneSetAquaWindow(Scene *s, bool on);             // 70_window.cpp: THE Scene::aquaWindow setter
 static double activeVE(Scene *s);                        // 50_scene.cpp, beside resolveActiveGrid
+static void volumeRefresh(Scene *s, ExtraObj &ex);          // 88_volume.cpp: refill a volume layer's planes
 static double *activeVEPtr(Scene *s);                    // ...and its writable face, for the VE controls
 void gizmoSyncVE(Scene *s);                              // 20_gizmo.cpp -- re-read the handle's number
 double gizmoShownVE(Scene *s);                           // ...and what it is showing right now
@@ -2543,7 +2571,7 @@ static void layerZOf(Scene *s, vtkProp3D *a, double &zfac, double &ve) {
 		if (ex.actor.Get() == a || ex.drape.Get() == a) {
 			// BOTH halves are this layer's: its own axis mapping and its own ve. Taking the mapping from
 			// the window while the ve came from the layer is what lit one grid by another's numbers.
-			zfac = sceneZRefForExtra(s, ex);  ve = ex.ve;  return;
+			zfac = sceneZRefForExtra(s, ex);  ve = ex.vol ? ex.vol->hk : ex.ve;  return;   // a volume's height is its cube factor, not the gizmo's relief
 		}
 }
 
@@ -2558,7 +2586,7 @@ static double veOfActor(Scene *s, vtkProp3D *a) {
 	if (!s) return 1.0;
 	if (a)
 		for (auto &ex : s->extras)
-			if (ex.actor.Get() == a || ex.drape.Get() == a) return ex.ve;
+			if (ex.actor.Get() == a || ex.drape.Get() == a) return ex.vol ? ex.vol->hk : ex.ve;
 	return s->ve;
 }
 
@@ -2578,7 +2606,7 @@ static double veOfOwner(Scene *s, int owner) {
 	if (!s) return 1.0;
 	if (owner != kAxesOwnerBase)
 		for (auto &ex : s->extras)
-			if (ex.tag == owner) return ex.ve;
+			if (ex.tag == owner) return ex.vol ? ex.vol->hk : ex.ve;
 	return s->ve;
 }
 
@@ -3744,6 +3772,20 @@ static inline void surfGetBounds(Scene *s, double b[6]) {
 	// quantities and would describe a frame that exists in no mode but the flat one, so neither
 	// applies here: a bbox in degrees means nothing once the data is on a sphere.
 	if (s->globe) {
+		// A VOLUME carries no base relief: the placeholder under it is not what the window shows. The
+		// bounds are those of the volumes standing on the sphere (their geometry went through the same
+		// mapping), so the camera frames the planet region the model covers.
+		double u[6] = { 1e300, -1e300, 1e300, -1e300, 1e300, -1e300 };
+		bool anyVol = false;
+		for (auto &ex : s->extras) {
+			if (!ex.vol || !ex.actor || !ex.actor->GetVisibility()) continue;
+			double e[6];
+			ex.actor->GetBounds(e);
+			if (!(e[1] >= e[0])) continue;
+			for (int i = 0; i < 3; ++i) { u[2*i] = std::min(u[2*i], e[2*i]);  u[2*i+1] = std::max(u[2*i+1], e[2*i+1]); }
+			anyVol = true;
+		}
+		if (anyVol) { for (int i = 0; i < 6; ++i) b[i] = u[i];  return; }
 		if (vtkProp3D *p = surfProp(s)) p->GetBounds(b);
 		else { b[0]=b[2]=b[4] = -s->globeR; b[1]=b[3]=b[5] = s->globeR; }
 		return;
@@ -6244,6 +6286,11 @@ static inline void sceneLayerSetVisibleByProp(Scene *s, vtkProp3D *p, bool on) {
 // numbered in its own raster's limits and units. Only ONE of them is drawn at a time (see the end).
 static void globeFrameUpdate(Scene *s, bool visible);   // 70_window.cpp: the graticule, the globe's frame
 static void sceneGlobeSync(Scene *s);                   // below: put the WHOLE scene on the sphere / take it off
+static void volumeSyncGlobe(Scene *s, ExtraObj &ex, bool on);   // 88_volume.cpp: a volume's planes follow the view mode
+static ExtraObj *volumeUnderCursor(Scene *s);                     // 88_volume.cpp: the readout of a volume
+static bool volumeReadout(Scene *s, ExtraObj &ex, double lon, double lat, double zBody, double wz, QString &txt);
+static bool volumePickAt(Scene *s, double mx, double my, double w[3]);
+static void earthShellSync(Scene *s);                           // 88_volume.cpp: the faint Earth surface under a volume on the globe
 // Defined in 50_scene.cpp (it needs the image placement + actor rebuild); declared here because
 // applyVE drives it — see ExtraObj::zposAuto.
 static void sceneRefloatAutoImages(Scene *s);
@@ -6489,6 +6536,10 @@ static void sceneGlobeSync(Scene *s) {
 	// Re-aim the far-side clip BEFORE anything is hooked, so a mapper joining this frame is given a
 	// plane that already points the right way (and so the plane exists at all on the first pass).
 	if (on) sceneGlobeAimClip(s);
+	// A volume's planes carry their own z, so the mode reaches them here, not through the body transform alone.
+	// (Going UP: before the hooks, so the filter is fed the planes already in the body's z. Going DOWN: after
+	// them, below -- the detach puts back the mapper input it saved, which would undo the refill.)
+	if (on) for (auto &ex : s->extras) if (ex.vol) volumeSyncGlobe(s, ex, true);
 	for (vtkActor *a : surfActors(s)) globeAttachActor(s, a, on);
 	globeAttachActor(s, s->drape, on);
 	// A vector's lift depends on whether it is standing on the ground (clamped) or floating at its own
@@ -6520,6 +6571,8 @@ static void sceneGlobeSync(Scene *s) {
 	// layer plotted after the globe went up. symbolApplyZ is a no-op for a layer already in the right
 	// state, so this is free for everything that has not changed.
 	for (auto &sl : s->symbols) symbolApplyZ(s, sl);
+	if (!on) for (auto &ex : s->extras) if (ex.vol) volumeSyncGlobe(s, ex, false);
+	earthShellSync(s);
 	// Hooks whose actor has since been deleted: drop them, so the map never grows without bound and a
 	// later detach cannot reach into freed memory.
 	if (!on) s->globeHooks.clear();
@@ -6630,6 +6683,7 @@ static void applyVE(Scene *s) {
 		if (cu.actor) cu.actor->SetScale(kx, 1.0, G ? 1.0 : layerZScale(s, cu.veOwner));
 	sheetSliderScale(s);                          // a sheet stack's level slider rides the same scales
 	for (auto &ex : s->extras) {                                       // each dropped grid/image at ITS OWN VE
+		if (ex.vol && ex.vol->rve != ex.ve) volumeRefresh(s, ex);    // the gizmo's VE is the horizontal layer's relief: redraw it
 		// A GRID has a real elevation span (ex.zmin/ex.zmax, set by gmtvtk_add_surface_h's grid branch) and
 		// rides ITS OWN axis mapping times ITS OWN ve. An IMAGE has no span of its own -- it is a flat plane
 		// at ex.zpos, never given ex.zmin/ex.zmax (they stay the ExtraObj default, 0/0) -- so feeding them to
@@ -6647,7 +6701,7 @@ static void applyVE(Scene *s) {
 		// s->gridZ), so it is welded to the base exactly like s->drape and rides kzBase. At its own ve the
 		// base flattened under VE -> 0 while the picture on it kept standing at ve 1.
 		const double kzEx = G ? 1.0 : (ex.isImage && ex.draped) ? kzBase
-		                  : (ex.isImage ? s->zfac : sceneZRefForExtra(s, ex)) * ex.ve;
+		                  : (ex.isImage ? s->zfac : sceneZRefForExtra(s, ex)) * (ex.vol ? 1.0 : ex.ve);
 		if (ex.actor) ex.actor->SetScale(kx, 1.0, kzEx);  // (flat image z=zpos is baked in geometry -> scale carries VE)
 		if (ex.drape) ex.drape->SetScale(kx, 1.0, kzEx);
 	}
@@ -7548,6 +7602,8 @@ static void onMouseMoveRead(vtkObject*, unsigned long, void *clientData, void* /
 			}
 			pt = t; pf = fv; have = true;
 		}
+	} else if (!haveActive && volumeUnderCursor(s) && volumePickAt(s, (double)mx, (double)my, w)) {
+		hit = true;                  // a VOLUME is what the eye sees: its slice under the cursor, at its own depth
 	} else if (s->imageOnly) {
 		if (dirz != 0.0) {
 			const double t0 = -nr[2] / dirz;
@@ -7672,7 +7728,15 @@ static void onMouseMoveRead(vtkObject*, unsigned long, void *clientData, void* /
 				dnPal = &s->palette;
 			}
 		}
-		if (haveDN) {
+		// A VOLUME under the cursor answers with its geographic coordinates, its depth and ITS VALUE there --
+		// never the colour of the pixel (the rgb branch below is for pictures). Only when no grid and no image
+		// is what the eye sees here.
+		QString volTxt;
+		ExtraObj *volX = (!haveActive && !seen.valid && !haveDN) ? volumeUnderCursor(s) : nullptr;
+		const bool volRead = volX && volumeReadout(s, *volX, rdX, rdY, rdZ, w[2], volTxt);
+		if (volRead) {
+			s->win->statusBar()->showMessage(volTxt);
+		} else if (haveDN) {
 			// A classified image names its values (Köppen-Geiger: 14 = "Cfa — Temperate, no dry season,
 			// hot summer"): the name follows the number. Images without names print what they always did.
 			QString cls;

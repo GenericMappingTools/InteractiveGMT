@@ -1046,7 +1046,12 @@ static double groundZAt(Scene *s, double x, double y) {
 		double b[6];
 		v.rg->GetBounds(b);
 		if (x < b[0] || x > b[1] || y < b[2] || y > b[3]) return std::numeric_limits<double>::quiet_NaN();
-		return v.rg->GetZCoordinates()->GetTuple1(v.at[2]);
+		// THE GROUND IS THE DEPTH LAYER, in every view: the line stands on the slice and follows the Depth slider.
+		// On the globe the slice's z is a radius, scaled into the body's units (VolumeSlices::globeZ, the same
+		// factor its planes were given), or the line would be laid at a different radius than the layer it
+		// is clamped to.
+		const double zs = v.rg->GetZCoordinates()->GetTuple1(v.at[2]);
+		return v.onGlobe ? zs * v.globeZ : zs;
 	}
 	return sampleActiveZ(s, x, y);
 }

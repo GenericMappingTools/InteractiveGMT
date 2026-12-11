@@ -1755,7 +1755,9 @@ static double *activeVEPtr(Scene *s) {
 	const ActiveGrid ag = resolveActiveGrid(s);
 	if (ag.valid && ag.tag >= 0)
 		for (auto &ex : s->extras)
-			if (ex.tag == ag.tag) return &ex.ve;
+			if (ex.tag == ag.tag) {
+				return &ex.ve;
+			}
 	return &s->ve;
 }
 

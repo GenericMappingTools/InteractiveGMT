@@ -270,14 +270,52 @@ const _GEO_LINE_PT = 0.75
 # "" for lines already in the window's own units (grdfill's hole outlines). Lines in any other system
 # than the window's are brought across by `_lines_to_window` (crs.jl) — cut to the window's footprint
 # and reprojected — before they are drawn; per-segment `info` follows each piece.
+# A geographic polyline cut wherever it JUMPS: across the date line (longitude changing by more than 180 in one
+# step -- the -180/180 seam of a global coastline) and along a pole (both ends at +-90, a degenerate run that
+# is a whole row of longitudes standing on one point). Left joined, the globe draws those steps as a straight
+# lon/lat chord across the planet -- the stray horizontal lines. Returns the pieces (a vector of matrices).
+function _break_geo_jumps(M::AbstractMatrix)
+	n = size(M, 1)
+	n < 2 && return [Matrix{Float64}(M)]
+	pieces = Matrix{Float64}[];  start = 1
+	@inbounds for i in 1:n-1
+		dlon = abs(M[i+1, 1] - M[i, 1])
+		pole = abs(M[i, 2]) > 89.999 && abs(M[i+1, 2]) > 89.999
+		if isnan(M[i, 1]) || isnan(M[i+1, 1]) || dlon > 180.0 || (pole && dlon > 1e-9)
+			i > start && push!(pieces, Matrix{Float64}(M[start:i, :]))
+			start = i + 1
+		end
+	end
+	n > start && push!(pieces, Matrix{Float64}(M[start:n, :]))
+	return pieces
+end
+
 function _add_geo_overlay(scene::Ptr{Cvoid}, D; color=(0.0, 0.0, 0.0), linewidth=_GEO_LINE_PT,
                           name::AbstractString="", noConvertToPoints::Bool=false,
                           group::AbstractString="", info::Vector{String}=String[],
                           srs::AbstractString=_LONLAT)
 	segs0 = D isa GMTdataset ? [D] : collect(D)
 	mats = [seg isa GMTdataset ? seg.data : seg for seg in segs0]
-	segs, owner, _ = _lines_to_window(scene, srs, mats)
-	length(info) == length(segs0) && (info = info[owner])
+	# geographic lines are cut where they jump the date line or run along a pole (see _break_geo_jumps); each
+	# piece remembers the segment it came from, so per-segment `info` still follows
+	from = Int[]
+	if srs == _LONLAT
+		cut = Matrix{Float64}[]
+		for (i, m) in enumerate(mats)
+			ps = size(m, 2) >= 2 ? _break_geo_jumps(m) : [Matrix{Float64}(m)]
+			append!(cut, ps);  append!(from, fill(i, length(ps)))
+		end
+		mats = cut
+	else
+		from = collect(1:length(mats))
+	end
+	# ON THE GLOBE (or the cube) the whole planet is drawn: the model's own footprint is not a frame to cut the
+	# coastlines to (a regional volume showed only the part of them over it), and the longitude turn is not
+	# re-centred on it either (that put the seam through the middle of a continent). The globe is geographic by
+	# construction, so the lines go in as they are.
+	globe = srs == _LONLAT && ccall(_fn(:gmtvtk_get_view_mode_h), Cint, (Ptr{Cvoid},), scene) >= 2
+	segs, owner = globe ? (mats, collect(1:length(mats))) : _lines_to_window(scene, srs, mats)[1:2]
+	length(info) == length(segs0) && (info = info[from[owner]])
 	# CLAMPED TO THE GROUND — but NOT here. A boundary line laid at z = 0 is right on a flat map and
 	# wrong the moment the view is 3-D: it hangs at sea level while the relief rises through it. So it
 	# gets draped — through `gmtvtk_line_clamp_h` after the add, which is the SAME one clamp the

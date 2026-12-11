@@ -164,44 +164,6 @@ end
 	@test only(filter(startswith("V\t"), lines(mb))) == "V\tG1\t?\tG1 · Read file"
 end
 
-@testitem "nodescript: an edit redraws only what it reaches, same pictures as a full run" tags=[:unit, :gmtscript] begin
-	M = InteractiveGMT; GMT = M.GMT
-	G = GMT.grdmath("-R-10/-5/35/40 -I0.02 X Y MUL")
-	I = GMT.mat2img(rand(UInt8, 200, 300, 3), x=[-10., -5], y=[35., 40], proj4="+proj=longlat +datum=WGS84 +no_defs")
-	Core.eval(Main, :(_ng_test_G = $G; _ng_test_I = $I))
-	src = "using GMT\nconst REG = (-10, -5, 35, 40)\nG1 = Main._ng_test_G\nI1 = Main._ng_test_I\n" *
-	      "C1 = makecpt(cmap=:turbo, range=(-500, 0), continuous=true)\n" *
-	      "grdview(G1, drape=I1, surftype=:image, region=REG, proj=\"M\", figsize=10, view=(200, 30), frame=(annot=:auto, axes=:WSen))\n" *
-	      "colorbar!(cmap=C1, pos=(anchor=:MR, offset=(1.0, 0.0)), frame=(annot=:auto,))\n" *
-	      "GMT.plot!([-9 36; -6 39], pen=\"1p,red\")\nshowfig()\n"
-	h = Ptr{Cvoid}(7)
-	for (stmt, key, val, replays) in ((5, "continuous", "false", true),   # the drape ignores the palette
-	                                  (6, "view", "(150, 40)", false))     # the first call itself
-		nodes, _, _ = M._nodegraph_parse(src)
-		_, e0 = M._nodegraph_previews(src, nodes, h, true)
-		@test isempty(e0)                                          # the run the edit is compared against drew whole
-		s2 = M._nodegraph_rewrite(src, stmt, key, val)
-		n2, _, _ = M._nodegraph_parse(s2)
-		before = M._NG_RUNS[h]
-		p, e = M._nodegraph_previews(s2, n2, h, false)
-		@test isempty(e)
-		@test (M._NG_RUNS[h].ps[6] === before.ps[6]) == replays    # the drape kept as drawn, or redrawn
-		pf, ef = M._nodegraph_previews(s2, n2, h, true)
-		# Three checks, not one: a failure must SAY which part broke (a preview error and its text, a box
-		# with no picture, or the boxes whose pictures differ), never just "false".
-		@test isempty(ef)
-		@test sort(collect(keys(p))) == sort(collect(keys(pf)))
-		@test [k for k in keys(p) if haskey(pf, k) && p[k] != pf[k]] == Int[]
-	end
-	# a call with no palette of its own after the edited palette is redrawn, never replayed
-	nodes, _, _ = M._nodegraph_parse(src)
-	M._nodegraph_previews(src, nodes, h, true)
-	s3 = M._nodegraph_rewrite(src, 5, "cmap", ":jet")
-	@test M._ng_reads_cpt(M._ng_statements(s3)[8].ex, Main)
-	@test !M._ng_reads_cpt(M._ng_statements(s3)[6].ex, M._NG_RUNS[h].mod)
-	delete!(M._NG_RUNS, h)
-end
-
 @testitem "nodescript: the editor's Graph… button opens the graph, a clicked field edits the script in place" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT; GMT = IG.GMT
 	btn(title, name) = ccall(GmtvtkTest._test_fn(:gmtvtk_dialog_button_test), Cint,

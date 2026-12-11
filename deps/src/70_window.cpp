@@ -6962,10 +6962,9 @@ struct HillshadeState {
 };
 static HillshadeState g_hillshadeState;
 
-// One Illumination dialog per window, alive while parked. Closing it with the X does NOT destroy it:
-// it hides and PARKS as a handle at the bottom of that window's Scene Objects dock, exactly like a
-// closed X,Y plot or Contours dialog — same Scene::parkedTools list, same row builder. Re-picking the
-// menu entry brings the SAME dialog back, never a second one.
+// One Illumination dialog per window. The X closes it for good (no parked handle) after saving what it
+// showed in g_hillshadeState, which the next dialog restores; the menu entry while it is open brings the
+// SAME dialog forward, never a second one.
 class HillshadeDialog;
 static std::map<Scene *, HillshadeDialog *> g_hillshadeDlgs;
 
@@ -7110,6 +7109,25 @@ public:
 		};
 	}
 
+	// THE DIALOG'S STATE, kept for the next one: the X destroys the dialog, and a dialog built later
+	// reads this back (the "restore the last light" block of the constructor). ONE writer, called by
+	// every apply and by the close.
+	void remember() {
+		HillshadeState st;
+		st.valid = true;  st.model = model;
+		st.azim = eAzim->text().trimmed().toDouble();
+		st.elev = eElev->text().trimmed().toDouble();
+		st.azR = eAzR->text().trimmed().toDouble();
+		st.azG = eAzG->text().trimmed().toDouble();
+		st.azB = eAzB->text().trimmed().toDouble();
+		st.ambient = sAmbient.text();  st.diffuse = sDiffuse.text();
+		st.specular = sSpecular.text();  st.shine = sShine.text();
+		st.wavelength = eWave->text().trimmed();
+		st.amp = eAmp->text().trimmed();
+		st.oldAlgo = rbOldAlgo->isChecked();
+		g_hillshadeState = st;
+	}
+
 	// Drop every registry entry pointing at this instance. BY VALUE, not by `scn`: when the owning
 	// viewer window is torn down the dialog dies with it and the Scene may already be gone, so the key
 	// cannot be trusted. ONE function, called by the destructor and by the row's "Delete".
@@ -7123,9 +7141,8 @@ public:
 
 	explicit HillshadeDialog(QWidget *parent, Scene *scene) : scn(scene) {
 		dlg = new QDialog(parent);
-		// WA_DeleteOnClose is deliberately NOT set: the dialog has to survive being closed so the
-		// parked handle can bring it back with its settings intact. Only the row's "Delete" (which
-		// sets reallyClose) lets a close through.
+		// WA_DeleteOnClose is deliberately NOT set: the close filter below saves the state (remember), then
+		// deletes the dialog itself, so the object is never freed under its own close event.
 		dlg->setWindowFlags(Qt::Window | Qt::WindowCloseButtonHint);
 		dlg->setWindowModality(Qt::NonModal);
 		QDialog *d = dlg;
@@ -7143,14 +7160,16 @@ public:
 			HillshadeDialog *hd;
 			CloseParks(QObject *parent, HillshadeDialog *h) : QObject(parent), hd(h) {}
 			bool eventFilter(QObject *o, QEvent *e) override {
-				if (e->type() == QEvent::Close && hd && !hd->reallyClose && sceneAlive(hd->scn)) {
+				// THE X CLOSES FOR GOOD: no parked handle, the dialog goes. What it showed is kept
+				// (remember) and the next one opens on it.
+				if (e->type() == QEvent::Close && hd && !hd->reallyClose) {
+					hd->remember();
+					hd->reallyClose = true;
 					e->ignore();
 					hd->dlg->hide();
-					HillshadeDialog *h = hd;   // a lambda cannot capture a member of the enclosing class
-					parkTool(h->scn, h->dlg, "Illumination", IC_Surface,
-					         "Closed Illumination dialog — double-click to bring it back, click for Show / Delete",
-					         [h]() { h->unpark(); }, h->parkedMenu());
-					unfoldSceneObjects(hd->scn);   // a handle nobody can see is no handle at all
+					if (sceneAlive(hd->scn)) unparkTool(hd->scn, hd->dlg);   // a no-op when it was never parked
+					hd->forget();                    // stop answering for this Scene THIS INSTANT (see the row's Delete)
+					hd->dlg->deleteLater();          // destroyed -> the ctor's connect deletes this object too
 					return true;
 				}
 				return QObject::eventFilter(o, e);
@@ -7832,19 +7851,8 @@ public:
 			}
 		}
 
-		HillshadeState st;
-		st.valid = true;  st.model = model;
-		st.azim = eAzim->text().trimmed().toDouble();
-		st.elev = eElev->text().trimmed().toDouble();
-		st.azR = eAzR->text().trimmed().toDouble();
-		st.azG = eAzG->text().trimmed().toDouble();
-		st.azB = eAzB->text().trimmed().toDouble();
-		st.ambient = sAmbient.text();  st.diffuse = sDiffuse.text();
-		st.specular = sSpecular.text();  st.shine = sShine.text();
-		st.wavelength = eWave->text().trimmed();
-		st.amp = eAmp->text().trimmed();
-		st.oldAlgo = rbOldAlgo->isChecked();
-		g_hillshadeState = st;
+		remember();
+		const HillshadeState &st = g_hillshadeState;   // what was just remembered: the request block reads it
 
 		QStringList kv;
 		kv << QString("model=%1").arg(model);
@@ -31191,16 +31199,23 @@ static const int kRecentMax = 40;
 // The Recent Files submenu opens with its TOP right under the window's icons row (the lowest visible
 // top-area toolbar), not level with its own "Recent Files" entry -- a long list then has the whole
 // height below the toolbar to unfold in instead of starting half way down the File menu.
+// The screen y of that spot, -1 when the window has no visible top toolbar.
+static int recentMenuTop(QMainWindow *win) {
+	int top = -1;
+	if (!win) return top;
+	for (QToolBar *tb : win->findChildren<QToolBar*>())
+		if (tb->isVisible() && win->toolBarArea(tb) == Qt::TopToolBarArea)
+			top = std::max(top, tb->mapToGlobal(QPoint(0, tb->height())).y());
+	return top;
+}
+
 struct RecentMenuPlacer : QObject {
 	QPointer<QMainWindow> win;
 	RecentMenuPlacer(QObject *parent, QMainWindow *w) : QObject(parent), win(w) {}
 	bool eventFilter(QObject *o, QEvent *e) override {
 		if (e->type() == QEvent::Show && win) {
 			QMenu *m = qobject_cast<QMenu*>(o);
-			int top = -1;
-			for (QToolBar *tb : win->findChildren<QToolBar*>())
-				if (tb->isVisible() && win->toolBarArea(tb) == Qt::TopToolBarArea)
-					top = std::max(top, tb->mapToGlobal(QPoint(0, tb->height())).y());
+			const int top = recentMenuTop(win);
 			if (m && top >= 0) m->move(m->x(), top);
 		}
 		return QObject::eventFilter(o, e);
@@ -31247,8 +31262,8 @@ static void addRecentFile(const char *cpath, int cat) {
 
 // Rebuild the Recent Files submenu, grouped Grids / Images / Datasets. Each entry shows the file
 // name (full path on hover) and re-opens via the drop path (into THIS window); Clear wipes list.
-static void populateRecentMenu(QMenu *menu, Scene *s) {
-	loadRecent();
+// Fill the menu with the `limit` most recent entries (g_recent is newest first).
+static void buildRecentMenu(QMenu *menu, Scene *s, int limit) {
 	menu->clear();
 	// cat 3 = SESSIONS (.igmtz). A saved session is a file the user opens again like any other — it
 	// belongs in Recent Files, under its own heading. Re-opening one needs nothing special here: the
@@ -31257,7 +31272,8 @@ static void populateRecentMenu(QMenu *menu, Scene *s) {
 	bool any = false;
 	for (int c = 0; c < 4; ++c) {
 		bool header = false;
-		for (const RecentItem &r : g_recent) {
+		for (int ri = 0; ri < (int)g_recent.size() && ri < limit; ++ri) {
+			const RecentItem &r = g_recent[ri];
 			if (r.cat != c) continue;
 			if (!header) { QAction *h = menu->addAction(kCatName[c]); h->setEnabled(false); header = true; }
 			const QString full = r.path;
@@ -31275,6 +31291,28 @@ static void populateRecentMenu(QMenu *menu, Scene *s) {
 	}
 	if (!any) { QAction *none = menu->addAction("(no recent files)"); none->setEnabled(false); }
 	else      { menu->addAction("&Clear Recent Files", []() { g_recent.clear(); saveRecent(); }); }
+}
+
+// THE LIST NEVER OUTGROWS THE SCREEN (user order, 2026-12-11): the menu opens right under the icons row, and
+// its height is what is left of the screen below that. The most recent entries that fit are shown, the older
+// ones stay stored and come back as the newer ones are removed or the window gets taller.
+// The pixels the menu has: from its top (under the icons row) to the bottom of the screen the window is on.
+static int recentMenuRoom(QMainWindow *win) {
+	QScreen *scr = win ? win->screen() : QGuiApplication::primaryScreen();
+	const QRect avail = scr ? scr->availableGeometry() : QRect(0, 0, 1920, 1080);
+	const int top = recentMenuTop(win);
+	return avail.bottom() - (top >= 0 ? top : avail.top() + avail.height() / 10) - 8;
+}
+
+static void populateRecentMenu(QMenu *menu, Scene *s) {
+	loadRecent();
+	const int room = recentMenuRoom(s ? s->win : nullptr);
+	int limit = (int)g_recent.size();
+	for (;;) {
+		buildRecentMenu(menu, s, limit);
+		if (menu->sizeHint().height() <= room || limit <= 1) break;
+		--limit;
+	}
 }
 
 // ── Per-data scene content ──────────────────────────────────────────────────────────────────

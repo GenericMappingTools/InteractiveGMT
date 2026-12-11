@@ -15941,6 +15941,133 @@ GMTVTK_API int gmtvtk_wrong_thread_trace_test(void (*jl_bt)(void)) {
 	g_wrongThreadPrev = qInstallMessageHandler(wrong_thread_handler);
 	return 1;
 }
+// Volume slices dialog, CUBE MODE: clicks the dialog's own widgets (found by objectName, so the dialog the
+// production DLL opened is reached from here) and reports the first volume's drawn geometry.
+// action: 1 = cube button click, 2 = axis checkbox `arg` click, 3 = begin (arg 0) / end (arg 1) click on the
+// live axis, 4 = slider: arg = axis * 100000 + value, 5 = just report.
+// out[0..18] = cube, axis, points, polys, xmin, xmax, ymin, ymax, zmin, zmax, enabled-slider mask,
+// begin/end visible, end checked, axis-checkbox mask.
+GMTVTK_API int gmtvtk_volume_cube_test(void *handle, int action, int arg, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	// No sceneAlive(): g_scenes is this DLL's own copy, empty for a window the production DLL opened.
+	if (!s || !s->win || !out) return 0;
+	auto *dlg = s->win->findChild<QDialog *>("volumeSlicesDlg");
+	if (!dlg) return 0;
+	auto *cb = dlg->findChild<QToolButton *>("volumeCubeMode");
+	auto *cu = dlg->findChild<QToolButton *>("volumeCutaway");
+	auto *eb = dlg->findChild<QToolButton *>("volumeEarthShell");
+	auto *es = dlg->findChild<QSlider *>("volumeEarthOpacity");
+	QCheckBox *chk[3], *beg[3], *fin[3];
+	QSlider *sl[3];
+	for (int a = 0; a < 3; a++) {
+		chk[a] = dlg->findChild<QCheckBox *>(QString("volumeSliceOn%1").arg(a));
+		beg[a] = dlg->findChild<QCheckBox *>(QString("volumeCubeBegin%1").arg(a));
+		fin[a] = dlg->findChild<QCheckBox *>(QString("volumeCubeEnd%1").arg(a));
+		sl[a] = dlg->findChild<QSlider *>(QString("volumeSlice%1").arg(a));
+		if (!chk[a] || !beg[a] || !fin[a] || !sl[a]) return 0;
+	}
+	ExtraObj *ve = nullptr;
+	for (auto &e : s->extras) if (e.vol) { ve = &e; break; }
+	if (!cb || !ve) return 0;
+	const int axis = ve->vol->cubeAxis;
+	if (action == 1) cb->click();
+	else if (action == 6 && cu) cu->click();
+	else if (action == 7 && eb) eb->click();
+	else if (action == 8 && es) es->setValue(arg);
+	else if (action == 2) chk[std::clamp(arg, 0, 2)]->click();
+	else if (action == 3) (arg ? fin[axis] : beg[axis])->click();
+	else if (action == 4) sl[std::clamp(arg / 100000, 0, 2)]->setValue(arg % 100000);
+	auto *map = vtkPolyDataMapper::SafeDownCast(ve->actor->GetMapper());
+	vtkPolyData *pd = map ? vtkPolyData::SafeDownCast(map->GetInput()) : nullptr;
+	double bb[6] = { 0, 0, 0, 0, 0, 0 };
+	if (pd) pd->GetBounds(bb);
+	out[0] = ve->vol->cube ? 1.0 : 0.0;
+	out[1] = ve->vol->cubeAxis;
+	out[2] = pd ? (double)pd->GetNumberOfPoints() : -1.0;
+	out[3] = pd ? (double)pd->GetNumberOfPolys() : -1.0;
+	for (int i = 0; i < 6; i++) out[4 + i] = bb[i];
+	int en = 0, cm = 0;
+	for (int a = 0; a < 3; a++) { if (sl[a]->isEnabled()) en |= 1 << a; if (chk[a]->isChecked()) cm |= 1 << a; }
+	out[10] = en;
+	out[11] = (beg[0]->isVisibleTo(dlg) && fin[0]->isVisibleTo(dlg)) ? 1.0 : 0.0;
+	out[12] = fin[ve->vol->cubeAxis]->isChecked() ? 1.0 : 0.0;
+	out[13] = cm;
+	vtkDataArray *ill = pd ? pd->GetPointData()->GetArray("illum") : nullptr;     // out[14] points lit by an illum model, out[15] their spread
+	double sm = 0.0, sq = 0.0;
+	const vtkIdType ni = ill ? ill->GetNumberOfTuples() : 0;
+	for (vtkIdType i = 0; i < ni; i++) { const double q = ill->GetTuple1(i); sm += q; sq += q * q; }
+	out[14] = (double)ni;
+	double rmin = 1e300, rmax = -1e300;                                                 // out[16], out[17]: distance of the drawn points from the origin
+	if (pd) for (vtkIdType i = 0; i < pd->GetNumberOfPoints(); i++) { double q[3]; pd->GetPoint(i, q); const double r = std::sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2]); rmin = std::min(rmin, r); rmax = std::max(rmax, r); }
+	out[16] = rmin;  out[17] = rmax;
+	out[18] = ve->vol->cut ? 1.0 : 0.0;                                                 // out[18]: cut-away on
+	out[19] = (pd && pd->GetPointData()->GetArray("hillshade")) ? 1.0 : 0.0;           // out[19]: the baked colours reach the mapper
+	out[20] = (s->earthShell && s->earthShell->GetVisibility()) ? 1.0 : 0.0;           // out[20]: the Earth shell is drawn
+	out[21] = s->earthShell ? s->earthShell->GetProperty()->GetOpacity() : -1.0;       // out[21]: its opacity
+	out[15] = ni ? std::sqrt(std::max(0.0, sq / ni - (sm / ni) * (sm / ni))) : 0.0;
+	return 1;
+}
+// Illumination dialog, X and reopen. action: 1 = open it (the toolbar button's own opener), 2 = type `text` in
+// its Azimuth box, 3 = close it (the X), 4 = just report. out[0] = a dialog exists for the window, out[1] =
+// "Illumination" handles parked in Scene Objects, out[2] = its Azimuth box (NaN when there is no dialog).
+// This DLL's own registries are used, so the Scene is registered with it first (g_scenes is per DLL).
+GMTVTK_API int gmtvtk_illum_dialog_test(void *handle, int action, const char *text, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win || !out) return 0;
+	g_scenes.insert(s);
+	if (action == 1) showIllumination(s->win, s, -1);
+	auto it = g_hillshadeDlgs.find(s);
+	HillshadeDialog *h = (it != g_hillshadeDlgs.end()) ? it->second : nullptr;
+	if (action == 2 && h && text) h->eAzim->setText(text);
+	if (action == 3 && h) h->dlg->close();
+	if (action == 3) QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+	it = g_hillshadeDlgs.find(s);
+	h = (it != g_hillshadeDlgs.end()) ? it->second : nullptr;
+	out[0] = h ? 1.0 : 0.0;
+	int parked = 0;
+	for (const auto &pt : s->parkedTools) if (pt.label == "Illumination") parked++;
+	out[1] = parked;
+	out[2] = h ? h->eAzim->text().toDouble() : std::numeric_limits<double>::quiet_NaN();
+	return 1;
+}
+
+// File > Recent Files with `n` entries stored: the menu it would open with. out[0] = its height, out[1] = the
+// room the screen leaves it, out[2] = entries drawn. The stored list is put back afterwards, never saved.
+GMTVTK_API int gmtvtk_recent_menu_test(void *handle, int n, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win || !out) return 0;
+	loadRecent();
+	const std::vector<RecentItem> keep = g_recent;
+	g_recent.clear();
+	for (int i = 0; i < n; i++) g_recent.push_back({ QString("C:/data/recent_%1.grd").arg(i), i % 4 });
+	QMenu menu;
+	populateRecentMenu(&menu, s);
+	int entries = 0;
+	for (QAction *a : menu.actions()) if (a->isEnabled() && !a->isSeparator() && !a->text().contains("Clear")) entries++;
+	out[0] = menu.sizeHint().height();
+	out[1] = recentMenuRoom(s->win);
+	out[2] = entries;
+	g_recent = keep;
+	return 1;
+}
+
+// The REAL illumination flow: action 1 = press the toolbar's Illumination button, 2 = press method button `arg`
+// in the dialog it opened. Both run the production lambdas (dialog -> look setters -> Julia), unlike the
+// gmtvtk_illum_dialog_test above which builds this DLL's own copy.
+GMTVTK_API int gmtvtk_illum_ui_test(void *handle, int action, int arg) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win) return 0;
+	if (action == 1) {
+		for (QAction *a : s->win->findChildren<QAction *>())
+			if (a->text().startsWith("Illumination (Hillshade)")) { a->trigger(); return 1; }
+		return 0;
+	}
+	for (QDialog *d : s->win->findChildren<QDialog *>())
+		for (QToolButton *b : d->findChildren<QToolButton *>())
+			if (b->text() == QString::number(arg) && b->isCheckable() && d->findChildren<QToolButton *>().size() >= 9) { b->click(); return 1; }
+	return 0;
+}
+
 #endif // GMTVTK_TEST_API
 
 // Register the grid-metadata callback used by the grdsample dialog's "OR Ref grid" picker.
@@ -17663,6 +17790,7 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 		t->SetHueRange(0.0, 0.667); t->SetNumberOfTableValues(256); t->SetRampToLinear();
 		t->SetTableRange(vr[0], vr[1]); t->SetNanColor(0.5, 0.5, 0.5, 1.0); t->Build(); lut = t;
 	}
+	vol->hk = 4.0;                                         // the cube's own height (the dialog's box), before the first planes are cut
 	vtkNew<vtkPolyDataMapper> map;
 	map->SetInputData(volumeSlicesPD(*vol));
 	map->SetLookupTable(lut);
@@ -17674,10 +17802,11 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 	ExtraObj ex;
 	ex.isMesh = true;
 	ex.vol    = vol;
-	// A starting exaggeration of 4: at 1 the box stands a tenth as tall as it is wide (kVEReference),
-	// and the vertical slices -- the point of a volume -- are thin strips seen edge-on. The user's to
-	// change, like any layer's VE.
-	ex.ve     = 4.0;
+	// THE CUBE'S HEIGHT starts at 4 (VolumeSlices::hk, the Volume slices dialog's height box): at 1 the box
+	// stands a tenth as tall as it is wide (kVEReference) and the vertical slices are thin strips seen edge-on.
+	// The layer's VE (the gizmo) is a different thing, as on every other surface: the relief of the horizontal
+	// layer's values. It starts at 1 = flat.
+	ex.ve     = 1.0;
 	// ITS OWN FRAME, as a grid's: the node box and the depth range. That is what its own vertical
 	// normaliser (sceneZRefForExtra) is measured from, so km of depth stand in proportion to degrees
 	// of footprint instead of being drawn as raw numbers.
@@ -17751,6 +17880,42 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 	s->ren->ResetCameraClippingRange();
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 	return 1;
+}
+
+// ILLUMINATION METHODS 2/3/4 ON A VOLUME. GMT's reflectance (grdgradient) is computed by the host for
+// EVERY node plane of the model -- the volume is a stack of maps, and each slice or cube face is lit
+// from ITS OWN plane, as a grid is lit from its own relief. `axis` is the plane's fixed axis; `R` is the
+// reflectance of the whole model for that axis (n = nx*ny*nz floats, the volume's own node order, x
+// fastest). One byte per node is kept (externShadeLoad), like every other reflectance. R null clears
+// the axis; axis < 0 clears all three. Returns 1 done, 0 no such volume.
+GMTVTK_API int gmtvtk_volume_shade_h(void *handle, const char *name, int axis, const float *R, int n, int model) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &ex : s->extras) {
+		if (!ex.vol || ex.name != name) continue;
+		VolumeSlices &v = *ex.vol;
+		if (axis < 0 || !R) {
+			for (int a = 0; a < 3; a++) v.shade[a] = ExternShade();
+			ex.shadeIn = ExternShade();
+		}
+		else if (axis <= 2 && (size_t)n == (size_t)v.n[0] * v.n[1] * v.n[2]) {
+			externShadeLoad(v.shade[axis], R, (size_t)n);
+			v.shade[axis].nx = v.n[0];  v.shade[axis].ny = v.n[1];   // a marker only: sampled by node, never by position
+			v.shade[axis].model = model;
+			v.shade[axis].owner = ex.name;
+			// The layer's own reflectance slot is only the MARKER that this layer is lit by an external light (the
+			// bake asks externShadeOfActor, and a look picked in the dock drops it with every other model); the
+			// per-plane values live in v.shade and reach the slices as their "illum" point array.
+			ex.shadeIn = ExternShade();
+			ex.shadeIn.inten.assign(4, (int8_t)0);  ex.shadeIn.iscale = 1.0f;
+			ex.shadeIn.nx = 2;  ex.shadeIn.ny = 2;  ex.shadeIn.x1 = 1.0;  ex.shadeIn.y1 = 1.0;
+			ex.shadeIn.model = model;  ex.shadeIn.owner = ex.name;
+		}
+		else return 0;
+		volumeRefresh(s, ex);
+		return 1;
+	}
+	return 0;
 }
 
 // Open (or bring back) the slices dialog of the volume layer `name`. Returns 1, 0 when there is none.

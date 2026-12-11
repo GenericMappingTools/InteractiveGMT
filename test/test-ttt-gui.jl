@@ -33,7 +33,8 @@ end
 			k > 1 && @test act0 == "Travel time (h)"
 			req = "what=grid\ngrid=$act0\nmethod=$method\nsrcxy=-12,37.5" *
 			      (method == "mirone" ? "\nfillvoids=0" : "\nnodes=120\nsearch=0\nbias=1\nradius=0\nsrcdepth=0\nmindepth=0")
-			@test IG._on_ttt(f.h, Base.unsafe_convert(Cstring, Base.cconvert(Cstring, req))) == 1
+			ok_ = GC.@preserve req IG._on_ttt(f.h, Base.unsafe_convert(Cstring, req))   # the string must outlive the call: a bare cconvert temporary is freed under GC pressure
+			@test ok_ == 1
 			R = IG._find_object_exact(f.h, :grid, "Travel time (h)")
 			@test R !== nothing
 			R === nothing && continue
