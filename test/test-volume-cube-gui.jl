@@ -273,9 +273,10 @@ end
 	end
 end
 
-@testitem "volume slices: a faint Earth surface on the globe, with its own transparency" tags=[:gui] setup=[GmtvtkTest] begin
-	# 2026-12-11: slices alone in a globe window have nothing to be read against. A translucent shell at the
-	# planet's radius is drawn while the globe is up; the sphere button and slider in the dialog drive it.
+@testitem "volume slices: the Opacity slider drives the Earth picture; no solid shell covers it" tags=[:gui] setup=[GmtvtkTest] begin
+	# 2026-12-11 the globe carried a translucent shell tinted by the dialog's Opacity slider. 2026-12-14: the slider now sets the opacity
+	# of the BASE MAP (the Earth's picture) on the Cartesian display and on the globe alike; the solid blue shell it used to tint covered
+	# that picture completely at high opacity, so it is never drawn. The slider's value is still the window's (Scene::earthOpacity).
 	IG = InteractiveGMT
 	_test_fn = GmtvtkTest._test_fn
 	pump() = for _ in 1:8; IG._pump_once(); end
@@ -299,17 +300,18 @@ end
 		@test ccall(IG._fn(:gmtvtk_set_view_mode_h), Cint, (Ptr{Cvoid}, Cint), e.h, 2) == 1
 		pump()
 		o = cube(e.h, 5)
-		@test o[21] == 1                                    # on the globe: the shell is drawn
-		@test o[22] ≈ 0.15                                  # ...faint by default
-		o = cube(e.h, 8, 40)                                # the transparency slider
-		@test o[22] ≈ 0.40
-		o = cube(e.h, 7)                                    # the sphere button: off
+		@test o[21] == 0                                    # on the globe: still no shell -- the Earth picture is the Base map
+		# the slider at 99 % through the dialog's own widget (the production call, not the cube hook: moving the slider adds the Base
+		# map picture to the window, which reallocates the layer list the hook holds a pointer into): nothing solid hides the picture
+		@test ccall(IG._fn(:gmtvtk_volume_dialog_opacity_h), Cint, (Ptr{Cvoid}, Cint), e.h, 99) == 1
+		pump()
+		o = cube(e.h, 5)
 		@test o[21] == 0
-		o = cube(e.h, 7)                                    # ...and on again, at the opacity it was left at
-		@test o[21] == 1 && o[22] ≈ 0.40
+		o = cube(e.h, 7)                                    # the sphere button toggles nothing visible
+		@test o[21] == 0
 		@test ccall(IG._fn(:gmtvtk_set_view_mode_h), Cint, (Ptr{Cvoid}, Cint), e.h, 0) == 1
 		pump()
-		@test cube(e.h, 5)[21] == 0                         # back to the flat view: gone
+		@test cube(e.h, 5)[21] == 0                         # back to the flat view: none either
 	finally
 		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), e.h)
 	end

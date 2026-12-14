@@ -992,7 +992,7 @@ static QPixmap makeObjectIcon(int kind) {
 // Index of the extra owning this actor (re-find each call; the vector may have changed). -1 if gone.
 static int extraIndexOfActor(Scene *s, vtkProp3D *a) {
 	for (size_t i = 0; i < s->extras.size(); ++i)
-		if (s->extras[i].actor.Get() == a) return (int)i;
+		if (s->extras[i].actor.Get() == a || (s->extras[i].polarActor && s->extras[i].polarActor.Get() == a)) return (int)i;
 	return -1;
 }
 
@@ -2682,9 +2682,42 @@ static void meshObjectMenu(Scene *s, const QString &nm, const std::function<void
 	if (c == aSave) { saveObjectDialog(s, "mesh", nm); return; }
 	if (c == aDel) remove();
 }
+static void volumeSlicesOpen(Scene *s, ExtraObj &ex);                      // 88_volume.cpp
+
+// The GMT.jl plot script of the vertical slice `axis` (0 longitude / x, 1 latitude / y) of the volume `nm`, where
+// the slices dialog has it, shown in THIS window's "Plot with GMT.jl" editor (Julia
+// InteractiveGMT._on_volume_section_script, volume.jl, which reports its own errors). The slices dialog's polar
+// buttons call this from their right-click menu.
+static void volumeSectionScript(Scene *s, const QString &nm, int axis, double kr) {
+	if (!g_juliaEval) return;
+	// `kr`: the polar panel's radial scale ("thickness"), which the script reproduces as its own KR knob.
+	const QString cmd = QString("InteractiveGMT._on_volume_section_script(Ptr{Cvoid}(UInt(%1)),raw\"%2\",%3,%4)")
+		.arg((qulonglong)reinterpret_cast<uintptr_t>(s)).arg(nm).arg(axis).arg(kr, 0, 'g', 6);
+	std::vector<char> buf(1 << 12);
+	const int n = g_juliaEval(s, cmd.toStdString().c_str(), buf.data(), (int)buf.size());
+	if (n < 0) sceneLogError(s, QString::fromUtf8(buf.data(), -n));
+}
+
+// A VOLUME's handle menu: its slices dialog, Save and Remove. (The polar sections are the slices dialog's own
+// buttons, on its Longitude and Latitude rows.)
+static void volumeObjectMenu(Scene *s, size_t idx, const QPoint &g) {
+	const ExtraObj &ex = s->extras[idx];
+	const QString nm = QString::fromStdString(ex.name);
+	QMenu m(s->widget);
+	QAction *aDlg = m.addAction("Volume slices…");
+	m.addSeparator();
+	QAction *aSave = m.addAction("Save mesh…");
+	QAction *aDel = m.addAction("Remove");
+	QAction *c = m.exec(g);
+	if (!c) return;
+	if (c == aDlg) { volumeSlicesOpen(s, s->extras[idx]); return; }
+	if (c == aSave) { saveObjectDialog(s, "mesh", nm); return; }
+	if (c == aDel) sceneRemoveExtraAt(s, idx);
+}
 static void extraMeshObjectMenu(Scene *s, vtkProp3D *actor, const QPoint &g) {
 	const int idx = extraIndexOfActor(s, actor);
 	if (idx < 0) return;
+	if (s->extras[idx].vol) { volumeObjectMenu(s, (size_t)idx, g); return; }
 	meshObjectMenu(s, QString::fromStdString(s->extras[idx].name),
 	               [s, actor]() { const int i = extraIndexOfActor(s, actor); if (i >= 0) sceneRemoveExtraAt(s, (size_t)i); }, g);
 }

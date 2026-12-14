@@ -1084,10 +1084,18 @@ struct VolumeSlices {
 	double globeZ = 0.0;
 	double hk = 1.0;                  // the CUBE's own height factor (dialog): scales the vertical sections / block, not the horizontal slice
 	double rve = 1.0;                 // the layer's VE (gizmo) as last drawn: the relief of the horizontal layer's values (1 = flat)
+	// DISPLAY LIMITS on the two horizontal axes (x, y): only the nodes limLo..limHi are drawn (planes, block, cut-away).
+	// limHi < 0 = the whole axis. Dragged with the markers at the ends of the axes (88_volume.cpp VolLimit).
+	int limLo[2] = { 0, 0 }, limHi[2] = { -1, -1 };
 };
 
 struct ExtraObj {
 	vtkSmartPointer<vtkActor> actor;
+	// A VOLUME layer's POLAR SECTION wedge (88_volume.cpp, the polar panel): a second actor of the SAME layer, in a
+	// renderer of its own. Null for every layer but a volume with its polar panel open. Wherever a layer is told from
+	// its actor (its look, its z scale and VE, its external light, the shade bake), this one answers to the layer
+	// too -- so the wedge is lit by the very function and look the layer's 3-D slices are, never a copy of them.
+	vtkSmartPointer<vtkActor> polarActor;
 	std::shared_ptr<VolumeSlices> vol;       // a VOLUME layer's model + slices (88_volume.cpp); null otherwise
 	ImgDN dn;                                // an image's pixel values for the readout (see ImgDN)
 	// This raster's OWN axes (Raster-own-axes law above). Built when the extra is adopted; torn
@@ -2557,7 +2565,7 @@ static const LayerShade &lookOfActor(Scene *s, vtkProp3D *a) {
 	if (!s) return fallback;
 	if (a)
 		for (auto &ex : s->extras)
-			if (ex.actor.Get() == a || ex.drape.Get() == a) return ex.look;
+			if (ex.actor.Get() == a || ex.drape.Get() == a || ex.polarActor.Get() == a) return ex.look;
 	return s->look;
 }
 
@@ -2568,7 +2576,7 @@ static void layerZOf(Scene *s, vtkProp3D *a, double &zfac, double &ve) {
 	zfac = s ? s->zfac : 1.0;  ve = s ? s->ve : 1.0;
 	if (!s || !a) return;
 	for (auto &ex : s->extras)
-		if (ex.actor.Get() == a || ex.drape.Get() == a) {
+		if (ex.actor.Get() == a || ex.drape.Get() == a || ex.polarActor.Get() == a) {
 			// BOTH halves are this layer's: its own axis mapping and its own ve. Taking the mapping from
 			// the window while the ve came from the layer is what lit one grid by another's numbers.
 			zfac = sceneZRefForExtra(s, ex);  ve = ex.vol ? ex.vol->hk : ex.ve;  return;   // a volume's height is its cube factor, not the gizmo's relief
@@ -2586,7 +2594,7 @@ static double veOfActor(Scene *s, vtkProp3D *a) {
 	if (!s) return 1.0;
 	if (a)
 		for (auto &ex : s->extras)
-			if (ex.actor.Get() == a || ex.drape.Get() == a) return ex.vol ? ex.vol->hk : ex.ve;
+			if (ex.actor.Get() == a || ex.drape.Get() == a || ex.polarActor.Get() == a) return ex.vol ? ex.vol->hk : ex.ve;
 	return s->ve;
 }
 

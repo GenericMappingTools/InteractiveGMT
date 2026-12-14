@@ -191,6 +191,21 @@ function _test_fn(sym::Symbol)::Ptr{Cvoid}
 	return p
 end
 
+# Pump the Qt loop until `cond()` is true or `timeout` seconds pass; returns the final `cond()`.
+# A GUI effect (a window closing, a dialog going away) lands on the NEXT event-loop turns, and how
+# many turns that takes depends on the machine's load: six shards run side by side in the parallel
+# run, so ONE pump followed by an assert passes alone and fails there. Assert on this, never on a
+# fixed pump count or sleep.
+function wait_until(cond::Function; timeout::Real = 20, step::Real = 0.05)
+	t0 = time()
+	while true
+		InteractiveGMT._pump_once()
+		cond() && return true
+		time() - t0 > timeout && return false
+		sleep(step)
+	end
+end
+
 # Mesh a grid with the real makeGridTile (one tile, whole grid) and count what it built. `Z` is
 # indexed Z[i, j] with i along x and j along y (south first), i.e. exactly the BCB memory the builder
 # reads. Returns a NamedTuple of the counters gmtvtk_tile_mesh_test documents.

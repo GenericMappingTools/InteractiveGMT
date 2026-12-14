@@ -57,8 +57,19 @@ end
 	dt = minimum(first, runs)
 	R  = last(runs[1])
 	@test length(R.x) == 400
+	# A fixed pure-Julia workload timed the same way, at the same moment: when the CPU is shared (six shards, a build, a
+	# GUI run) the machine's slowness shows in BOTH numbers, so the budget is the larger of the absolute one and a
+	# multiple of it. Idle, the curve costs ~5x this workload; the multiple leaves 8x of room on top of that.
+	function _calib()
+		x = collect(range(0.0, 1.0; length = 1_000_000));  s = 0.0
+		t0 = time_ns()
+		for i in eachindex(x); s += sin(x[i]) * cos(x[i]); end
+		return (time_ns() - t0) * 1e-9 + 0.0 * s
+	end
+	_calib()
+	cal = minimum(_calib() for _ in 1:15)
 	# The figure asks for this between two presses of `<` / `>`. Measured 0.021 s on the development
 	# machine (0.147 s before the mode sum was truncated); the budget is loose enough for a slower one
 	# and still fails long before the transport feels it.
-	@test dt < 0.10
+	@test dt < max(0.10, 40 * cal)
 end

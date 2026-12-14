@@ -831,14 +831,12 @@ end
 		@test !isempty(IG._window_srs(f.h))
 		@test rect(f.h, -9.0, -7.0, 37.0, 39.0) >= 0
 		@test click(f.h, "rectangle 1", item) == 1
-		IG._pump_once()
-		@test nwin(title) >= 1
+		@test GmtvtkTest.wait_until(() -> nwin(title) >= 1)
 		@test nums(reg(title)) == [-9.0, -7.0, 37.0, 39.0]
 	finally
 		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
-		IG._pump_once()
 	end
-	@test nwin(title) == 0                                   # the dialog went with its window
+	@test GmtvtkTest.wait_until(() -> nwin(title) == 0)      # the dialog went with its window
 
 	# 2. Projected (UTM 29N) window: the rectangle's metres reach the dialog as the lon/lat box over them.
 	utm = "+proj=utm +zone=29 +datum=WGS84 +units=m +no_defs"

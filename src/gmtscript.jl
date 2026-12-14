@@ -2357,6 +2357,13 @@ reproduce is repeated into the Errors console, not just buried in the script hea
 a shaded or curtained window should be told while they are still looking at it.
 """
 function _script_open_editor(scene::Ptr{Cvoid})::Nothing
+	# A window showing a volume's POLAR SECTION exports that section (volume.jl); every other window takes the
+	# export below, as always.
+	vtxt = _volume_polar_window_script(scene)
+	if vtxt !== nothing
+		ccall(_fn(:gmtvtk_script_editor_show_h), Cint, (Ptr{Cvoid}, Cstring), scene, vtxt)
+		return nothing
+	end
 	steps, ctx = _script_emit(scene)
 	txt = _script_render_text(steps, ctx)
 	for n in ctx.notes

@@ -50,7 +50,12 @@
 
 				# Quit saves: the edit save file and the mbprocess parameter file are written
 				@test IG._mbedit_close()
-				pump()
+				# the editor closes on the next event-loop turns; under the parallel run's load that is
+				# more than a fixed half-second of sleeping, so wait for the state, not for the clock
+				t0 = time()
+				while IG._mbedit_state().open && time() - t0 < 20
+					IG._pump_once(); sleep(0.05)
+				end
 				@test !IG._mbedit_state().open
 				@test isfile(f * ".esf")
 				@test isfile(f * ".par")

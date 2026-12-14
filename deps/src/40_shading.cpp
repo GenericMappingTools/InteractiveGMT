@@ -1271,7 +1271,7 @@ static void hillshadeMapper(Scene *s, vtkActor *act) {
 	std::vector<unsigned char> isLand;
 	bool ownedByExtra = false;
 	for (auto &ex : s->extras)
-		if (ex.actor.Get() == act || ex.drape.Get() == act) { ownedByExtra = true; break; }
+		if (ex.actor.Get() == act || ex.drape.Get() == act || ex.polarActor.Get() == act) { ownedByExtra = true; break; }
 	vtkSmartPointer<vtkUnsignedCharArray> landCol =
 		(pd && !ownedByExtra) ? aquaLandColors(s, pd, isLand) : nullptr;
 
@@ -1361,7 +1361,7 @@ static void hillshadeMapper(Scene *s, vtkActor *act) {
 	// (a tenth of the model's width over its depth span, as the flat map derives it) and its own VE.
 	if (s->globe)
 		for (auto &ex : s->extras)
-			if (ex.vol && ex.actor.Get() == act && ex.vol->rg) {
+			if (ex.vol && (ex.actor.Get() == act || ex.polarActor.Get() == act) && ex.vol->rg) {
 				double vb[6];                                  // the model's own box, in its own units
 				ex.vol->rg->GetBounds(vb);
 				if (vb[5] > vb[4]) lzf = 0.1 * (vb[1] - vb[0]) / (vb[5] - vb[4]);   // the flat map's normaliser: a tenth of the width over the depth span

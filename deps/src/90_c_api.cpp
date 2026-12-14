@@ -8016,7 +8016,7 @@ GMTVTK_API void gmtvtk_cube_dock_retarget_h(void *handle, const char *name, int 
 GMTVTK_API void gmtvtk_cube_dock_images_h(void *handle, int images) {
 	Scene *s = static_cast<Scene*>(handle);
 	if (!sceneAlive(s) || !s->cubeDlg) return;
-	for (const char *nm : { "globalScaleCheck", "paletteBtn", "loadRamBtn", "saveCubeBtn" })
+	for (const char *nm : { "globalScaleCheck", "paletteBtn", "loadRamBtn", "saveCubeBtn", "volumeBtn" })
 		if (auto *w = s->cubeDlg->findChild<QWidget *>(nm)) w->setVisible(images == 0);
 	if (images) if (auto *c = s->cubeDlg->findChild<QCheckBox *>("globalScaleCheck")) c->setChecked(false);
 }
@@ -17875,6 +17875,8 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 		// holding data through the volume extra itself (sceneHasGrid).
 		s->x0 = fb[0];  s->x1 = fb[1];  s->y0 = fb[2];  s->y1 = fb[3];
 	}
+	volHeightEnsure(s);
+	volLimitEnsure(s);                                    // the cube's height handle (88_volume.cpp), once per window
 	applyGridStacking(s);
 	rebuildSceneObjects(s);
 	s->ren->ResetCameraClippingRange();
@@ -17925,6 +17927,152 @@ GMTVTK_API int gmtvtk_volume_slices_h(void *handle, const char *name) {
 	for (auto &e : s->extras)
 		if (e.vol && e.name == name) { volumeSlicesOpen(s, e); return 1; }   // opens, or re-aims the window's one
 	return 0;
+}
+
+// The node index (0-based) the volume layer `name`'s slice stands at along `axis` (0 x, 1 y, 2 z), or -1
+// when there is no such volume. The host cuts a vertical section out of the volume's own grid there.
+GMTVTK_API int gmtvtk_volume_slice_at_h(void *handle, const char *name, int axis) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name || axis < 0 || axis > 2) return -1;
+	for (auto &e : s->extras)
+		if (e.vol && e.name == name) return e.vol->at[axis];
+	return -1;
+}
+
+// Show (axis 0 = the longitude slice, 1 = the latitude slice) or close (axis < 0) the POLAR SECTION PANEL of the
+// volume layer `name`: the same panel the Volume slices dialog's polar buttons open. Earth models only.
+// Returns 1 done, 0 when there is no such volume or it is not an Earth model.
+GMTVTK_API int gmtvtk_volume_polar_h(void *handle, const char *name, int axis) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &e : s->extras)
+		if (e.vol && e.name == name) {
+			if (axis < 0) { polarPanelClose(s); return 1; }
+			if (!polarPanelUsable(e)) return 0;
+			polarPanelOpen(s, e.tag, axis > 0 ? 1 : 0);
+			return 1;
+		}
+	return 0;
+}
+
+// The BASE MAP behind the volume layer `name` on the Cartesian display, at `opacity` in [0, 1] (0 hides it): what the Volume
+// slices dialog's Opacity slider does when the globe is not up. Returns 1, 0 when there is no such volume.
+GMTVTK_API int gmtvtk_volume_basemap_h(void *handle, const char *name, double opacity) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &e : s->extras)
+		if (e.vol && e.name == name) { volumeBaseMapSet(s, e.name, std::clamp(opacity, 0.0, 1.0));  return 1; }
+	return 0;
+}
+
+// Move the Volume slices dialog's Opacity slider to `percent` (0..100), through the dialog's own widget, so exactly the handler a
+// mouse drag runs. The dialog is opened on the first volume when the window has none. Returns 1, 0 without a volume.
+GMTVTK_API int gmtvtk_volume_dialog_opacity_h(void *handle, int percent) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return 0;
+	QPointer<VolumeSlicesDlg> d = volumeDlgs().value(s);
+	if (!d) {
+		for (auto &e : s->extras) if (e.vol) { volumeSlicesOpen(s, e);  break; }
+		d = volumeDlgs().value(s);
+	}
+	if (!d) return 0;
+	d->earthSl->setValue(std::clamp(percent, 0, 100));
+	return 1;
+}
+
+// Limit what is DISPLAYED of the volume layer `name` on its horizontal axis `axis` (0 = x, 1 = y) to the nodes `lo`..`hi`
+// (hi < 0 or hi >= n - 1: up to the end; lo <= 0: from the start): the same limits the markers on the axes' ends set
+// by dragging. Returns 1, 0 when there is no such lattice volume.
+GMTVTK_API int gmtvtk_volume_limit_h(void *handle, const char *name, int axis, int lo, int hi) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name || axis < 0 || axis > 1) return 0;
+	for (auto &e : s->extras)
+		if (e.vol && !e.vol->ds && e.name == name) {
+			VolumeSlices &v = *e.vol;
+			const int n = v.n[axis];
+			lo = std::clamp(lo, 0, n - 2);
+			if (hi < 0 || hi >= n - 1) hi = n - 1;
+			hi = std::clamp(hi, lo + 1, n - 1);
+			v.limLo[axis] = lo;
+			v.limHi[axis] = (hi == n - 1) ? -1 : hi;
+			v.at[axis] = std::clamp(v.at[axis], lo, hi);
+			volumeRefresh(s, e);
+			volumeLimitDialogSync(s, e);
+			return 1;
+		}
+	return 0;
+}
+
+// Is the polar section panel open in this window? Returns 1 and fills `name` (the volume layer's name, up to `cap`
+// bytes, NUL-terminated), `*axis` (0 longitude / 1 latitude slice) and `*kr` (the radial scale); 0 when it is not.
+// File > Plot with GMT.jl asks it, so a window showing a polar section exports THAT section.
+// Also the palette's range (`*cmin`, `*cmax`: the layer's own colour nodes' ends, what the panel is coloured
+// over) and the depth / arc annotation steps the panel draws (`*dstep` km, `*astep` degrees), so the exported
+// figure is coloured and annotated as the panel is.
+GMTVTK_API int gmtvtk_volume_polar_state_h(void *handle, char *name, int cap, int *axis, double *kr,
+                                           double *cmin, double *cmax, double *dstep, double *astep) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return 0;
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p || !p->open) return 0;
+	ExtraObj *e = volumeExtra(s, p->tag);
+	if (!e) return 0;
+	if (name && cap > 0) { std::snprintf(name, (size_t)cap, "%s", e->name.c_str()); }
+	if (axis) *axis = p->axis;
+	if (kr) *kr = p->kr;
+	if (cmin) *cmin = e->cz.empty() ? e->vol->vmin : e->cz.front();
+	if (cmax) *cmax = e->cz.empty() ? e->vol->vmax : e->cz.back();
+	if (dstep) *dstep = p->dStepShown;
+	if (astep) *astep = p->aStepShown;
+	return 1;
+}
+
+// The open polar panel's light as a GMT intensity per node (the wedge's node order: along the section fastest, then
+// depth; `*nh` x `*nz`). `out` null: only the sizes. Returns 1 when the wedge wears a light, 0 when it does not
+// (or no panel is open) -- see polarIntensity.
+GMTVTK_API int gmtvtk_volume_polar_shade_h(void *handle, float *out, int cap, int *nh, int *nz) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return 0;
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p || !p->open) return 0;
+	std::vector<float> v;
+	if (!polarIntensity(*p, v)) return 0;
+	ExtraObj *e = volumeExtra(s, p->tag);
+	if (!e) return 0;
+	int j0 = 0, j1 = 0;
+	volumeLim(*e->vol, p->axis == 0 ? 1 : 0, j0, j1);
+	const int h = j1 - j0 + 1;
+	if (nh) *nh = h;
+	if (nz) *nz = e->vol->n[2];
+	if (out) std::copy(v.begin(), v.begin() + std::min<size_t>(v.size(), (size_t)std::max(cap, 0)), out);
+	return 1;
+}
+
+// The node range (`*j0`..`*j1`) along the section the open polar panel draws (the display limits, or the whole axis).
+GMTVTK_API int gmtvtk_volume_polar_range_h(void *handle, int *j0, int *j1) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return 0;
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p || !p->open) return 0;
+	ExtraObj *e = volumeExtra(s, p->tag);
+	if (!e) return 0;
+	int a = 0, b = 0;
+	volumeLim(*e->vol, p->axis == 0 ? 1 : 0, a, b);
+	if (j0) *j0 = a;
+	if (j1) *j1 = b;
+	return 1;
+}
+
+// The RADIAL SCALE ("thickness") of the open polar section panel: the depth drawn `kr` times its true size against
+// the arc (1 = true; the mouse wheel / a vertical drag in the panel move the same number). Returns 1 done, 0 when no
+// panel is open.
+GMTVTK_API int gmtvtk_volume_polar_scale_h(void *handle, double kr) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return 0;
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p || !p->open) return 0;
+	polarSetKr(p, kr);
+	return 1;
 }
 
 // Name the vertical axis of the volume layer `name`, as its slices dialog shows it: `zname` ("Time",

@@ -30285,6 +30285,21 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 		movBtn->setAutoDefault(false);
 		row->addWidget(movBtn, 1, 1);
 		QObject::connect(movBtn, &QPushButton::clicked, dock, [s]() { openMakeMovie(s); });
+
+		// "Volume slices…": to the right of "Scale color to global min/max" (row 0, col 1 -- the .ui's
+		// fixed spacer sits there, taken out). The SAME op as the cube's Scene Objects menu item
+		// (runCubeVolume), aimed at the cube this slider drives right now. Values only: hidden for a
+		// series of pictures with the other value-only controls (gmtvtk_cube_dock_images_h).
+		if (QLayoutItem *sp = row->itemAtPosition(0, 1); sp && sp->spacerItem()) { row->removeItem(sp); delete sp; }
+		auto *volBtn = new QPushButton("Volume slices…", content);
+		volBtn->setObjectName("volumeBtn");
+		volBtn->setToolTip("Open the cube as a volume: three slice planes through it (the same as its Scene Objects menu).");
+		volBtn->setAutoDefault(false);
+		row->addWidget(volBtn, 0, 1);
+		QObject::connect(volBtn, &QPushButton::clicked, dock, [s]() {
+			if (!sceneAlive(s)) return;
+			runCubeVolume(s, QString::fromStdString(s->cubeTarget));
+		});
 	}
 	// "Color Palettes…": the SAME tool the Image menu and the toolbar open (showColorPalettes), aimed
 	// at this window's active grid. What it applies lands on the cube, not on the layer that happens

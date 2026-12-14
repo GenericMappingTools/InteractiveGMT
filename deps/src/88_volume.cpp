@@ -26,14 +26,17 @@ static ExtraObj *volumeExtra(Scene *s, int tag) {
 // plane's own node steps, scaled by the model's value span. The plane is shaded as a map seen face on,
 // so the dock's sun, looks and VE act on every slice exactly as on a grid -- through the same bake.
 // The geometry filter emits the plane's nodes u fastest, then w (u, w = the two free axes in order).
-static void volumeSliceNormals(const VolumeSlices &v, int a, vtkPolyData *sp) {
+// `ext` is the plane's node extent (the display limits may make it smaller than the whole plane); the plane's own
+// dimensions come from it, the strength of the relief from the whole plane's, so a limited plane is lit as it was.
+static void volumeSliceNormals(const VolumeSlices &v, int a, vtkPolyData *sp, const int *ext = nullptr) {
 	vtkDataArray *val = sp ? sp->GetPointData()->GetScalars() : nullptr;
 	if (!val) return;
 	const int au = (a == 0) ? 1 : 0, aw = (a == 2) ? 1 : 2;
-	const int nu = v.n[au], nw = v.n[aw];
+	int nu = v.n[au], nw = v.n[aw];
+	if (ext) { nu = ext[2 * au + 1] - ext[2 * au] + 1;  nw = ext[2 * aw + 1] - ext[2 * aw] + 1; }
 	if ((vtkIdType)nu * nw != sp->GetNumberOfPoints() || nu < 2 || nw < 2) return;
 	const double span = (v.vmax > v.vmin) ? v.vmax - v.vmin : 1.0;
-	const double k = 0.25 * std::max(nu, nw) / span;
+	const double k = 0.25 * std::max(v.n[au], v.n[aw]) / span;
 	auto V = [&](int iu, int iw) { return val->GetTuple1((vtkIdType)iw * nu + iu); };
 	vtkNew<vtkFloatArray> nrm;
 	nrm->SetName("Normals");
@@ -184,9 +187,16 @@ static void volumeAttachShade(const VolumeSlices &v, int b, const int ext[6], vt
 // actor's LUT colours them, like a slice). LATTICE mode: each face is the grid's own node plane
 // (rectilinear geometry filter on the sub-extent), so the values are exact. CUT mode: the dataset is
 // clipped by the plane at the slider and its outer surface taken, the cut face included.
+// The nodes of horizontal axis `a` (0 = x, 1 = y) that are displayed: the user's display limits (VolumeSlices::limLo/limHi).
+static void volumeLim(const VolumeSlices &v, int a, int &lo, int &hi) {
+	lo = std::clamp(v.limLo[a], 0, std::max(0, v.n[a] - 1));
+	hi = v.limHi[a] < 0 ? v.n[a] - 1 : std::clamp(v.limHi[a], lo, v.n[a] - 1);
+}
+
 static vtkSmartPointer<vtkPolyData> volumeCubePD(const VolumeSlices &v) {
 	const int a = std::clamp(v.cubeAxis, 0, 2);
-	const int k = std::clamp(v.at[a], 0, v.n[a] - 1);
+	int k = std::clamp(v.at[a], 0, v.n[a] - 1);
+	if (a < 2 && !v.ds) { int l0, l1; volumeLim(v, a, l0, l1);  k = std::clamp(k, l0, l1); }
 	auto pd = vtkSmartPointer<vtkPolyData>::New();
 	if (v.ds) {
 		vtkDataArray *c = (a == 0) ? v.rg->GetXCoordinates() : (a == 1) ? v.rg->GetYCoordinates() : v.rg->GetZCoordinates();
@@ -211,6 +221,7 @@ static vtkSmartPointer<vtkPolyData> volumeCubePD(const VolumeSlices &v) {
 		return pd;
 	}
 	int lo[3] = { 0, 0, 0 }, hi[3] = { v.n[0] - 1, v.n[1] - 1, v.n[2] - 1 };
+	for (int b = 0; b < 2; b++) volumeLim(v, b, lo[b], hi[b]);
 	if (v.cubeEnd[a]) lo[a] = k; else hi[a] = k;
 	vtkNew<vtkAppendPolyData> app;
 	int added = 0;
@@ -261,10 +272,12 @@ static void volumeSetMode(VolumeSlices &v, int mode) {
 // Lattice mode only (a cut dataset has no node planes): the planes are drawn instead.
 static vtkSmartPointer<vtkPolyData> volumeCutawayPD(const VolumeSlices &v) {
 	int lo[3], hi[3];                                   // the removed box, in node indices
+	int L0[3] = { 0, 0, 0 }, L1[3] = { v.n[0] - 1, v.n[1] - 1, v.n[2] - 1 };          // the displayed range of each axis
+	for (int b = 0; b < 2; b++) volumeLim(v, b, L0[b], L1[b]);
 	for (int a = 0; a < 3; a++) {
-		const int k = std::clamp(v.at[a], 0, v.n[a] - 1);
-		if (v.cutEnd[a]) { lo[a] = k; hi[a] = v.n[a] - 1; }
-		else             { lo[a] = 0; hi[a] = k; }
+		const int k = std::clamp(v.at[a], L0[a], L1[a]);
+		if (v.cutEnd[a]) { lo[a] = k; hi[a] = L1[a]; }
+		else             { lo[a] = L0[a]; hi[a] = k; }
 	}
 	vtkNew<vtkAppendPolyData> app;
 	int added = 0;
@@ -292,10 +305,10 @@ static vtkSmartPointer<vtkPolyData> volumeCutawayPD(const VolumeSlices &v) {
 	const int top = v.n[2] - 1;
 	if (hi[2] >= top) {
 		const int x0 = lo[0], x1 = hi[0], y0 = lo[1], y1 = hi[1], nx = v.n[0], ny = v.n[1];
-		const int rects[4][4] = { { 0, x0, 0, ny - 1 },             // west of the hole, all latitudes
-		                          { x1, nx - 1, 0, ny - 1 },        // east of it
-		                          { x0, x1, 0, y0 },                // south of it, between
-		                          { x0, x1, y1, ny - 1 } };         // north of it, between
+		const int rects[4][4] = { { L0[0], x0, L0[1], L1[1] },      // west of the hole, all latitudes
+		                          { x1, L1[0], L0[1], L1[1] },      // east of it
+		                          { x0, x1, L0[1], y0 },            // south of it, between
+		                          { x0, x1, y1, L1[1] } };          // north of it, between
 		for (auto &r : rects) {
 			if (r[1] <= r[0] || r[3] <= r[2]) continue;           // nothing to draw there
 			const int e[6] = { r[0], r[1], r[2], r[3], top, top };
@@ -303,7 +316,7 @@ static vtkSmartPointer<vtkPolyData> volumeCutawayPD(const VolumeSlices &v) {
 		}
 	}
 	else {                                                          // the hole stays below the surface: the map is whole
-		const int e[6] = { 0, v.n[0] - 1, 0, v.n[1] - 1, top, top };
+		const int e[6] = { L0[0], L1[0], L0[1], L1[1], top, top };
 		drawPlane(2, e);
 	}
 	auto pd = vtkSmartPointer<vtkPolyData>::New();
@@ -347,13 +360,14 @@ static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v) {
 			continue;
 		}
 		int ext[6] = { 0, v.n[0] - 1, 0, v.n[1] - 1, 0, v.n[2] - 1 };
-		ext[2 * a] = ext[2 * a + 1] = std::clamp(v.at[a], 0, v.n[a] - 1);
+		for (int b = 0; b < 2; b++) volumeLim(v, b, ext[2 * b], ext[2 * b + 1]);
+		ext[2 * a] = ext[2 * a + 1] = (a < 2) ? std::clamp(v.at[a], ext[2 * a], ext[2 * a + 1]) : std::clamp(v.at[a], 0, v.n[a] - 1);
 		vtkNew<vtkRectilinearGridGeometryFilter> gf;
 		gf->SetInputData(v.rg);
 		gf->SetExtent(ext);
 		gf->Update();
 		vtkPolyData *sp = gf->GetOutput();
-		volumeSliceNormals(v, a, sp);
+		volumeSliceNormals(v, a, sp, ext);
 		volumeAttachShade(v, a, ext, sp);
 		if (a == 2 && !v.cube) volumeRelief(v, sp);
 		volumeGlobeZ(v, false, sp, a == 2 && !v.cube);   // real depth: the Depth slider moves the layer radially
@@ -367,6 +381,8 @@ static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v) {
 	}
 	return pd;
 }
+
+static void polarPanelSync(Scene *s, ExtraObj &ex);          // below: the polar panel re-cuts the slice it shows
 
 // Refill the layer's actor with its current slices.
 static void volumeRefresh(Scene *s, ExtraObj &ex) {
@@ -391,6 +407,7 @@ static void volumeRefresh(Scene *s, ExtraObj &ex) {
 	for (auto &pg : s->polys)
 		pg.drapeSig = (size_t)-1;
 	sceneRedrapeClamped(s);
+	polarPanelSync(s, ex);                      // a slider moved: the polar section (if open) is the slice as it is now
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 }
 
@@ -405,7 +422,9 @@ static void earthShellSync(Scene *s) {
 	bool anyVolume = false;
 	for (auto &ex : s->extras)
 		if (ex.vol && ex.actor && ex.actor->GetVisibility()) { anyVolume = true; break; }
-	const bool want = s->globe && s->earthOn && anyVolume;
+	// The Opacity slider now sets the opacity of the BASE MAP (the Earth's picture) -- on the globe too. The solid blue shell it used to tint
+	// covered that picture completely at high opacity, so it is not drawn any more.
+	const bool want = false && s->globe && s->earthOn && anyVolume;
 	if (!want) {
 		if (s->earthShell && s->earthShell->GetVisibility()) s->earthShell->SetVisibility(0);
 		return;
@@ -559,10 +578,26 @@ static QString volumeSliceText(const VolumeSlices &v, int a, bool geog) {
 // and the coordinate it stands at. It PARKS on close, Esc and minimise, like every tool dialog
 // (parkTool / parkOnMinimise, 50_scene.cpp); the handle brings it back. `tag` is the volume it drives
 // NOW; retarget() points it at another one.
+static bool polarPanelUsable(const ExtraObj &ex);                // below: is this volume an Earth model (a wedge makes sense)
+static int polarPanelAxis(Scene *s, int tag);                    // ...which slice the polar panel shows now (-1 none)
+
 class VolumeSlicesDlg : public QDialog {
 public:
 	Scene *s;
 	int tag = -1;
+	QToolButton *polarBtn[2] = {};          // the Longitude / Latitude rows' POLAR buttons (open the polar section panel)
+	// The polar buttons as the volume says: offered for an Earth model only, and the one whose slice the panel
+	// shows is pressed.
+	void syncPolar(const ExtraObj &ex) {
+		const bool ok = polarPanelUsable(ex);
+		const int shown = polarPanelAxis(s, ex.tag);
+		for (int a = 0; a < 2; a++) {
+			if (!polarBtn[a]) continue;
+			QSignalBlocker b(polarBtn[a]);
+			polarBtn[a]->setEnabled(ok);
+			polarBtn[a]->setChecked(shown == a);
+		}
+	}
 	QLabel *head = nullptr;
 	QCheckBox *chk[3] = {};
 	QSlider *sl[3] = {};
@@ -572,8 +607,7 @@ public:
 	QToolButton *cutBtn = nullptr;          // ...and its neighbour: the cut-away on/off
 	QToolButton *earthBtn = nullptr;        // ...and the Earth-surface sphere
 	QSlider *earthSl = nullptr;             // ...with its opacity
-	QDoubleSpinBox *depthSp = nullptr;      // the CUBE's own vertical size (the gizmo scales the map layers, not this)
-	static constexpr int kW = 430, kM = 8, kPitch = 28, kSlX = 98, kValX = 334, kHeadW = 0, kDepthW = 156;   // tight: no empty margins or columns
+	static constexpr int kW = 430, kM = 8, kPitch = 28, kSlX = 98, kValX = 334, kHeadW = 0, kDepthW = 156, kPolarW = 24;   // tight: no empty margins or columns
 	VolumeSlicesDlg(Scene *scene, QWidget *parent) : QDialog(parent), s(scene) {}
 	void park() {
 		hide();
@@ -620,17 +654,19 @@ public:
 		setWindowTitle(QString("Volume slices — %1").arg(QString::fromStdString(ex.name)));
 		head->setText(QString::fromStdString(v.label));
 		head->setToolTip(QString::fromStdString(v.label));
-		{ QSignalBlocker bd(depthSp);  depthSp->setValue(v.hk); }
 		const QString names[3] = { geog ? "Longitude" : "X", geog ? "Latitude" : "Y", QString::fromStdString(v.zname) };
 		for (int a = 0; a < 3; a++) {
 			QSignalBlocker b1(chk[a]), b2(sl[a]);
 			chk[a]->setText(names[a]);
 			chk[a]->setChecked(v.on[a]);
-			sl[a]->setRange(0, v.n[a] - 1);
-			sl[a]->setValue(v.at[a]);
+			int s0 = 0, s1 = v.n[a] - 1;
+			if (a < 2 && !v.ds) volumeLim(v, a, s0, s1);                  // the sliders stay inside the displayed range
+			sl[a]->setRange(s0, s1);
+			sl[a]->setValue(std::clamp(v.at[a], s0, s1));
 			val[a]->setText(volumeSliceText(v, a, geog));
 		}
 		applyMode(v);
+		syncPolar(ex);
 	}
 protected:
 	void reject() override { park(); }
@@ -639,6 +675,990 @@ protected:
 		QDialog::closeEvent(e);
 	}
 };
+
+// ── THE CUBE'S HEIGHT HANDLE ────────────────────────────────────────────────────────────────────────
+// A cone standing on the TOP of the cube's Z axis (the box edge the Z numbers are drawn on) that sets the
+// active volume's HEIGHT (VolumeSlices::hk: the vertical sections and the block; the horizontal slice is
+// not scaled by it). It replaces the "Height x" box the slices dialog used to carry: dragging the cone up
+// makes the cube taller, down makes it shorter, and the cone rides the top of the axis as it moves.
+// (On the globe there is no axes box: the cone stands on the visible disk, left of the view's gizmo.)
+// It is a NEW object with its own actors and its own mouse observer --
+// the gizmo's callbacks are not touched; this observer runs ahead of the gizmo's (priority 11 against its
+// 10) and takes an event ONLY when the press is on this cone, so everywhere else the gizmo gets the mouse
+// exactly as before. Shown while the active layer is a volume that is on screen and the view is not the
+// flat 2-D map (there is no height to change on a map).
+namespace {
+constexpr double kHhGlobeLift = 1.4; // on the globe only: how high above the disk the cone floats, in handle-local units
+constexpr double kHhCone0 = 0.165;   // cone height, in handle-local units (the gizmo's own cone size)
+constexpr double kHhConeR = 0.0705;  // cone base radius
+constexpr double kHhGlobeSide = -1.15; // on the globe only: how far LEFT of the view's centre, clear of the gizmo
+constexpr double kHhMin   = 0.01, kHhMax = 1000.0;     // what the old box allowed
+
+struct VolHeightHandle {
+	Scene *s = nullptr;
+	vtkSmartPointer<vtkConeSource> coneSrc;
+	vtkSmartPointer<vtkActor> cone;
+	vtkSmartPointer<vtkBillboardTextActor3D> label;
+	vtkSmartPointer<vtkCallbackCommand> placeCmd, dragCmd;
+	unsigned long placeTag = 0, dragTags[3] = { 0, 0, 0 };
+	bool shown = false, grab = false;
+	int startY = 0;
+	double startHk = 1.0;
+	// the frame it was last placed in (world): where the cone's base stands, the vertical, the screen-right,
+	// the unit length -- and the offsets of the base from the foot (zero on a flat/3-D view: the foot IS the
+	// top of the Z axis)
+	double foot[3] = { 0, 0, 0 }, up[3] = { 0, 0, 1 }, right[3] = { 1, 0, 0 }, scale = 1.0;
+	double lift = 0.0, side = 0.0;
+};
+
+QHash<Scene *, VolHeightHandle *> &volHeightHandles() {
+	static QHash<Scene *, VolHeightHandle *> reg;
+	return reg;
+}
+
+// The volume the handle drives: the ACTIVE layer, when it is a volume that is on screen -- the same resolver
+// the colour bar, the Z axis and the readout answer from.
+ExtraObj *hhTarget(Scene *s) {
+	const ActiveGrid ag = resolveActiveGrid(s);
+	if (!ag.valid || ag.tag < 0) return nullptr;
+	ExtraObj *e = volumeExtra(s, ag.tag);
+	return (e && e->vol && e->actor && e->actor->GetVisibility()) ? e : nullptr;
+}
+
+// A point `u` up the handle's vertical and `side` along screen-right from its foot, in world coordinates.
+void hhPoint(const VolHeightHandle &h, double u, double side, double out[3]) {
+	for (int i = 0; i < 3; ++i) out[i] = h.foot[i] + h.scale * (u * h.up[i] + side * h.right[i]);
+}
+
+// StartEvent on the renderer: show or hide, then stand the handle in the view at a fixed screen size
+// (the same fraction of the viewport height the gizmo uses) and stretch the cone with the factor.
+void hhPlace(vtkObject *caller, unsigned long, void *clientData, void *) {
+	VolHeightHandle *h = static_cast<VolHeightHandle *>(clientData);
+	vtkRenderer *ren = vtkRenderer::SafeDownCast(caller);
+	if (!h || !sceneAlive(h->s) || !ren || !ren->GetActiveCamera()) return;
+	Scene *s = h->s;
+	ExtraObj *t = hhTarget(s);
+	h->shown = t && !s->flat2d && !s->globe;                // no height to set on the flat map, and the globe has no Z axis to stand it on
+	for (vtkProp *p : { (vtkProp *)h->cone.Get(), (vtkProp *)h->label.Get() })
+		if (p) p->SetVisibility(h->shown ? 1 : 0);
+	if (!h->shown) return;
+
+	vtkCamera *cam = ren->GetActiveCamera();
+	double foc[3], pos[3];
+	cam->GetFocalPoint(foc);  cam->GetPosition(pos);
+	for (int i = 0; i < 3; ++i) { h->foot[i] = foc[i];  h->up[i] = (i == 2) ? 1.0 : 0.0; }
+	h->lift = 0.0;  h->side = 0.0;
+	if (s->globe) {                                        // on the planet: up is the radial direction, the cone stands on the visible disk
+		double u[3] = { pos[0], pos[1], pos[2] };
+		if (normalize3(u)) for (int i = 0; i < 3; ++i) { h->up[i] = u[i];  h->foot[i] = u[i] * s->globeR; }
+		h->lift = kHhGlobeLift;  h->side = kHhGlobeSide;
+	}
+	else {
+		// THE TOP OF THE Z AXIS: the volume's own axes box, drawn exactly as rebuildAxesFor draws it, and on it the
+		// vertical edge the Z numbers stand on -- the one nearest the camera -- at its top.
+		double bx[6];
+		axesScaledBox(s, t->ax, bx);
+		pinAxesZ(s, t->ax, bx);
+		const double zmid = 0.5 * (bx[4] + bx[5]);
+		double zx = bx[0], zy = bx[2], best = 1e300;
+		for (double cx : { bx[0], bx[1] })
+			for (double cy : { bx[2], bx[3] }) {
+				const double dd = (cx - pos[0]) * (cx - pos[0]) + (cy - pos[1]) * (cy - pos[1]) + (zmid - pos[2]) * (zmid - pos[2]);
+				if (dd < best) { best = dd;  zx = cx;  zy = cy; }
+			}
+		h->foot[0] = zx;  h->foot[1] = zy;  h->foot[2] = bx[5];
+	}
+	const double vph = cam->GetParallelProjection() ? 2.0 * cam->GetParallelScale()
+	                 : 2.0 * cam->GetDistance() * std::tan(cam->GetViewAngle() * 0.5 * vtkMath::Pi() / 180.0);
+	h->scale = std::max(1e-6, 0.16 * vph);
+	const double vpn[3] = { pos[0] - foc[0], pos[1] - foc[1], pos[2] - foc[2] };
+	const double upw[3] = { 0, 0, 1 };
+	double r[3];
+	cross3(upw, vpn, r);
+	if (normalize3(r)) for (int i = 0; i < 3; ++i) h->right[i] = r[i];
+
+	double c[3], tip[3];
+	hhPoint(*h, h->lift + 0.5 * kHhCone0, h->side, c);
+	hhPoint(*h, h->lift + kHhCone0 + 0.2, h->side, tip);
+	h->coneSrc->SetHeight(kHhCone0 * h->scale);
+	h->coneSrc->SetRadius(kHhConeR * h->scale);
+	h->coneSrc->SetDirection(h->up[0], h->up[1], h->up[2]);
+	h->coneSrc->SetCenter(c);
+	h->label->SetPosition(tip);
+	char buf[64];
+	std::snprintf(buf, sizeof(buf), "height x %.2f", t->vol->hk);
+	h->label->SetInput(buf);
+}
+
+// Press / move / release on the interactor, ahead of the gizmo's own observer.
+void hhDrag(vtkObject *caller, unsigned long eid, void *clientData, void *) {
+	VolHeightHandle *h = static_cast<VolHeightHandle *>(clientData);
+	vtkRenderWindowInteractor *rwi = vtkRenderWindowInteractor::SafeDownCast(caller);
+	if (!h || !rwi || !sceneAlive(h->s)) return;
+	Scene *s = h->s;
+	bool handled = false;
+	const int x = rwi->GetEventPosition()[0], y = rwi->GetEventPosition()[1];
+	if (!h->grab && !renIsPoked(rwi, s->ren, x, y)) { h->dragCmd->SetAbortFlagOnExecute(0); return; }
+	if (eid == vtkCommand::LeftButtonPressEvent) {
+		ExtraObj *t = h->shown ? hhTarget(s) : nullptr;
+		const bool busy = s->polyDragVert >= 0 || s->textDrag >= 0 || s->barDragging || s->mecaDrag >= 0 || s->symLayerDrag >= 0 ||
+		                  (s->polyMode && (s->polyDrawing || s->polyShape == Scene::SH_Text));
+		if (t && !busy && !rwi->GetControlKey()) {
+			double q[3], baseC[2], apexC[2], edgeC[2];
+			hhPoint(*h, h->lift, h->side, q);                        worldToDisplay(s->ren, q[0], q[1], q[2], baseC);
+			hhPoint(*h, h->lift + kHhCone0, h->side, q);             worldToDisplay(s->ren, q[0], q[1], q[2], apexC);
+			hhPoint(*h, h->lift, h->side + kHhConeR, q);             worldToDisplay(s->ren, q[0], q[1], q[2], edgeC);
+			const double rBase = std::sqrt(dist2(baseC, edgeC[0], edgeC[1]));
+			if (distToSeg(x, y, baseC, apexC) <= std::max(rBase * 1.6, 12.0)) {
+				h->grab = true;  h->startY = y;  h->startHk = t->vol->hk;
+				s->widget->renderWindow()->SetDesiredUpdateRate(15.0);
+				handled = true;
+			}
+		}
+	}
+	else if (eid == vtkCommand::MouseMoveEvent) {
+		if (h->grab) {
+			ExtraObj *t = hhTarget(s);
+			if (t) {
+				const double dy = static_cast<double>(y - h->startY);       // up the screen = taller
+				t->vol->hk = std::clamp(h->startHk * std::exp(0.01 * dy), kHhMin, kHhMax);
+				volumeRefresh(s, *t);
+				applyVE(s);                                                  // the axes box and everything standing on the layer follow
+				s->widget->renderWindow()->Render();
+			}
+			handled = true;
+		}
+	}
+	else if (eid == vtkCommand::LeftButtonReleaseEvent) {
+		if (h->grab) {
+			h->grab = false;  handled = true;
+			s->widget->renderWindow()->SetDesiredUpdateRate(0.0001);
+			s->widget->renderWindow()->Render();
+		}
+	}
+	h->dragCmd->SetAbortFlagOnExecute(handled ? 1 : 0);
+}
+}   // namespace
+
+// Stand the handle in the window (once per window; every volume added to it shares it).
+static void volHeightEnsure(Scene *s) {
+	if (!sceneAlive(s) || !s->ren || !s->widget || !s->widget->interactor() || volHeightHandles().contains(s)) return;
+	auto *h = new VolHeightHandle();
+	h->s = s;
+	h->coneSrc = vtkSmartPointer<vtkConeSource>::New();
+	h->coneSrc->SetResolution(24);
+	auto mk = [](vtkPolyDataAlgorithm *src, double r, double g, double b) {
+		vtkNew<vtkPolyDataMapper> m;
+		m->SetInputConnection(src->GetOutputPort());
+		vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
+		m->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, -66000.0);     // on top of the volume, as the gizmo is
+		m->SetRelativeCoincidentTopologyLineOffsetParameters(0.0, -66000.0);
+		vtkSmartPointer<vtkActor> a = vtkSmartPointer<vtkActor>::New();
+		a->SetMapper(m);
+		a->GetProperty()->SetColor(r, g, b);
+		a->GetProperty()->LightingOff();
+		return a;
+	};
+	h->cone = mk(h->coneSrc, 0.2, 0.75, 1.0);                                       // cyan: not the gizmo's amber
+	h->cone->PickableOff();
+	h->label = vtkSmartPointer<vtkBillboardTextActor3D>::New();
+	h->label->GetTextProperty()->SetColor(1, 1, 1);
+	h->label->GetTextProperty()->SetFontSize(10);
+	h->label->GetTextProperty()->SetJustificationToCentered();
+	h->label->GetTextProperty()->SetBackgroundColor(0.05, 0.1, 0.2);               // readable over a white slice too
+	h->label->GetTextProperty()->SetBackgroundOpacity(0.7);
+	h->label->ForceOpaqueOn();
+	h->cone->SetVisibility(0);  h->label->SetVisibility(0);
+	vtkRenderer *ren = s->ren;
+	vtkRenderer *tren = s->axesRen ? s->axesRen.Get() : ren;                         // text in the overlay renderer: white at every tilt
+	ren->AddViewProp(h->cone);
+	tren->AddViewProp(h->label);
+	h->placeCmd = vtkSmartPointer<vtkCallbackCommand>::New();
+	h->placeCmd->SetCallback(hhPlace);  h->placeCmd->SetClientData(h);
+	h->placeTag = ren->AddObserver(vtkCommand::StartEvent, h->placeCmd);
+	h->dragCmd = vtkSmartPointer<vtkCallbackCommand>::New();
+	h->dragCmd->SetCallback(hhDrag);  h->dragCmd->SetClientData(h);
+	vtkRenderWindowInteractor *rwi = s->widget->interactor();
+	h->dragTags[0] = rwi->AddObserver(vtkCommand::LeftButtonPressEvent, h->dragCmd, 11.0);
+	h->dragTags[1] = rwi->AddObserver(vtkCommand::MouseMoveEvent, h->dragCmd, 11.0);
+	h->dragTags[2] = rwi->AddObserver(vtkCommand::LeftButtonReleaseEvent, h->dragCmd, 11.0);
+	volHeightHandles().insert(s, h);
+	// The window going away takes the handle's record with it (its VTK objects die with the renderer).
+	if (s->win) QObject::connect(s->win, &QObject::destroyed, [s]() {
+		VolHeightHandle *hh = volHeightHandles().take(s);
+		delete hh;
+	});
+}
+
+// ── THE DISPLAY LIMITS' MARKERS ─────────────────────────────────────────────────────────────────────
+// Four small markers, one at each END of the two horizontal axes of the active volume's axes box (the X edge and
+// the Y edge nearest the camera). Dragging one along its edge sets how much of the volume is displayed on that axis
+// (VolumeSlices::limLo/limHi): the planes, the block and the cut-away are drawn only inside the limits, and the
+// Volume slices dialog's sliders stay inside them. The markers stand where the limits are, so dragging one back to
+// the end of its edge restores the whole axis. Each carries its coordinate. A new object with its own actors and
+// its own mouse observer (priority 11, like the height handle): it takes an event ONLY when the press is on a
+// marker. Shown on the 3-D view of a lattice volume (not on the globe, not on the flat map, not for a cut dataset).
+static void volumeLimitDialogSync(Scene *s, ExtraObj &ex);       // below: the dialog's sliders follow the limits
+namespace {
+struct VolLimit {
+	Scene *s = nullptr;
+	vtkSmartPointer<vtkSphereSource> src[4];
+	vtkSmartPointer<vtkActor> act[4];
+	vtkSmartPointer<vtkBillboardTextActor3D> lab[4];
+	vtkSmartPointer<vtkCallbackCommand> placeCmd, dragCmd;
+	unsigned long placeTag = 0, dragTags[3] = { 0, 0, 0 };
+	bool shown = false;
+	int grab = -1;                                    // the marker being dragged: 2 * axis + end
+	double pos[4][3] = {};                            // where each marker stands (world)
+	double edge[2][2][3] = {};                        // per axis: the full edge's two ends (world)
+};
+QHash<Scene *, VolLimit *> &volLimits() {
+	static QHash<Scene *, VolLimit *> reg;
+	return reg;
+}
+
+ExtraObj *vlTarget(Scene *s) {
+	ExtraObj *e = hhTarget(s);
+	return (e && e->vol && !e->vol->ds && !s->globe && !s->flat2d) ? e : nullptr;
+}
+
+void vlPlace(vtkObject *caller, unsigned long, void *clientData, void *) {
+	VolLimit *h = static_cast<VolLimit *>(clientData);
+	vtkRenderer *ren = vtkRenderer::SafeDownCast(caller);
+	if (!h || !sceneAlive(h->s) || !ren || !ren->GetActiveCamera()) return;
+	Scene *s = h->s;
+	ExtraObj *t = vlTarget(s);
+	h->shown = t != nullptr;
+	for (int m = 0; m < 4; ++m) {
+		h->act[m]->SetVisibility(h->shown ? 1 : 0);
+		h->lab[m]->SetVisibility(h->shown ? 1 : 0);
+	}
+	if (!h->shown) return;
+	vtkCamera *cam = ren->GetActiveCamera();
+	double pos[3];
+	cam->GetPosition(pos);
+	double bx[6];
+	axesScaledBox(s, t->ax, bx);
+	pinAxesZ(s, t->ax, bx);
+	double nx = bx[0], ny = bx[2], best = 1e300;                    // the corner nearest the camera, in the ground plane
+	for (double cx : { bx[0], bx[1] })
+		for (double cy : { bx[2], bx[3] }) {
+			const double dd = (cx - pos[0]) * (cx - pos[0]) + (cy - pos[1]) * (cy - pos[1]);
+			if (dd < best) { best = dd;  nx = cx;  ny = cy; }
+		}
+	const double zb = bx[4];
+	const double e0[2][3] = { { bx[0], ny, zb }, { nx, bx[2], zb } };
+	const double e1[2][3] = { { bx[1], ny, zb }, { nx, bx[3], zb } };
+	const VolumeSlices &v = *t->vol;
+	const double vph = cam->GetParallelProjection() ? 2.0 * cam->GetParallelScale()
+	                 : 2.0 * cam->GetDistance() * std::tan(cam->GetViewAngle() * 0.5 * vtkMath::Pi() / 180.0);
+	for (int a = 0; a < 2; ++a) {
+		vtkDataArray *c = a == 0 ? v.rg->GetXCoordinates() : v.rg->GetYCoordinates();
+		const double c0 = c->GetTuple1(0), c1 = c->GetTuple1(v.n[a] - 1);
+		int lo, hi;
+		volumeLim(v, a, lo, hi);
+		for (int e = 0; e < 2; ++e) {
+			const int m = 2 * a + e;
+			const double cv = c->GetTuple1(e ? hi : lo);
+			const double u = c1 != c0 ? (cv - c0) / (c1 - c0) : 0.0;
+			for (int i = 0; i < 3; ++i) { h->edge[a][e][i] = e ? e1[a][i] : e0[a][i];  h->pos[m][i] = e0[a][i] + u * (e1[a][i] - e0[a][i]); }
+			h->src[m]->SetCenter(h->pos[m]);
+			h->src[m]->SetRadius(0.014 * vph);
+			char buf[48];
+			std::snprintf(buf, sizeof(buf), "%.4g%s", cv, t->geog ? "\xC2\xB0" : "");
+			h->lab[m]->SetInput(buf);
+			h->lab[m]->SetPosition(h->pos[m]);
+		}
+	}
+}
+
+void vlDrag(vtkObject *caller, unsigned long eid, void *clientData, void *) {
+	VolLimit *h = static_cast<VolLimit *>(clientData);
+	vtkRenderWindowInteractor *rwi = vtkRenderWindowInteractor::SafeDownCast(caller);
+	if (!h || !rwi || !sceneAlive(h->s)) return;
+	Scene *s = h->s;
+	bool handled = false;
+	const int x = rwi->GetEventPosition()[0], y = rwi->GetEventPosition()[1];
+	if (h->grab < 0 && !renIsPoked(rwi, s->ren, x, y)) { h->dragCmd->SetAbortFlagOnExecute(0); return; }
+	if (eid == vtkCommand::LeftButtonPressEvent) {
+		ExtraObj *t = h->shown ? vlTarget(s) : nullptr;
+		const bool busy = s->polyDragVert >= 0 || s->textDrag >= 0 || s->barDragging || s->mecaDrag >= 0 || s->symLayerDrag >= 0 ||
+		                  (s->polyMode && (s->polyDrawing || s->polyShape == Scene::SH_Text));
+		if (t && !busy && !rwi->GetControlKey()) {
+			double bestD = 14.0 * 14.0;
+			for (int m = 0; m < 4; ++m) {
+				double d2[2];
+				worldToDisplay(s->ren, h->pos[m][0], h->pos[m][1], h->pos[m][2], d2);
+				const double dd = dist2(d2, x, y);
+				if (dd < bestD) { bestD = dd;  h->grab = m; }
+			}
+			if (h->grab >= 0) { s->widget->renderWindow()->SetDesiredUpdateRate(15.0);  handled = true; }
+		}
+	}
+	else if (eid == vtkCommand::MouseMoveEvent) {
+		if (h->grab >= 0) {
+			ExtraObj *t = vlTarget(s);
+			if (t) {
+				VolumeSlices &v = *t->vol;
+				const int a = h->grab / 2, e = h->grab % 2;
+				double p0[2], p1[2];
+				worldToDisplay(s->ren, h->edge[a][0][0], h->edge[a][0][1], h->edge[a][0][2], p0);
+				worldToDisplay(s->ren, h->edge[a][1][0], h->edge[a][1][1], h->edge[a][1][2], p1);
+				const double dx = p1[0] - p0[0], dy = p1[1] - p0[1], ll = dx * dx + dy * dy;
+				if (ll > 1.0) {
+					const double u = std::clamp(((x - p0[0]) * dx + (y - p0[1]) * dy) / ll, 0.0, 1.0);
+					vtkDataArray *c = a == 0 ? v.rg->GetXCoordinates() : v.rg->GetYCoordinates();
+					const int n = v.n[a];
+					const double c0 = c->GetTuple1(0), c1 = c->GetTuple1(n - 1), want = c0 + u * (c1 - c0);
+					int idx = 0;
+					double bd = 1e300;
+					for (int i = 0; i < n; ++i) {
+						const double d = std::fabs(c->GetTuple1(i) - want);
+						if (d < bd) { bd = d;  idx = i; }
+					}
+					int lo, hi;
+					volumeLim(v, a, lo, hi);
+					if (e == 0) lo = std::min(idx, hi - 1);
+					else        hi = std::max(idx, lo + 1);
+					lo = std::clamp(lo, 0, n - 2);  hi = std::clamp(hi, lo + 1, n - 1);
+					v.limLo[a] = lo;
+					v.limHi[a] = (hi == n - 1) ? -1 : hi;
+					v.at[a] = std::clamp(v.at[a], lo, hi);
+					volumeRefresh(s, *t);
+					volumeLimitDialogSync(s, *t);
+					s->widget->renderWindow()->Render();
+				}
+			}
+			handled = true;
+		}
+	}
+	else if (eid == vtkCommand::LeftButtonReleaseEvent) {
+		if (h->grab >= 0) {
+			h->grab = -1;  handled = true;
+			s->widget->renderWindow()->SetDesiredUpdateRate(0.0001);
+			s->widget->renderWindow()->Render();
+		}
+	}
+	h->dragCmd->SetAbortFlagOnExecute(handled ? 1 : 0);
+}
+}   // namespace
+
+static void volLimitEnsure(Scene *s) {
+	if (!sceneAlive(s) || !s->ren || !s->widget || !s->widget->interactor() || volLimits().contains(s)) return;
+	auto *h = new VolLimit();
+	h->s = s;
+	vtkRenderer *ren = s->ren;
+	vtkRenderer *tren = s->axesRen ? s->axesRen.Get() : ren;
+	for (int m = 0; m < 4; ++m) {
+		h->src[m] = vtkSmartPointer<vtkSphereSource>::New();
+		h->src[m]->SetThetaResolution(20);  h->src[m]->SetPhiResolution(14);
+		vtkNew<vtkPolyDataMapper> mp;
+		mp->SetInputConnection(h->src[m]->GetOutputPort());
+		vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
+		mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, -66000.0);
+		h->act[m] = vtkSmartPointer<vtkActor>::New();
+		h->act[m]->SetMapper(mp);
+		h->act[m]->GetProperty()->SetColor(1.0, 0.35, 0.8);             // magenta: not the gizmo's amber nor the height cone's cyan
+		h->act[m]->GetProperty()->LightingOff();
+		h->act[m]->PickableOff();
+		h->act[m]->SetVisibility(0);
+		ren->AddViewProp(h->act[m]);
+		h->lab[m] = vtkSmartPointer<vtkBillboardTextActor3D>::New();
+		h->lab[m]->GetTextProperty()->SetColor(1, 1, 1);
+		h->lab[m]->GetTextProperty()->SetFontSize(10);
+		h->lab[m]->GetTextProperty()->SetJustificationToCentered();
+		h->lab[m]->GetTextProperty()->SetBackgroundColor(0.25, 0.05, 0.2);
+		h->lab[m]->GetTextProperty()->SetBackgroundOpacity(0.7);
+		h->lab[m]->SetDisplayOffset(0, 16);
+		h->lab[m]->ForceOpaqueOn();
+		h->lab[m]->SetVisibility(0);
+		tren->AddViewProp(h->lab[m]);
+	}
+	h->placeCmd = vtkSmartPointer<vtkCallbackCommand>::New();
+	h->placeCmd->SetCallback(vlPlace);  h->placeCmd->SetClientData(h);
+	h->placeTag = ren->AddObserver(vtkCommand::StartEvent, h->placeCmd);
+	h->dragCmd = vtkSmartPointer<vtkCallbackCommand>::New();
+	h->dragCmd->SetCallback(vlDrag);  h->dragCmd->SetClientData(h);
+	vtkRenderWindowInteractor *rwi = s->widget->interactor();
+	h->dragTags[0] = rwi->AddObserver(vtkCommand::LeftButtonPressEvent, h->dragCmd, 11.5);
+	h->dragTags[1] = rwi->AddObserver(vtkCommand::MouseMoveEvent, h->dragCmd, 11.5);
+	h->dragTags[2] = rwi->AddObserver(vtkCommand::LeftButtonReleaseEvent, h->dragCmd, 11.5);
+	volLimits().insert(s, h);
+	if (s->win) QObject::connect(s->win, &QObject::destroyed, [s]() { delete volLimits().take(s); });
+}
+
+// ── THE POLAR SECTION PANEL ─────────────────────────────────────────────────────────────────────────
+// One vertical slice of an EARTH MODEL (the longitude or the latitude slice) drawn as the wedge of the globe
+// it is -- the surface on the outer arc, the core-mantle boundary on the inner one -- in a PANEL OF ITS OWN on
+// the right of the volume's window. The panel is a separate renderer with its own camera, its own light-grey
+// ground, its own POLAR axes (the depth in km along the left edge, the coordinate along the section on the outer
+// arc) and its own colour scale. Nothing of the 3-D / globe view enters it and nothing of it enters that view:
+// the two never share a camera, an axis or a coordinate (while the panel is open the 3-D view simply narrows to
+// the left half of the window). The Volume slices dialog drives it live: every slider move re-cuts the slice
+// (volumeRefresh -> polarPanelSync). Built straight from the volume's own values, so there is no second copy of
+// the data and no round trip through Julia. The same technique, a second renderer in the window, as the Fault
+// plane demo's inset (68_faultdemo.cpp); this observer takes the mouse only inside the panel.
+static void polarPanelSync(Scene *s, ExtraObj &ex);
+static void polarPanelClose(Scene *s);
+namespace {
+constexpr double kPolR = 6371.0;                      // the Earth's radius, km: the surface of an Earth model
+
+
+struct PolarPanel {
+	Scene *s = nullptr;
+	vtkSmartPointer<vtkRenderer> ren;
+	vtkSmartPointer<vtkPolyData> wedgePD, framePD;
+	vtkSmartPointer<vtkActor> wedge, frame;
+	std::vector<vtkSmartPointer<vtkBillboardTextActor3D>> labels;
+	vtkSmartPointer<vtkTextActor> title;
+	vtkSmartPointer<vtkCallbackCommand> fitCmd, mouseCmd;
+	unsigned long fitTag = 0, mouseTags[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	vtkSmartPointer<vtkTextActor> info;                // the radial scale's readout
+	double kr = 1.0;                                   // RADIAL SCALE ("thickness"): the depth is drawn kr times its true size against the arc
+	int lastW = 0, lastH = 0;                          // the window size the labels were last spaced for
+	long styleGen = -1;                                // Scene::styleGen the wedge's light was last baked under
+	double x0 = 0.5;                                   // the panel's left edge, as a fraction of the window's width: set from the wedge's own shape
+	double dStepShown = 0.0, aStepShown = 0.0;         // the depth / arc annotation steps the panel is drawing now
+	bool grab = false;                                 // a vertical drag in the panel is changing kr
+	// DISPLAY-LIMIT MARKERS on the outer arc's two ends (the section's horizontal range, the same VolumeSlices::limLo/limHi the 3-D view's markers set)
+	vtkSmartPointer<vtkSphereSource> mSrc[2];
+	vtkSmartPointer<vtkActor> mAct[2];
+	int limGrab = -1;                                  // the marker being dragged (0 = the smaller-coordinate end)
+	bool limDrag = false;                              // while it is: the view and the centre of the wedge stay where they were
+	double midFix = 0.0, midUsed = 0.0, kcUsed = 1.0;  // the coordinate at the wedge's centre (frozen during a drag), the arc factor
+	double mPos[2][2] = {};
+	bool userX0 = false;                               // the user set the split by dragging it: the auto-fit leaves x0 alone
+	bool splitDrag = false, splitCursor = false;       // the divider between the two panes is being dragged / wears the resize cursor
+	int startY = 0;
+	double startKr = 1.0;
+	bool open = false;
+	int axis = 0, tag = -1;
+	double bx[4] = { 0, 1, 0, 1 };                     // the wedge's x0, x1, y0, y1 (km from the Earth's centre)
+};
+
+QHash<Scene *, PolarPanel *> &polarPanels() {
+	static QHash<Scene *, PolarPanel *> reg;
+	return reg;
+}
+
+// Is this volume an Earth model, the only thing a wedge of the globe makes sense for: geographic, and its
+// vertical axis a depth in km.
+bool polarIsEarth(const ExtraObj &ex) {
+	if (!ex.vol || ex.vol->ds || !ex.vol->rg || ex.geog == 0 || !ex.vol->zdown) return false;
+	std::string u = ex.vol->zunit;
+	for (auto &c : u) c = (char)std::tolower((unsigned char)c);
+	return u == "km";
+}
+
+// A round tick step giving about `want` ticks over `span`.
+double polarNiceStep(double span, int want) {
+	if (!(span > 0.0)) return 1.0;
+	const double raw = span / want, p = std::pow(10.0, std::floor(std::log10(raw)));
+	const double f = raw / p;
+	return p * (f < 1.5 ? 1.0 : f < 3.5 ? 2.0 : f < 7.5 ? 5.0 : 10.0);
+}
+
+vtkSmartPointer<vtkBillboardTextActor3D> polarLabel(const std::string &txt, double x, double y) {
+	vtkSmartPointer<vtkBillboardTextActor3D> t = vtkSmartPointer<vtkBillboardTextActor3D>::New();
+	t->SetInput(txt.c_str());
+	t->SetPosition(x, y, 2.0);
+	t->GetTextProperty()->SetColor(0.1, 0.1, 0.1);
+	t->GetTextProperty()->SetFontSize(12);
+	t->GetTextProperty()->SetJustificationToCentered();
+	t->GetTextProperty()->SetVerticalJustificationToCentered();
+	t->ForceOpaqueOn();
+	return t;
+}
+
+// The panel's viewport and the 3-D view's: complementary halves of the window split at p.x0.
+void polarApplyViewports(PolarPanel &p) {
+	p.ren->SetViewport(p.x0, 0.0, 1.0, 1.0);
+	p.s->ren->SetViewport(0.0, 0.0, p.x0, 1.0);
+	if (p.s->axesRen) p.s->axesRen->SetViewport(0.0, 0.0, p.x0, 1.0);
+}
+
+constexpr double polarMarginX = 64.0, polarMarginY = 52.0;       // pixels left free around the wedge for its tick labels
+
+// The camera's parallel scale (half the height it shows, km) that fits the wedge and the tick labels around it in the
+// panel of a window `sz` pixels big. ONE rule for the camera (polarFit) and for the label spacing (polarBuild).
+double polarFitScale(const PolarPanel &p, const int *sz) {
+	const double W = double(sz[0]) * (1.0 - p.x0), H = double(sz[1]);
+	const double w = p.bx[1] - p.bx[0], h = p.bx[3] - p.bx[2];
+	// the room for the tick labels is a FIXED number of pixels around the wedge, never a fraction of it: a wide
+	// wedge must not pay a margin that grows with its size
+	const double mx = polarMarginX, my = polarMarginY;
+	const double pw = std::max(40.0, W - 2.0 * mx), ph = std::max(40.0, H - 2.0 * my);
+	return 0.5 * H * std::max(h / ph, w / pw);                                  // km per pixel x half the height in pixels
+}
+
+// Cut the slice out of the volume and lay it out as the wedge: points, quads, values, frame, ticks, title.
+bool polarBuild(PolarPanel &p, ExtraObj &ex) {
+	const VolumeSlices &v = *ex.vol;
+	vtkDataArray *vals = v.rg->GetPointData() ? v.rg->GetPointData()->GetScalars() : nullptr;
+	const int nx = v.n[0], ny = v.n[1], nz = v.n[2];
+	if (!vals || vals->GetNumberOfTuples() != (vtkIdType)nx * ny * nz || nz < 2) return false;
+	vtkDataArray *xc = v.rg->GetXCoordinates(), *yc = v.rg->GetYCoordinates(), *zc = v.rg->GetZCoordinates();
+	const int axis = p.axis;
+	const int ha = axis == 0 ? 1 : 0;                                  // the section's own horizontal axis
+	int j0 = 0, j1 = (axis == 0 ? ny : nx) - 1;
+	volumeLim(v, ha, j0, j1);                                          // the display limits: only these nodes make the wedge
+	const int nh = j1 - j0 + 1;
+	if (nh < 2) return false;
+	{	// the radial scale never folds the model through the Earth's centre: the deepest node stays at 5% of the radius at most
+		const double deepest = -zc->GetTuple1(0);
+		const double kmax = deepest > 0.0 ? 0.95 * kPolR / deepest : 10.0;
+		p.kr = std::clamp(p.kr, 0.1, std::max(0.1, std::min(10.0, kmax)));
+	}
+	const int fixedI = std::clamp(v.at[axis], 0, (axis == 0 ? nx : ny) - 1);
+	vtkDataArray *hc = axis == 0 ? yc : xc;
+	const double fixedV = axis == 0 ? xc->GetTuple1(fixedI) : yc->GetTuple1(fixedI);
+	const double midNow = 0.5 * (hc->GetTuple1(j0) + hc->GetTuple1(j1));
+	if (!p.limDrag) p.midFix = midNow;
+	const double mid = p.limDrag ? p.midFix : midNow;                  // while a marker is dragged the wedge keeps its centre (the marker is under the mouse)
+	p.midUsed = mid;
+	const double kc = axis == 1 ? std::cos(fixedV * vtkMath::Pi() / 180.0) : 1.0;      // along a parallel the arc is shorter by cos(latitude)
+	p.kcUsed = kc;
+	auto theta = [&](double h) { return (h - mid) * kc * vtkMath::Pi() / 180.0; };    // radians from the vertical, clockwise
+
+	vtkNew<vtkPoints> pts;
+	pts->SetNumberOfPoints((vtkIdType)nh * nz);
+	vtkNew<vtkFloatArray> val;
+	val->SetName("value");
+	val->SetNumberOfTuples((vtkIdType)nh * nz);
+	double xmin = 1e300, xmax = -1e300, ymin = 1e300, ymax = -1e300;
+	for (int k = 0; k < nz; ++k) {
+		const double r = kPolR + p.kr * zc->GetTuple1(k);       // the surface stays on the Earth's radius; the depth is stretched inward by kr
+		for (int j = 0; j < nh; ++j) {
+			const double th = theta(hc->GetTuple1(j0 + j));
+			const double x = r * std::sin(th), y = r * std::cos(th);
+			const vtkIdType id = (vtkIdType)k * nh + j;
+			pts->SetPoint(id, x, y, 0.0);
+			const vtkIdType vi = axis == 0 ? ((vtkIdType)k * ny + (j0 + j)) * nx + fixedI : ((vtkIdType)k * ny + fixedI) * nx + (j0 + j);
+			val->SetValue(id, (float)vals->GetTuple1(vi));
+			xmin = std::min(xmin, x);  xmax = std::max(xmax, x);  ymin = std::min(ymin, y);  ymax = std::max(ymax, y);
+		}
+	}
+	vtkNew<vtkCellArray> quads;
+	for (int k = 0; k + 1 < nz; ++k)
+		for (int j = 0; j + 1 < nh; ++j) {
+			const vtkIdType a = (vtkIdType)k * nh + j;
+			const vtkIdType q[4] = { a, a + 1, a + nh + 1, a + nh };
+			quads->InsertNextCell(4, q);
+		}
+	p.wedgePD->Initialize();
+	p.wedgePD->SetPoints(pts);
+	p.wedgePD->SetPolys(quads);
+	p.wedgePD->GetPointData()->SetScalars(val);
+	// THE SAME LIGHT AS THE 3-D SLICES: the wedge is the same plane of nodes bent into a polar layout, so it takes the
+	// plane's own relief normals (the relief of its value field, volumeSliceNormals) and its own reflectance
+	// (volumeAttachShade), and is baked by the one function every layer's light goes through (applySurfStyle ->
+	// hillshadeMapper) under the layer's own look -- registered as the layer's polar actor so that function finds it.
+	{
+		const int ext[6] = { axis == 0 ? fixedI : j0, axis == 0 ? fixedI : j1, axis == 0 ? j0 : fixedI, axis == 0 ? j1 : fixedI, 0, nz - 1 };
+		volumeSliceNormals(v, axis, p.wedgePD, ext);
+		volumeAttachShade(v, axis, ext, p.wedgePD);
+	}
+	p.wedgePD->Modified();
+	ex.polarActor = p.wedge;
+	applySurfStyle(p.s, p.wedge);
+	p.styleGen = p.s->styleGen;
+	if (!p.limDrag) { p.bx[0] = xmin;  p.bx[1] = xmax;  p.bx[2] = ymin;  p.bx[3] = ymax; }     // frozen while a marker is dragged: the view does not move under the mouse
+	// NO WASTED WIDTH: the panel is as wide as its wedge needs at the window's height (the wedge's own width over
+	// height, with the label margin the fit already leaves), never wider; a narrow wedge leaves the rest of the
+	// window to the 3-D view.
+	if (p.s && p.s->widget && p.s->widget->renderWindow()) {
+		const int *sz = p.s->widget->renderWindow()->GetSize();
+		if (sz && sz[0] > 1 && sz[1] > 1) {
+			const double A = (xmax - xmin) / std::max(1e-9, ymax - ymin);
+			const double wpx = A * (double(sz[1]) - 2.0 * polarMarginY) + 2.0 * polarMarginX;   // the wedge at full height, plus its label margins
+			if (!p.userX0 && !p.limDrag) p.x0 = 1.0 - std::clamp(wpx / double(sz[0]), 0.2, 0.6);
+			if (p.open) polarApplyViewports(p);
+		}
+	}
+
+	// THE FRAME: the two arcs and the two radial edges, and the ticks, in the panel's own annotation.
+	const double th0 = std::min(theta(hc->GetTuple1(j0)), theta(hc->GetTuple1(j1)));
+	const double th1 = std::max(theta(hc->GetTuple1(j0)), theta(hc->GetTuple1(j1)));
+	const double rIn = kPolR + p.kr * zc->GetTuple1(0), rOut = kPolR + p.kr * zc->GetTuple1(nz - 1);
+	const double ext = std::max(xmax - xmin, ymax - ymin);
+	const double tl = 0.014 * ext;                                    // tick length, km
+	vtkNew<vtkPoints> fp;
+	vtkNew<vtkCellArray> fl;
+	auto polyline = [&](const std::vector<std::array<double, 2>> &pl) {
+		const vtkIdType n0 = fp->GetNumberOfPoints();
+		fl->InsertNextCell((vtkIdType)pl.size());
+		for (size_t i = 0; i < pl.size(); ++i) { fp->InsertNextPoint(pl[i][0], pl[i][1], 1.0);  fl->InsertCellPoint(n0 + (vtkIdType)i); }
+	};
+	auto arc = [&](double r) {
+		std::vector<std::array<double, 2>> pl;
+		for (int i = 0; i <= 120; ++i) { const double th = th0 + (th1 - th0) * i / 120.0;  pl.push_back({ r * std::sin(th), r * std::cos(th) }); }
+		polyline(pl);
+	};
+	arc(rIn);  arc(rOut);
+	polyline({ { rIn * std::sin(th0), rIn * std::cos(th0) }, { rOut * std::sin(th0), rOut * std::cos(th0) } });
+	polyline({ { rIn * std::sin(th1), rIn * std::cos(th1) }, { rOut * std::sin(th1), rOut * std::cos(th1) } });
+	for (auto &l : p.labels) p.ren->RemoveViewProp(l);
+	p.labels.clear();
+	// depth ticks on the left radial edge (the left-most angle), the depth in km: 0 at the surface
+	const double dTop = -zc->GetTuple1(nz - 1), dBot = -zc->GetTuple1(0);
+	// LABELS NEVER OVERLAP: the step is the finest round one whose labels stand far enough apart ON SCREEN. A depth
+	// label is text running along the page, so along a left edge that is near-horizontal (a wide wedge) it needs its
+	// WIDTH between neighbours, along a near-vertical one only its height. The pixel size comes from the same fit
+	// the camera uses, so a resized window re-spaces them (polarFit).
+	double pxPerKm = 0.1;
+	if (p.s && p.s->widget && p.s->widget->renderWindow()) {
+		const int *sz = p.s->widget->renderWindow()->GetSize();
+		if (sz && sz[0] > 1 && sz[1] > 1) { pxPerKm = sz[1] / (2.0 * polarFitScale(p, sz));  p.lastW = sz[0];  p.lastH = sz[1]; }
+	}
+	const double needDepth = std::fabs(std::sin(th0)) * 84.0 + std::fabs(std::cos(th0)) * 32.0;      // px between depth labels
+	double dStep = polarNiceStep(dBot - dTop, 2);                     // never fewer than a couple of labels, however thin the wedge
+	for (int want : { 10, 8, 6, 5, 4, 3, 2 }) {
+		const double st = polarNiceStep(dBot - dTop, want);
+		if (p.kr * st * pxPerKm >= needDepth) { dStep = st;  break; }
+	}
+	p.dStepShown = dStep;                                              // what the panel annotates: the exported GMT script annotates the same
+	const double nL[2] = { -std::cos(th0), std::sin(th0) };            // outward normal of the left edge
+	for (double d = std::ceil(dTop / dStep) * dStep; d <= dBot + 1e-9; d += dStep) {
+		const double r = kPolR - p.kr * d, ex0 = r * std::sin(th0), ey0 = r * std::cos(th0);
+		polyline({ { ex0, ey0 }, { ex0 + tl * nL[0], ey0 + tl * nL[1] } });
+		char b[32];  std::snprintf(b, sizeof(b), "%g", d);
+		p.labels.push_back(polarLabel(b, ex0 + 3.6 * tl * nL[0], ey0 + 3.6 * tl * nL[1]));
+	}
+	// coordinate ticks on the outer arc: the section's own coordinate (latitude for a longitude slice, longitude for a latitude slice)
+	{
+		const double h0 = std::min(hc->GetTuple1(j0), hc->GetTuple1(j1)), h1 = std::max(hc->GetTuple1(j0), hc->GetTuple1(j1));
+		double hs = polarNiceStep(h1 - h0, 1);
+		for (int want : { 8, 6, 5, 4, 3, 2 }) {                     // finest step whose labels clear each other along the arc
+			const double st = polarNiceStep(h1 - h0, want);
+			if (rOut * std::fabs(st * kc) * vtkMath::Pi() / 180.0 * pxPerKm >= 90.0) { hs = st;  break; }
+		}
+		p.aStepShown = hs;
+		for (double h = std::ceil(h0 / hs) * hs; h <= h1 + 1e-9; h += hs) {
+			const double th = theta(h), sx = std::sin(th), cy = std::cos(th);
+			polyline({ { rOut * sx, rOut * cy }, { (rOut + tl) * sx, (rOut + tl) * cy } });
+			char b[32];  std::snprintf(b, sizeof(b), "%g\xC2\xB0", h);
+			p.labels.push_back(polarLabel(b, (rOut + 3.4 * tl) * sx, (rOut + 3.4 * tl) * cy));
+		}
+	}
+	p.framePD->Initialize();
+	p.framePD->SetPoints(fp);
+	p.framePD->SetLines(fl);
+	p.framePD->Modified();
+	for (int m = 0; m < 2; ++m) {                                      // the display-limit markers, on the outer arc's two ends
+	const double th = m == 0 ? th0 : th1;
+	p.mPos[m][0] = rOut * std::sin(th);  p.mPos[m][1] = rOut * std::cos(th);
+	if (p.mSrc[m]) { p.mSrc[m]->SetCenter(p.mPos[m][0], p.mPos[m][1], 3.0);  p.mSrc[m]->SetRadius(0.016 * ext); }
+	char b[32];  std::snprintf(b, sizeof(b), "%.4g\xC2\xB0", hc->GetTuple1(m == 0 ? j0 : j1));
+	auto lb = polarLabel(b, (rOut + 6.0 * tl) * std::sin(th) + (m == 0 ? 0.07 : -0.07) * ext, (rOut + 6.0 * tl) * std::cos(th));   // pulled inward: a label at the panel's edge would be cut
+	lb->GetTextProperty()->SetBackgroundColor(0.25, 0.05, 0.2);
+	lb->GetTextProperty()->SetBackgroundOpacity(0.7);
+	lb->GetTextProperty()->SetColor(1, 1, 1);
+	p.labels.push_back(lb);
+}
+for (auto &l : p.labels) p.ren->AddViewProp(l);
+
+char t[256];
+	std::snprintf(t, sizeof(t), "POLAR SECTION\n%s = %.3f\xC2\xB0  %s", axis == 0 ? "longitude" : "latitude", fixedV, ex.name.c_str());
+	p.title->SetInput(t);
+	std::snprintf(t, sizeof(t), "depth (km): left edge\nradial scale x %.2f\n(wheel or drag)", p.kr);
+	p.info->SetInput(t);
+	return true;
+}
+
+// THE WEDGE'S LIGHT AS A GMT INTENSITY GRID, one value per node (the node order of the wedge: along the section
+// fastest, then depth): what `grdimage -I` takes, so the exported GMT figure is lit as the panel is. The lit colour
+// each node wears (the shared bake's "hillshade" array) is set against the colour its value alone gets from the
+// palette, and the intensity in [-1, 1] that gmt_illuminate (gmtIlluminate: GMT's own, HSV) turns the one into the
+// other is taken -- the exact answer for the grdimage looks, the nearest for any other. False when the wedge wears
+// no light (the colours are the palette's own).
+bool polarIntensity(PolarPanel &p, std::vector<float> &out) {
+	vtkDataArray *col = p.wedgePD->GetPointData()->GetArray("hillshade");
+	vtkDataArray *val = p.wedgePD->GetPointData()->GetScalars();
+	vtkScalarsToColors *lut = p.wedge->GetMapper() ? p.wedge->GetMapper()->GetLookupTable() : nullptr;
+	if (!col || !val || !lut || col->GetNumberOfComponents() < 3 || col->GetNumberOfTuples() != val->GetNumberOfTuples()) return false;
+	const vtkIdType n = val->GetNumberOfTuples();
+	vtkSmartPointer<vtkUnsignedCharArray> mapped = vtkSmartPointer<vtkUnsignedCharArray>::Take(lut->MapScalars(val, VTK_COLOR_MODE_MAP_SCALARS, 0));
+	if (!mapped) return false;
+	const int mc = mapped->GetNumberOfComponents();
+	out.assign((size_t)n, 0.0f);
+	for (vtkIdType i = 0; i < n; ++i) {
+		if (!std::isfinite(val->GetTuple1(i))) continue;
+		const unsigned char *m = mapped->GetPointer(i * mc);
+		const double c0[3] = { m[0] / 255.0, m[1] / 255.0, m[2] / 255.0 };
+		const double c1[3] = { col->GetComponent(i, 0) / 255.0, col->GetComponent(i, 1) / 255.0, col->GetComponent(i, 2) / 255.0 };
+		double best = 0.0, bestErr = 1e9;
+		for (int k = -40; k <= 40; ++k) {
+			const double it = k / 40.0;
+			double c[3] = { c0[0], c0[1], c0[2] };
+			gmtIlluminate(it, c);
+			const double err = (c[0] - c1[0]) * (c[0] - c1[0]) + (c[1] - c1[1]) * (c[1] - c1[1]) + (c[2] - c1[2]) * (c[2] - c1[2]);
+			if (err < bestErr - 1e-12) { bestErr = err;  best = it; }
+		}
+		out[(size_t)i] = (float)best;
+	}
+	return true;
+}
+
+// StartEvent: keep the wedge fitted in the panel (whatever the window's size) and drop the panel if its volume is gone.
+void polarFit(vtkObject *, unsigned long, void *clientData, void *) {
+	PolarPanel *p = static_cast<PolarPanel *>(clientData);
+	if (!p || !p->open || !sceneAlive(p->s) || !p->s->widget || !p->s->widget->renderWindow()) return;
+	if (!volumeExtra(p->s, p->tag)) {
+		Scene *s = p->s;
+		QTimer::singleShot(0, s->widget, [s]() { auto *pp = polarPanels().value(s);  if (pp && pp->open && !volumeExtra(s, pp->tag)) polarPanelClose(s); });
+		return;
+	}
+	const int *sz = p->s->widget->renderWindow()->GetSize();
+	if (!sz || sz[0] < 2 || sz[1] < 2) return;
+	if (p->s->styleGen != p->styleGen) {                                        // the Shading dock (or any shading input) changed: re-light the wedge, as the slices are
+		if (ExtraObj *ex = volumeExtra(p->s, p->tag)) ex->polarActor = p->wedge;
+		applySurfStyle(p->s, p->wedge);
+		p->styleGen = p->s->styleGen;
+	}
+	if (sz[0] != p->lastW || sz[1] != p->lastH) {                               // the window was resized: re-space the labels for its pixels
+		ExtraObj *ex = volumeExtra(p->s, p->tag);
+		if (ex && polarIsEarth(*ex)) polarBuild(*p, *ex);
+	}
+	const double aspect = (double(sz[0]) * (1.0 - p->x0)) / double(sz[1]);
+	const double scale = polarFitScale(*p, sz);
+	const double cx = 0.5 * (p->bx[0] + p->bx[1]);                              // the wedge is centred: the colour scale is the 3-D view's, not repeated here
+	const double cy = 0.5 * (p->bx[2] + p->bx[3]) - 0.02 * scale;
+	vtkCamera *cam = p->ren->GetActiveCamera();
+	cam->SetFocalPoint(cx, cy, 0.0);
+	cam->SetPosition(cx, cy, 10000.0);
+	cam->SetViewUp(0.0, 1.0, 0.0);
+	cam->SetParallelScale(scale);
+	p->ren->ResetCameraClippingRange();
+}
+
+// The mouse inside the panel belongs to the panel: swallowed ahead of the 3-D view's gizmo and trackball
+// (priority 12 against the gizmo's 10), so a drag, a click or the wheel over the polar plot never turns,
+// tilts or pans the 3-D view behind. Outside the panel nothing here acts. What the panel DOES with the mouse is
+// ONE thing, the RADIAL SCALE (how thick the wedge is drawn against its arc): the wheel steps it, a left drag up /
+// down moves it continuously (up = thicker), both through the same polarSetKr.
+void polarSetKr(PolarPanel *p, double kr) {
+	ExtraObj *ex = volumeExtra(p->s, p->tag);
+	if (!ex || !polarIsEarth(*ex)) return;
+	p->kr = kr;
+	polarBuild(*p, *ex);                       // clamps kr, re-lays the wedge, its ticks and the readout
+	p->s->widget->renderWindow()->Render();
+}
+
+void polarMouse(vtkObject *caller, unsigned long eid, void *clientData, void *) {
+	PolarPanel *p = static_cast<PolarPanel *>(clientData);
+	auto *rwi = vtkRenderWindowInteractor::SafeDownCast(caller);
+	if (!p || !rwi || !p->mouseCmd) return;
+	bool inside = false;
+	if (p->open && sceneAlive(p->s) && p->s->widget && p->s->widget->renderWindow()) {
+		const int *sz = p->s->widget->renderWindow()->GetSize();
+		inside = sz && rwi->GetEventPosition()[0] >= (int)std::lround(p->x0 * sz[0]);
+	}
+	// THE DISPLAY-LIMIT MARKERS on the wedge's outer arc: press on one and drag it along the arc; the section (and the
+// 3-D view's planes) are limited to the range between the two. Release re-centres the wedge on what is left.
+if (p->open && sceneAlive(p->s) && p->s->widget && p->s->widget->renderWindow()) {
+	const int mx = rwi->GetEventPosition()[0], my = rwi->GetEventPosition()[1];
+	ExtraObj *lex = volumeExtra(p->s, p->tag);
+	if (lex && eid == vtkCommand::LeftButtonPressEvent && p->limGrab < 0 && !rwi->GetControlKey()) {
+		double bestD = 14.0 * 14.0;
+		for (int m = 0; m < 2; ++m) {
+			double d2[2];
+			worldToDisplay(p->ren, p->mPos[m][0], p->mPos[m][1], 3.0, d2);
+			const double dd = dist2(d2, mx, my);
+			if (dd < bestD) { bestD = dd;  p->limGrab = m; }
+		}
+		if (p->limGrab >= 0) { p->limDrag = true;  p->mouseCmd->SetAbortFlagOnExecute(1);  return; }
+	}
+	if (lex && p->limGrab >= 0 && eid == vtkCommand::MouseMoveEvent) {
+		p->ren->SetDisplayPoint(mx, my, 0.0);
+		p->ren->DisplayToWorld();
+		double w4[4];
+		p->ren->GetWorldPoint(w4);
+		const double wx = w4[3] != 0.0 ? w4[0] / w4[3] : w4[0], wy = w4[3] != 0.0 ? w4[1] / w4[3] : w4[1];
+		const double th = std::atan2(wx, wy);                                   // radians from the vertical, clockwise
+		const double hwant = p->midUsed + th * 180.0 / vtkMath::Pi() / std::max(1e-6, p->kcUsed);
+		VolumeSlices &v = *lex->vol;
+		const int ha = p->axis == 0 ? 1 : 0, n = v.n[ha];
+		vtkDataArray *c = ha == 0 ? v.rg->GetXCoordinates() : v.rg->GetYCoordinates();
+		int idx = 0;
+		double bd = 1e300;
+		for (int i = 0; i < n; ++i) { const double d = std::fabs(c->GetTuple1(i) - hwant);  if (d < bd) { bd = d;  idx = i; } }
+		int lo, hi;
+		volumeLim(v, ha, lo, hi);
+		if (p->limGrab == 0) lo = std::min(idx, hi - 1);
+		else                 hi = std::max(idx, lo + 1);
+		lo = std::clamp(lo, 0, n - 2);  hi = std::clamp(hi, lo + 1, n - 1);
+		v.limLo[ha] = lo;
+		v.limHi[ha] = (hi == n - 1) ? -1 : hi;
+		v.at[ha] = std::clamp(v.at[ha], lo, hi);
+		volumeRefresh(p->s, *lex);                                              // the 3-D planes and (polarPanelSync) this wedge
+		volumeLimitDialogSync(p->s, *lex);
+		p->s->widget->renderWindow()->Render();
+		p->mouseCmd->SetAbortFlagOnExecute(1);
+		return;
+	}
+	if (p->limGrab >= 0 && eid == vtkCommand::LeftButtonReleaseEvent) {
+		p->limGrab = -1;  p->limDrag = false;
+		if (lex) polarBuild(*p, *lex);                                          // re-centre on the range that is left
+		p->s->widget->renderWindow()->Render();
+		p->mouseCmd->SetAbortFlagOnExecute(1);
+		return;
+	}
+}
+// THE DIVIDER between the 3-D view and the panel: a few pixels either side of x0 are a handle, resized by dragging
+bool onSplit = false;
+int winW = 0;
+if (p->open && sceneAlive(p->s) && p->s->widget && p->s->widget->renderWindow()) {
+	const int *sz2 = p->s->widget->renderWindow()->GetSize();
+	if (sz2 && sz2[0] > 1) { winW = sz2[0];  onSplit = std::abs(rwi->GetEventPosition()[0] - (int)std::lround(p->x0 * sz2[0])) <= 5; }
+}
+if (eid == vtkCommand::MouseMoveEvent && !p->splitDrag && p->open && sceneAlive(p->s) && p->s->widget) {
+	if (onSplit && !p->splitCursor) { p->s->widget->setCursor(Qt::SplitHCursor);  p->splitCursor = true; }
+	else if (!onSplit && p->splitCursor) { p->s->widget->unsetCursor();  p->splitCursor = false; }
+}
+if (p->splitDrag && eid == vtkCommand::MouseMoveEvent && winW > 1) {
+	p->x0 = std::clamp((double)rwi->GetEventPosition()[0] / (double)winW, 0.1, 0.9);
+	p->userX0 = true;  p->lastW = 0;                                   // re-space the labels for the new pane width
+	polarApplyViewports(*p);
+	p->s->widget->renderWindow()->Render();
+	p->mouseCmd->SetAbortFlagOnExecute(1);
+	return;
+}
+if (eid == vtkCommand::LeftButtonPressEvent && onSplit) { p->splitDrag = true;  p->mouseCmd->SetAbortFlagOnExecute(1);  return; }
+if (eid == vtkCommand::LeftButtonReleaseEvent && p->splitDrag) { p->splitDrag = false;  p->mouseCmd->SetAbortFlagOnExecute(1);  return; }
+bool handled = inside && eid != vtkCommand::MouseMoveEvent;            // a plain move over the panel is nobody's to swallow
+if (eid == vtkCommand::MouseMoveEvent) {
+	if (p->grab && p->open) { polarSetKr(p, p->startKr * std::exp(0.01 * (rwi->GetEventPosition()[1] - p->startY)));  handled = true; }
+	}
+	else if (eid == vtkCommand::LeftButtonPressEvent) {
+		if (inside) { p->grab = true;  p->startY = rwi->GetEventPosition()[1];  p->startKr = p->kr; }
+	}
+	else if (eid == vtkCommand::LeftButtonReleaseEvent) {
+		if (p->grab) { p->grab = false;  handled = true; }
+	}
+	else if (inside && eid == vtkCommand::MouseWheelForwardEvent) polarSetKr(p, p->kr * 1.1);
+	else if (inside && eid == vtkCommand::MouseWheelBackwardEvent) polarSetKr(p, p->kr / 1.1);
+	p->mouseCmd->SetAbortFlagOnExecute(handled ? 1 : 0);
+}
+}   // namespace
+
+static void polarPanelClose(Scene *s) {
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p || !p->open || !sceneAlive(s)) return;
+	p->open = false;
+	p->splitDrag = false;
+	if (p->splitCursor && s->widget) { s->widget->unsetCursor();  p->splitCursor = false; }
+	if (ExtraObj *ex = volumeExtra(s, p->tag)) ex->polarActor = nullptr;       // the layer has no polar actor while the panel is shut
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->RemoveRenderer(p->ren);
+	s->ren->SetViewport(0.0, 0.0, 1.0, 1.0);                 // the 3-D view gets its whole window back
+	if (s->axesRen) s->axesRen->SetViewport(0.0, 0.0, 1.0, 1.0);
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+}
+
+// Open the panel on the volume `tag`'s slice `axis` (0 longitude, 1 latitude), or re-aim an open one.
+static void polarPanelOpen(Scene *s, int tag, int axis) {
+	ExtraObj *ex = volumeExtra(s, tag);
+	if (!ex || !polarIsEarth(*ex) || !s->widget || !s->widget->renderWindow() || !s->ren) return;
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p) {
+		p = new PolarPanel();
+		p->s = s;
+		p->ren = vtkSmartPointer<vtkRenderer>::New();
+		p->ren->SetBackground(0.97, 0.97, 0.94);             // its own light ground: the panel is plainly not the 3-D view
+		p->ren->GetActiveCamera()->ParallelProjectionOn();
+		p->ren->InteractiveOn();                              // the poked renderer over its half: the 3-D view's handlers stand aside (renIsPoked)
+		p->wedgePD = vtkSmartPointer<vtkPolyData>::New();
+		p->framePD = vtkSmartPointer<vtkPolyData>::New();
+		vtkNew<vtkPolyDataMapper> wm;
+		wm->SetInputData(p->wedgePD);
+		wm->SetScalarModeToUsePointData();
+		wm->ScalarVisibilityOn();
+		wm->InterpolateScalarsBeforeMappingOn();
+		p->wedge = vtkSmartPointer<vtkActor>::New();
+		p->wedge->SetMapper(wm);
+		p->wedge->GetProperty()->LightingOff();
+		vtkNew<vtkPolyDataMapper> fm;
+		fm->SetInputData(p->framePD);
+		p->frame = vtkSmartPointer<vtkActor>::New();
+		p->frame->SetMapper(fm);
+		p->frame->GetProperty()->SetColor(0.1, 0.1, 0.1);
+		p->frame->GetProperty()->SetLineWidth(1.5);
+		p->frame->GetProperty()->LightingOff();
+		p->ren->AddViewProp(p->wedge);
+		p->ren->AddViewProp(p->frame);
+		for (int m = 0; m < 2; ++m) {
+			p->mSrc[m] = vtkSmartPointer<vtkSphereSource>::New();
+			p->mSrc[m]->SetThetaResolution(20);  p->mSrc[m]->SetPhiResolution(14);
+			vtkNew<vtkPolyDataMapper> mm;
+			mm->SetInputConnection(p->mSrc[m]->GetOutputPort());
+			p->mAct[m] = vtkSmartPointer<vtkActor>::New();
+			p->mAct[m]->SetMapper(mm);
+			p->mAct[m]->GetProperty()->SetColor(1.0, 0.35, 0.8);
+			p->mAct[m]->GetProperty()->LightingOff();
+			p->mAct[m]->PickableOff();
+			p->ren->AddViewProp(p->mAct[m]);
+		}
+		p->title = vtkSmartPointer<vtkTextActor>::New();
+		p->title->GetTextProperty()->SetFontSize(14);
+		p->title->GetTextProperty()->SetColor(0.1, 0.1, 0.1);
+		p->title->GetTextProperty()->SetBold(1);
+		p->title->GetPositionCoordinate()->SetCoordinateSystemToNormalizedViewport();
+		p->title->GetTextProperty()->SetVerticalJustificationToTop();
+		p->title->GetPositionCoordinate()->SetValue(0.04, 0.985);
+		p->ren->AddViewProp(p->title);
+		p->info = vtkSmartPointer<vtkTextActor>::New();
+		p->info->GetTextProperty()->SetFontSize(12);
+		p->info->GetTextProperty()->SetColor(0.3, 0.3, 0.3);
+		p->info->GetPositionCoordinate()->SetCoordinateSystemToNormalizedViewport();
+		p->info->GetTextProperty()->SetVerticalJustificationToTop();
+		p->info->GetPositionCoordinate()->SetValue(0.04, 0.91);
+		p->ren->AddViewProp(p->info);
+		p->fitCmd = vtkSmartPointer<vtkCallbackCommand>::New();
+		p->fitCmd->SetCallback(polarFit);  p->fitCmd->SetClientData(p);
+		p->fitTag = p->ren->AddObserver(vtkCommand::StartEvent, p->fitCmd);
+		p->mouseCmd = vtkSmartPointer<vtkCallbackCommand>::New();
+		p->mouseCmd->SetCallback(polarMouse);  p->mouseCmd->SetClientData(p);
+		vtkRenderWindowInteractor *rwi = s->widget->interactor();
+		const unsigned long evs[9] = { vtkCommand::LeftButtonPressEvent, vtkCommand::LeftButtonReleaseEvent,
+		                               vtkCommand::MiddleButtonPressEvent, vtkCommand::MiddleButtonReleaseEvent,
+		                               vtkCommand::RightButtonPressEvent, vtkCommand::RightButtonReleaseEvent,
+		                               vtkCommand::MouseWheelForwardEvent, vtkCommand::MouseWheelBackwardEvent,
+		                               vtkCommand::MouseMoveEvent };
+		for (int i = 0; i < 9; ++i) p->mouseTags[i] = rwi->AddObserver(evs[i], p->mouseCmd, 12.0);
+		polarPanels().insert(s, p);
+		if (s->win) QObject::connect(s->win, &QObject::destroyed, [s]() { delete polarPanels().take(s); });
+	}
+	p->axis = axis;  p->tag = tag;
+	p->wedge->GetMapper()->SetLookupTable(ex->lut);
+	if (!ex->cz.empty()) p->wedge->GetMapper()->SetScalarRange(ex->cz.front(), ex->cz.back());
+	if (!polarBuild(*p, *ex)) return;
+	if (!p->open) {
+		p->open = true;
+		polarApplyViewports(*p);                              // the panel takes only the width its wedge needs; the 3-D view (and its overlay layer) keeps the rest
+		s->widget->renderWindow()->AddRenderer(p->ren);
+	}
+	s->widget->renderWindow()->Render();
+}
+
+static bool polarPanelUsable(const ExtraObj &ex) { return polarIsEarth(ex); }
+
+// The panel's radial scale (1 until the user has set one).
+static double polarPanelKr(Scene *s) {
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	return p ? p->kr : 1.0;
+}
+
+// Which slice the panel shows right now (-1 = the panel is closed or shows another volume): the dialog's buttons read it.
+static int polarPanelAxis(Scene *s, int tag) {
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	return (p && p->open && p->tag == tag) ? p->axis : -1;
+}
+
+// Every slider move re-cuts the slice the panel shows.
+static void polarPanelSync(Scene *s, ExtraObj &ex) {
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p || !p->open || p->tag != ex.tag || !polarIsEarth(ex)) return;
+	polarBuild(*p, ex);
+}
 
 // The window's one slices dialog (null while none was opened, or after it was closed for good).
 static QHash<Scene *, QPointer<VolumeSlicesDlg>> &volumeDlgs() {
@@ -677,6 +1697,44 @@ static ExtraObj *volumeDlgTarget(VolumeSlicesDlg *dlg) {
 	ExtraObj *e = volumeExtra(dlg->s, dlg->tag);
 	if (!e) volumeSlicesFollow(dlg->s);
 	return e;
+}
+
+// THE BASE MAP BEHIND A VOLUME, on the Cartesian display: the Volume slices dialog's Opacity slider (which on the globe
+// tints the Earth's shell) sets how much of the BASE MAP of the volume's own region shows under the slices. The picture
+// is the Base Map tool's own (the etopo4 image cropped to the region, Julia _on_volume_basemap), added once as an image
+// layer named "Base map (<volume>)"; its opacity is set through gmtvtk_layer_opacity_h, the very function the layer's
+// Properties use. At 0 it is hidden.
+#ifdef _WIN32
+extern "C" __declspec(dllexport) int gmtvtk_layer_opacity_h(void *handle, const char *name, double opacity);
+#else
+extern "C" int gmtvtk_layer_opacity_h(void *handle, const char *name, double opacity);
+#endif
+static void volumeBaseMapSet(Scene *s, std::string volName, double a) {      // by VALUE: the caller passes a name that lives in s->extras, which adding the image reallocates
+	if (!sceneAlive(s)) return;
+	const std::string nm = "Base map (" + volName + ")";
+	auto have = [&]() { for (auto &e : s->extras) if (e.name == nm) return true;  return false; };
+	if (!have()) {
+		if (a <= 0.0 || !g_juliaEval) return;
+		QApplication::setOverrideCursor(Qt::WaitCursor);                   // no dead time: the picture is being cropped
+		const QString cmd = QString("InteractiveGMT._on_volume_basemap(Ptr{Cvoid}(UInt(%1)),raw\"%2\")")
+			.arg((qulonglong)reinterpret_cast<uintptr_t>(s)).arg(QString::fromStdString(volName));
+		std::vector<char> buf(1 << 12);
+		const int n = g_juliaEval(s, cmd.toStdString().c_str(), buf.data(), (int)buf.size());
+		QApplication::restoreOverrideCursor();
+		if (n < 0) { sceneLogError(s, QString::fromUtf8(buf.data(), -n));  return; }
+		if (!have()) return;
+	}
+	gmtvtk_layer_opacity_h(s, nm.c_str(), a);
+	for (auto &e : s->extras)
+		if (e.name == nm) {
+			if (e.actor) e.actor->SetVisibility(a > 0.0 ? 1 : 0);
+			if (e.drape) e.drape->SetVisibility(a > 0.0 ? 1 : 0);
+		}
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+}
+
+static void volumeLimitDialogSync(Scene *s, ExtraObj &ex) {
+	if (QPointer<VolumeSlicesDlg> d = volumeDlgs().value(s)) if (d->tag == ex.tag) d->retarget(ex);
 }
 
 static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
@@ -758,24 +1816,7 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 	dlg->earthSl = new QSlider(Qt::Horizontal, dlg);
 	dlg->earthSl->setObjectName("volumeEarthOpacity");
 	dlg->earthSl->setRange(0, 100);
-	dlg->depthSp = new QDoubleSpinBox(dlg);
-	dlg->depthSp->setObjectName("volumeDepthScale");
-	dlg->depthSp->setRange(0.01, 1000.0);
-	dlg->depthSp->setDecimals(2);
-	dlg->depthSp->setSingleStep(0.5);
-	dlg->depthSp->setPrefix(QString::fromUtf8("Height \xC3\x97"));
-	dlg->depthSp->setGeometry(VolumeSlicesDlg::kHeadW + m + 2, m, VolumeSlicesDlg::kDepthW, 26);
-	dlg->depthSp->setToolTip(wrappedTooltip(QString("Extra height of the cube (the vertical sections and the block), on top of the "
-	                                                "gizmo's exaggeration, which moves the horizontal slice and the cube together.")));
-	QObject::connect(dlg->depthSp, QOverload<double>::of(&QDoubleSpinBox::valueChanged), dlg, [dlg](double k) {
-		if (!sceneAlive(dlg->s)) return;
-		ExtraObj *ex = volumeExtra(dlg->s, dlg->tag);
-		if (!ex) return;
-		ex->vol->hk = k;
-		volumeRefresh(dlg->s, *ex);
-		applyVE(dlg->s);                 // the axes box and everything standing on the layer follow the cube's new height
-		if (dlg->s->widget && dlg->s->widget->renderWindow()) dlg->s->widget->renderWindow()->Render();
-	});
+	// (The cube's height is no longer a box here: it is the cyan height handle standing in the window, volHeightEnsure.)
 	dlg->earthSl->setGeometry(VolumeSlicesDlg::kHeadW + VolumeSlicesDlg::kDepthW + m + 8, m, VolumeSlicesDlg::kValX - VolumeSlicesDlg::kHeadW - VolumeSlicesDlg::kDepthW - m - 12, 26);
 	dlg->earthSl->setToolTip(wrappedTooltip(QString("Earth surface opacity (0 = invisible, 100 = solid).")));
 	QObject::connect(dlg->earthBtn, &QToolButton::toggled, dlg, [dlg](bool on) {
@@ -788,6 +1829,7 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 	QObject::connect(dlg->earthSl, &QSlider::valueChanged, dlg, [dlg](int k) {
 		if (!sceneAlive(dlg->s)) return;
 		dlg->s->earthOpacity = k / 100.0;
+		if (ExtraObj *e = volumeDlgTarget(dlg)) volumeBaseMapSet(dlg->s, e->name, k / 100.0);   // the BASE MAP's opacity, on the Cartesian display and on the globe alike
 		earthShellSync(dlg->s);
 		if (dlg->s->widget && dlg->s->widget->renderWindow()) dlg->s->widget->renderWindow()->Render();
 	});
@@ -847,7 +1889,56 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 		grp->setExclusive(true);
 		grp->addButton(dlg->beg[a]);  grp->addButton(dlg->fin[a]);
 		dlg->val[a] = new QLabel(dlg);
-		dlg->val[a]->setGeometry(VolumeSlicesDlg::kValX, y, W - VolumeSlicesDlg::kValX - m, rowH);
+		dlg->val[a]->setGeometry(VolumeSlicesDlg::kValX, y, W - VolumeSlicesDlg::kValX - m - (a < 2 ? VolumeSlicesDlg::kPolarW + 4 : 0), rowH);
+		if (a < 2) {
+			// POLAR SECTION, at the right end of the Longitude and Latitude rows: opens THIS vertical slice in a window of
+			// its own as a polar plot (a wedge of the globe: surface on the outer arc, the core-mantle boundary on the inner
+			// one), with its GMT.jl script, for plots like the published tomography cross sections.
+			auto *pb = new QToolButton(dlg);
+			dlg->polarBtn[a] = pb;
+			pb->setObjectName(QString("volumePolar%1").arg(a));
+			pb->setCheckable(true);
+			pb->setAutoRaise(false);
+			pb->setGeometry(W - m - VolumeSlicesDlg::kPolarW, y + 1, VolumeSlicesDlg::kPolarW, rowH - 2);
+			QPixmap pm(40, 40);
+			pm.fill(Qt::transparent);
+			QPainter p(&pm);
+			p.setRenderHint(QPainter::Antialiasing, true);
+			p.setPen(QPen(QColor(40, 40, 40), 2.0));
+			p.setBrush(QColor(120, 170, 230));
+			QPainterPath wedge;                                                   // an annular sector: the globe's section
+			wedge.arcMoveTo(QRectF(4, 4, 32, 32), 55);
+			wedge.arcTo(QRectF(4, 4, 32, 32), 55, 70);                            // outer arc (the surface)
+			wedge.arcTo(QRectF(13, 13, 14, 14), 125, -70);                        // inner arc back (the core-mantle boundary)
+			wedge.closeSubpath();
+			p.drawPath(wedge);
+			p.end();
+			pb->setIcon(QIcon(pm));
+			pb->setIconSize(QSize(18, 18));
+			pb->setToolTip(wrappedTooltip(QString("Show this %1 slice as a POLAR section in a panel of its own, on the right of "
+			                                      "this window: a wedge of the globe, the surface on the outer arc and the "
+			                                      "core-mantle boundary on the inner one. The sliders move it live. Press again to "
+			                                      "close it. Right-click for the plot script (Plot with GMT.jl). "
+			                                      "Earth models only.").arg(a == 0 ? "longitude" : "latitude")));
+			QObject::connect(pb, &QToolButton::clicked, dlg, [dlg, a]() {
+				ExtraObj *e = volumeDlgTarget(dlg);
+				if (!e) return;
+				if (polarPanelAxis(dlg->s, e->tag) == a) polarPanelClose(dlg->s);      // the same button again: put it away
+				else polarPanelOpen(dlg->s, e->tag, a);
+				dlg->syncPolar(*e);
+			});
+			pb->setContextMenuPolicy(Qt::CustomContextMenu);
+			QObject::connect(pb, &QToolButton::customContextMenuRequested, dlg, [dlg, a, pb](const QPoint &pos) {
+				ExtraObj *e = volumeDlgTarget(dlg);
+				if (!e || !pb->isEnabled()) return;
+				QMenu m(dlg);
+				QAction *aScript = m.addAction("Plot with GMT.jl…");
+				aScript->setEnabled(polarPanelAxis(dlg->s, e->tag) == a);       // the script is of what the panel shows
+				if (m.exec(pb->mapToGlobal(pos)) == aScript) {
+					volumeSectionScript(dlg->s, QString::fromStdString(e->name), a, polarPanelKr(dlg->s));
+				}
+			});
+		}
 		QObject::connect(dlg->fin[a], &QCheckBox::toggled, dlg, [dlg, a](bool on) {
 			ExtraObj *e = volumeDlgTarget(dlg);
 			if (!e) return;

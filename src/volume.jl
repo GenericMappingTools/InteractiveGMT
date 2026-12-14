@@ -456,6 +456,234 @@ function _on_cube_volume(scene::Ptr{Cvoid}, name::AbstractString)::Nothing
 	return nothing
 end
 
+# The PLOT SCRIPT of one vertical slice of a volume, for the window's "Plot with GMT.jl" editor. The slice is
+# drawn on screen by the POLAR PANEL of the Volume slices dialog (88_volume.cpp: a panel of its own on the right
+# of the volume's window, built from the volume's own values); this is the same slice as GMT.jl code, so the
+# figure can be made, edited and saved: for an Earth model GMT's own polar projection (a wedge of the globe, the
+# surface on the outer arc, the core-mantle boundary on the inner one -- the way seismic-tomography cross sections
+# are published), for any other volume an ordinary distance / vertical-axis section. `axis` 0 = the slice of
+# constant x (longitude), 1 = of constant y (latitude), `at1` its node (1-based). The section is cut out of the
+# volume's own registered 3-D grid (`_push_volume` registers it under its name).
+const _EARTH_R_KM = 6371.0
+
+# Is this volume an Earth model (a wedge makes sense): geographic, and its vertical axis a depth in km.
+_volume_is_earth(G::GMTgrid) = G.geog != 0 && lowercase(strip(G.v_unit)) in ("km", "kilometer", "kilometers") &&
+                                 maximum(G.v) <= 0.0
+
+# THE section of the volume `name` at node `at1` (1-based) of `axis` (0 = constant x / longitude, 1 = constant
+# y / latitude), as a 2-D grid. `polar`: x = the arc in degrees along the section (centred on 0, the way a
+# polar projection wants it), y = the radius in km (R - depth); else x = the coordinate along the section and
+# y = the volume's own vertical axis. Cut out of the volume's registered 3-D grid, where it lies.
+# The node range (1-based, inclusive) along a section that the open polar panel draws: the display limits the markers set,
+# or the whole axis when no panel is open (or there are no limits).
+function _polar_range(scene::Ptr{Cvoid}, nh::Integer)
+	a = Ref{Cint}(0);  b = Ref{Cint}(0)
+	ccall(_fn(:gmtvtk_volume_polar_range_h), Cint, (Ptr{Cvoid}, Ptr{Cint}, Ptr{Cint}), scene, a, b) == 1 || return (1, Int(nh))
+	return (clamp(Int(a[]) + 1, 1, nh), clamp(Int(b[]) + 1, 1, nh))
+end
+
+function _volume_section_grid(scene::Ptr{Cvoid}, name::AbstractString, axis::Integer, at1::Integer, polar::Bool;
+                              shade::Bool = false)
+	G = _find_object(scene, :grid, name)
+	(G isa GMTgrid && length(G.v) > 1) || error("\"$name\" is not a volume.")
+	nx, ny = length(G.x), length(G.y)                      # a 3-D grid: the coordinate vectors, not _grid_dims (which is 2-D)
+	nz = length(G.v)
+	z = vec(G.z)
+	length(z) == nx * ny * nz || error("\"$name\": the volume's buffer does not match its axes.")
+	(1 <= at1 <= (axis == 0 ? nx : ny)) || error("Slice $at1 is outside the volume.")
+	h, nh = axis == 0 ? (G.y, ny) : (G.x, nx)
+	j0, j1 = polar ? _polar_range(scene, nh) : (1, nh)       # the display limits (polar panel's range)
+	nhs = j1 - j0 + 1
+	S = Matrix{Float32}(undef, nz, nhs)                    # rows = the vertical axis (bottom first), columns = along the section
+	@inbounds for k in 1:nz, jj in 1:nhs
+		j = j0 + jj - 1
+		ix, iy = axis == 0 ? (at1, j) : (j, at1)
+		S[k, jj] = z[((k - 1) * ny + (iy - 1)) * nx + ix]
+	end
+	if shade     # not the values but the LIGHT the open polar panel puts on them: a GMT intensity per node (grdimage -I)
+		pnh = Ref{Cint}(0);  pnz = Ref{Cint}(0)
+		ccall(_fn(:gmtvtk_volume_polar_shade_h), Cint, (Ptr{Cvoid}, Ptr{Cfloat}, Cint, Ptr{Cint}, Ptr{Cint}),
+		      scene, C_NULL, Cint(0), pnh, pnz) == 1 || error("The polar section wears no light.")
+		(Int(pnh[]) == nhs && Int(pnz[]) == nz) || error("The polar section's light does not match its section.")
+		ib = Vector{Float32}(undef, nhs * nz)
+		ccall(_fn(:gmtvtk_volume_polar_shade_h), Cint, (Ptr{Cvoid}, Ptr{Cfloat}, Cint, Ptr{Cint}, Ptr{Cint}),
+		      scene, ib, Cint(length(ib)), pnh, pnz)
+		S = Matrix{Float32}(permutedims(reshape(ib, nhs, nz)))      # rows = depth (bottom first), columns = along the section
+	end
+	hx = collect(Float64, h[j0:j1])
+	S, vz = _section_uniform_z(S, collect(Float64, G.v))   # a grid is evenly spaced: uneven depth layers are resampled onto one
+	fixed = axis == 0 ? G.x[at1] : G.y[at1]
+	what = G.geog != 0 ? (axis == 0 ? "lon" : "lat") : (axis == 0 ? "x" : "y")
+	T = "$name - $what = $(round(fixed, digits = 3))"       # GMT keeps a grid's title as 8-bit characters:
+	T = replace(T, r"[^\x01-\x7f]" => "?")                  # nothing outside ASCII may reach it (a model's own name might)
+	if polar
+		hx .-= 0.5 * (hx[1] + hx[end])
+		axis == 1 && (hx .*= cosd(fixed))                  # along a parallel: the arc is shorter by cos(latitude)
+		return GMT.mat2grid(S; x = hx, y = _EARTH_R_KM .+ vz, layout = "BCB",
+		                    title = T, rem = G.remark, z_unit = G.z_unit)
+	end
+	return GMT.mat2grid(S; x = hx, y = vz, layout = "BCB", title = T, rem = G.remark, z_unit = G.z_unit)
+end
+
+# A section's vertical axis, made EVENLY spaced (a GMT grid has one increment): an Earth model's depth layers
+# are uneven, so the section is resampled linearly onto the smallest layer spacing. Even layers pass through.
+function _section_uniform_z(S::Matrix{Float32}, v::Vector{Float64})
+	nz = length(v)
+	nz < 3 && return S, v
+	dv = diff(v)
+	maximum(abs, dv .- dv[1]) <= 1e-6 * abs(v[end] - v[1]) && return S, v
+	n = clamp(round(Int, (v[end] - v[1]) / minimum(dv)) + 1, nz, 4000)
+	vn = collect(range(v[1], v[end]; length = n))
+	T = Matrix{Float32}(undef, n, size(S, 2))
+	k = 1
+	for i in 1:n
+		while k < nz - 1 && vn[i] > v[k + 1]
+			k += 1
+		end
+		t = clamp((vn[i] - v[k]) / (v[k + 1] - v[k]), 0.0, 1.0)
+		@views T[i, :] .= S[k, :] .* Float32(1 - t) .+ S[k + 1, :] .* Float32(t)
+	end
+	return T, vn
+end
+
+# A round tick step giving about `want` ticks over `span` (1, 2, 5 times a power of ten).
+function _nice_step(span::Real, want::Integer)
+	span > 0 || return 1.0
+	raw = span / want
+	p = 10.0^floor(log10(raw))
+	f = raw / p
+	return p * (f < 1.5 ? 1.0 : f < 3.5 ? 2.0 : f < 7.5 ? 5.0 : 10.0)
+end
+
+# The plot script of a section, as GMT.jl code for the window's editor (Run / Save…). It fetches the section from
+# the LIVE volume window (the same `:live` rung as every in-memory layer of "Plot with GMT.jl"), so it runs while
+# that window is open; everything below the fetch is plain GMT.jl, knobs first.
+#
+# For an Earth model it reproduces the POLAR PANEL, and nothing the panel does not show: the same palette over the
+# same range (`cmin`, `cmax`, read from the panel), the same light (`shade`: the panel's own lighting as a GMT
+# intensity grid, `grdimage -I`), the same radial scale (`kr`), the same annotations (the arc annotated every
+# `astep` degrees, the depth labelled every `dstep` km, as the panel does). Only the colour bar is added: a figure
+# needs one, the 3-D view carries it in the window.
+function _volume_section_script(scene::Ptr{Cvoid}, name::AbstractString, axis::Integer, at1::Integer, kr::Real = 1.0;
+                                cmin::Real = NaN, cmax::Real = NaN, dstep::Real = 0.0, astep::Real = 0.0,
+                                shade::Bool = false)::String
+	G = _find_object(scene, :grid, name)
+	earth = _volume_is_earth(G)
+	S = _volume_section_grid(scene, name, axis, at1, earth)
+	vals = filter(isfinite, vec(S.z))
+	isempty(vals) && error("The section holds no data.")
+	lo, hi = (isfinite(cmin) && isfinite(cmax) && cmax > cmin) ? (Float64(cmin), Float64(cmax)) :
+	         (Float64(minimum(vals)), Float64(maximum(vals)))
+	sym = abs(lo + hi) <= 1e-6 * max(abs(lo), abs(hi))            # symmetric about 0: an anomaly, red = slow (the volume's own rule)
+	r4(x) = round(x; sigdigits = 4)
+	x0, x1 = S.range[1], S.range[2]
+	lbl = isempty(G.z_unit) ? "value" : G.z_unit
+	io = IOBuffer()
+	println(io, "# Vertical section of the volume \"", name, "\": ", S.title)
+	println(io, "# Generated by InteractiveGMT. Edit the knobs, press Run.")
+	println(io)
+	println(io, "using GMT")
+	println(io, "using InteractiveGMT   # the section is fetched from the live volume window")
+	println(io)
+	println(io, "# the section: ", earth ? "x = arc along it (degrees, centred), y = radius (km), the depth at its true size" :
+	                                        "x = coordinate along it, y = the volume's vertical axis")
+	println(io, "S0 = InteractiveGMT._volume_section_grid(Ptr{Nothing}(UInt(", UInt(scene), ")), ", repr(String(name)), ", ",
+	        axis, ", ", at1, ", ", earth, ")")
+	earth && shade && println(io, "I0 = InteractiveGMT._volume_section_grid(Ptr{Nothing}(UInt(", UInt(scene), ")), ", repr(String(name)),
+	                           ", ", axis, ", ", at1, ", true; shade = true)    # the panel's light, per node, as a GMT intensity")
+	println(io)
+	if earth
+		println(io, "const KR = ", r4(Float64(kr)), "     # RADIAL SCALE (the wedge's thickness): the depth drawn KR times its true size, 1 = true")
+		println(io, "const RS = ", _EARTH_R_KM, "    # the surface's radius, km")
+		println(io, "S = GMT.mat2grid(S0.z; x = S0.x, y = RS .+ KR .* (S0.y .- RS), layout = \"BCB\", title = S0.title, z_unit = S0.z_unit)")
+		shade && println(io, "I = GMT.mat2grid(I0.z; x = I0.x, y = RS .+ KR .* (I0.y .- RS), layout = \"BCB\")")
+		println(io, "const UP = 6     # the model's nodes are coarse: interpolate (bicubic) so the plot is smooth, as in the viewer, not blocks")
+		println(io, "S = GMT.grdsample(S, inc = (S.inc[1] / UP, S.inc[2] / UP))")
+		shade && println(io, "I = GMT.grdsample(I, inc = (I.inc[1] / UP, I.inc[2] / UP))")
+	else
+		println(io, "S = S0")
+	end
+	println(io)
+	println(io, "const REG     = (S.range[1], S.range[2], S.range[3], S.range[4])    # xmin, xmax, ymin, ymax")
+	println(io, "const FIGSIZE = 15                                   # width in cm")
+	println(io, "const RANGE   = ", (r4(lo), r4(hi)), "    # colour range")
+	println(io, sym ? "C = makecpt(cmap = :polar, range = RANGE, inverse = :c, D = true)    # blue = fast, red = slow" :
+	                   "C = makecpt(cmap = :seis, range = RANGE, D = true)")
+	println(io)
+	if earth
+		dtop = max(0.0, -maximum(G.v));  dbot = -minimum(G.v)
+		ds = dstep > 0 ? Float64(dstep) : _nice_step(dbot - dtop, 5)
+		as = astep > 0 ? Float64(astep) : _nice_step(x1 - x0, 6)
+		depths = collect(ceil(dtop / ds) * ds:ds:dbot + 1e-9)
+		println(io, "# a wedge of the globe: the surface on the outer arc, the core-mantle boundary on the inner one; the arc is annotated")
+		println(io, "# in degrees by the frame, the DEPTH (km) by the labels below, at their true depth on the stretched radius")
+		println(io, "const PROJ = \"P\" * string(FIGSIZE) * \"c+a\"")
+		hh = axis == 0 ? G.y : G.x
+		jr0, jr1 = _polar_range(scene, length(hh))
+		hh = hh[jr0:jr1]
+		hlo, hhi = Float64(minimum(hh)), Float64(maximum(hh))
+		mid = 0.5 * (hlo + hhi)
+		kc = axis == 1 ? cosd(Float64(G.y[at1])) : 1.0
+		arcv = collect(ceil(hlo / as) * as:as:hhi + 1e-9)
+		println(io, "grdimage(S, ", shade ? "shade = I, " : "", "region = REG, proj = PROJ, cmap = C, frame = \"0\")    # the frame only: the arc is labelled below, in the section's own coordinate")
+		println(io, "const MID = ", r4(mid), "; const KC = ", r4(kc), "    # the section's mid coordinate and its arc factor (cos latitude along a parallel)")
+		println(io, "const ARC = ", [r4(v) for v in arcv], "    # arc annotations, in the section's own coordinate")
+		println(io, "TH = (ARC .- MID) .* KC")
+		println(io, "for t in TH; GMT.plot!(GMT.mat2ds([t RS; t RS + 0.02 * RS]), lw = 1, lc = :black, noclip = true); end")
+		println(io, "text!(GMT.mat2ds([TH fill(RS + 0.045 * RS, length(TH))]; text = replace.(string.(ARC), r\"\\.0\$\" =>\"\") .* \"\\\\260\"), justify = :BC, noclip = true, font = (10, \"Helvetica\"))")
+		println(io, "const DEPTHS = ", [round(Int, d) for d in depths], "    # depth labels, km")
+		println(io, "RD = RS .- KR .* DEPTHS    # the radius of each depth label")
+		println(io, "DT = rad2deg.(0.02 * RS ./ RD)    # the tick: 2% of the radius, off the left edge and along it (an angle at that radius)")
+		println(io, "DL = rad2deg.(0.055 * RS ./ RD)   # the label: beyond the tick, OUTSIDE the wedge")
+		println(io, "for i in eachindex(RD); GMT.plot!(GMT.mat2ds([REG[1] RD[i]; REG[1] - DT[i] RD[i]]), lw = 1, lc = :black, noclip = true); end")
+		println(io, "text!(GMT.mat2ds([REG[1] .- DL RD]; text = string.(DEPTHS)), justify = :MR, noclip = true, font = (10, \"Helvetica\"))")
+	else
+		println(io, "grdimage(S, region = REG, proj = \"X\" * string(FIGSIZE) * \"c/", r4(7.5), "c\", cmap = C, frame = (annot = :auto, axes = :WSen))")
+	end
+	println(io, "colorbar!(position = (outside = true, anchor = :BC, offset = (0, 1.2)), frame = (annot = :auto, ylabel = ",
+	        repr(String(lbl)), "), cmap = C)")
+	println(io)
+	println(io, "showfig()")
+	return String(take!(io))
+end
+
+# The script of the polar section this window is SHOWING, or nothing when its polar panel is not open: the panel's
+# volume, slice, slice position, radial scale, palette range, annotation steps and light, read from the window.
+# File > Plot with GMT.jl calls this first (`_script_open_editor`), so a window with a polar section exports that
+# section instead of stopping at "no exportable layer" (a volume is not one of the raster layers the generic export
+# rebuilds), and the figure is the panel's.
+function _volume_polar_window_script(scene::Ptr{Cvoid})::Union{Nothing,String}
+	buf = Vector{UInt8}(undef, 1024)
+	axis = Ref{Cint}(0);  kr = Ref{Cdouble}(1.0)
+	cmin = Ref{Cdouble}(NaN);  cmax = Ref{Cdouble}(NaN);  dstep = Ref{Cdouble}(0.0);  astep = Ref{Cdouble}(0.0)
+	ok = ccall(_fn(:gmtvtk_volume_polar_state_h), Cint,
+	           (Ptr{Cvoid}, Ptr{UInt8}, Cint, Ptr{Cint}, Ptr{Cdouble}, Ptr{Cdouble}, Ptr{Cdouble}, Ptr{Cdouble}, Ptr{Cdouble}),
+	           scene, buf, Cint(length(buf)), axis, kr, cmin, cmax, dstep, astep)
+	ok == 1 || return nothing
+	name = unsafe_string(pointer(buf))
+	at = ccall(_fn(:gmtvtk_volume_slice_at_h), Cint, (Ptr{Cvoid}, Cstring, Cint), scene, name, axis[])
+	at < 0 && return nothing
+	pnh = Ref{Cint}(0);  pnz = Ref{Cint}(0)
+	lit = ccall(_fn(:gmtvtk_volume_polar_shade_h), Cint, (Ptr{Cvoid}, Ptr{Cfloat}, Cint, Ptr{Cint}, Ptr{Cint}),
+	            scene, C_NULL, Cint(0), pnh, pnz) == 1
+	return _volume_section_script(scene, name, Int(axis[]), Int(at) + 1, kr[];
+	                              cmin = cmin[], cmax = cmax[], dstep = dstep[], astep = astep[], shade = lit)
+end
+
+# The polar button's right-click "Plot with GMT.jl…" (the panel is open on that slice by then): this window's
+# editor gets the script of the section the panel shows.
+function _on_volume_section_script(scene::Ptr{Cvoid}, name::AbstractString, axis::Integer, kr::Real = 1.0)::Nothing
+	try
+		txt = _volume_polar_window_script(scene)
+		txt === nothing && error("Open the polar section first.")
+		ccall(_fn(:gmtvtk_script_editor_show_h), Cint, (Ptr{Cvoid}, Cstring), scene, txt)    # THIS window's Plot with GMT.jl editor
+	catch e
+		_TEST_MODE[] ? rethrow() :
+			ccall(_fn(:gmtvtk_error_box), Cvoid, (Ptr{Cvoid}, Cstring, Cstring), scene, "Volume section", sprint(showerror, e))
+	end
+	return nothing
+end
+
 # The volume's buffer becomes the cube's in-RAM copy: ONE copy of the data, the layer slider slicing it in
 # place. A layer on screen that was a view into the OLD copy is mounted again from the new one before the
 # old is let go -- the viewer holds that view, not the copy it points into.
@@ -480,4 +708,29 @@ function _cube_ram_from_volume!(scene::Ptr{Cvoid}, c::_CubeState, G1::GMTgrid, v
 	end
 	_cube_dock_inram!(scene, c)
 	return nothing
+end
+
+# THE BASE MAP BEHIND A VOLUME (the Volume slices dialog's Opacity slider on the Cartesian display): the Base Map tool's
+# own picture (etopo4 cropped to the region, `_crop_etopo4`) of the volume's longitude/latitude range, added once as an
+# image layer called "Base map (<volume>)". It is a backdrop: it does NOT take the window over (no `_adopt_new_element`,
+# which would hide the volume); the C side sets its opacity and shows/hides it.
+function _on_volume_basemap(scene::Ptr{Cvoid}, name::AbstractString)::Cvoid
+	G = _find_object(scene, :grid, name)
+	(G isa GMTgrid && length(G.v) > 1) || error("\"$name\" is not a volume.")
+	W, E = Float64(minimum(G.x)), Float64(maximum(G.x))
+	S, N = Float64(minimum(G.y)), Float64(maximum(G.y))
+	nm = "Base map ($name)"
+	if E > 180.0 + 1e-6                                   # a [0 360] model: the Pacific-centred Earth, as the Base Map tool's wrap view
+		I, _, _, S2, N2 = _crop_etopo4(-180.0, 180.0, S, N)
+		_roll_lon_to_360!(I)
+		dW, dE, S, N = 0.0, 360.0, S2, N2
+	else
+		I, cW, cE, S, N = _crop_etopo4(max(W, -180.0), min(E, 180.0), S, N)
+		dW, dE = cW, cE
+	end
+	_georef_image!(I, dW, dE, S, N)
+	I.proj4 = "+proj=longlat +datum=WGS84 +no_defs"
+	I.epsg  = 4326
+	_add_image_to_scene(scene, I, nm; promote = false, record = false)
+	return
 end
