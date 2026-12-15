@@ -166,7 +166,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_aqua_set_eta_curves_h,
 	:gmtvtk_aqua_set_benchmark_h,
 	:gmtvtk_remove_grid_h, :gmtvtk_remove_image_h, :gmtvtk_set_transplant_undo, :gmtvtk_unfold_scene_objects_h,
-	:gmtvtk_open_vtk_h, :gmtvtk_add_mesh_h, :gmtvtk_add_isosurface_h, :gmtvtk_add_volume_h, :gmtvtk_volume_slices_h, :gmtvtk_volume_shade_h, :gmtvtk_volume_zaxis_h, :gmtvtk_volume_slice_at_h, :gmtvtk_volume_polar_h, :gmtvtk_volume_limit_h, :gmtvtk_volume_dialog_opacity_h, :gmtvtk_volume_basemap_h, :gmtvtk_volume_polar_scale_h, :gmtvtk_volume_polar_state_h, :gmtvtk_volume_polar_range_h, :gmtvtk_volume_polar_shade_h, :gmtvtk_show_new_element_h, :gmtvtk_reframe_z_h,
+	:gmtvtk_open_vtk_h, :gmtvtk_add_mesh_h, :gmtvtk_add_isosurface_h, :gmtvtk_add_volume_h, :gmtvtk_volume_slices_h, :gmtvtk_volume_shade_h, :gmtvtk_volume_zaxis_h, :gmtvtk_volume_slice_at_h, :gmtvtk_volume_polar_h, :gmtvtk_volume_polar_map_h, :gmtvtk_volume_polar_map_depth_h, :gmtvtk_volume_polar_map_state_h,:gmtvtk_volume_limit_h, :gmtvtk_volume_dialog_opacity_h, :gmtvtk_volume_basemap_h, :gmtvtk_volume_polar_scale_h, :gmtvtk_volume_polar_state_h, :gmtvtk_volume_polar_range_h, :gmtvtk_volume_polar_shade_h, :gmtvtk_show_new_element_h, :gmtvtk_reframe_z_h,
 	:gmtvtk_grow_z_frame_h,
 	:gmtvtk_reframe_named_h,
 	:gmtvtk_swipe_select_mode_h,
@@ -401,6 +401,10 @@ const _LIB_OPTIONAL = (
 	:sat_cal_to_jd, :sat_jd_to_cal,
 	:gmtvtk_overlay_tube_h,           # draw an orbit as a tube + lift its globe clip (satellite.jl)
 	:gmtvtk_remove_overlay_named_h,   # replace ONE track on re-plot, not the whole group (satellite.jl)
+	:gmtvtk_stream_view_h, :gmtvtk_stream_tile_put_h, :gmtvtk_stream_tile_remove_h,   # streaming Earth: view + tile patches
+	:gmtvtk_stream_clear_h, :gmtvtk_stream_count_h, :gmtvtk_stream_sync_h,            #   (89_tilestream.cpp; streamearth.jl)
+	:gmtvtk_stream_test_mouse_h,        # test hook: one synthetic mouse event to a window (scratch drivers)
+	:gmtvtk_stream_active_h,          # streaming window: double click zooms to the point, middle click recenters
 	:gmtvtk_globe_spin_to_h,          # turn the globe about its own axis to a meridian (the animation)
 	:gmtvtk_freeze_scene_objects_h,   # hold the Scene Objects tree still while a run adds many elements
 	:gmtvtk_poly_globe_probe_h,       # probe: is a polygon really hooked onto the globe?
@@ -603,6 +607,49 @@ function _about_info()
 	# changes it — the About box is where the user checks.
 	jl = joinpath(Sys.BINDIR, Sys.iswindows() ? "julia.exe" : "julia")
 	return "Julia " * string(VERSION) * " (" * jl * ")\nGMT " * string(GMT.GMTver) * " (" * src * ")\nGMT.jl " * string(pkgversion(GMT))
+end
+
+# THE FAST GPU on a two-GPU laptop (Intel/AMD built-in + NVIDIA/AMD discrete, "Optimus"). Windows hands
+# a program the POWER-SAVING chip unless told otherwise, and julia.exe exports no NvOptimusEnablement (that
+# export only counts in the .exe, never in a DLL such as gmtvtk.dll), so every iGMT window rendered on the
+# built-in chip. The per-program choice Windows itself offers (Settings > Display > Graphics > High
+# performance) is a value under HKCU\Software\Microsoft\DirectX\UserGpuPreferences: name = the program's full
+# path, data "GpuPreference=2;". This writes exactly that, for THIS julia.exe, and nothing else.
+#
+# Safe on every machine by construction:
+#  - Windows only; never while precompiling.
+#  - NEVER overwrites: a value already there for this julia.exe (the user's own choice, "power saving"
+#    included, or an earlier run's) is left exactly as it is. To undo, pick any option for julia.exe in
+#    Windows' Graphics settings: that value is then the user's and is never touched again.
+#  - Current user only (HKCU): no administrator rights, no other program, no other user.
+#  - One GPU only (any desktop, VM, remote session): Windows has nothing to choose between and ignores it.
+#  - Any failure (registry locked by policy, odd path) is swallowed: iGMT starts exactly as before.
+# Windows reads it when the program starts its graphics, so it takes effect from the next Julia session
+# at the latest.
+function _prefer_fast_gpu()
+	Sys.iswindows() || return
+	ccall(:jl_generating_output, Cint, ()) == 1 && return
+	try
+		exe = normpath(abspath(joinpath(Sys.BINDIR, "julia.exe")))
+		isfile(exe) || return
+		wz(s) = push!(transcode(UInt16, s), UInt16(0))
+		# HKEY_CURRENT_USER = (HKEY)(LONG)0x80000001, sign-extended to the pointer width.
+		hkcu = Ptr{Cvoid}(reinterpret(UInt, Int(reinterpret(Int32, 0x80000001))))
+		sub = wz("Software\\Microsoft\\DirectX\\UserGpuPreferences")
+		name = wz(exe)
+		RRF_RT_ANY = UInt32(0x0000ffff)
+		r = ccall((:RegGetValueW, "advapi32"), stdcall, Clong,
+		          (Ptr{Cvoid}, Ptr{UInt16}, Ptr{UInt16}, UInt32, Ptr{UInt32}, Ptr{Cvoid}, Ptr{UInt32}),
+		          hkcu, sub, name, RRF_RT_ANY, C_NULL, C_NULL, C_NULL)
+		r == 2 || return                       # 0 = already set (left alone); anything else = cannot tell, touch nothing
+		data = wz("GpuPreference=2;")
+		REG_SZ = UInt32(1)
+		ccall((:RegSetKeyValueW, "advapi32"), stdcall, Clong,
+		      (Ptr{Cvoid}, Ptr{UInt16}, Ptr{UInt16}, UInt32, Ptr{UInt16}, UInt32),
+		      hkcu, sub, name, REG_SZ, data, UInt32(2 * length(data)))
+	catch
+	end
+	return
 end
 
 # Load the viewer: try each candidate in preference order, first one that FULLY loads wins.

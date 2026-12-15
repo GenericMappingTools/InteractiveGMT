@@ -75,7 +75,9 @@ include("workspace.jl")  # View > Workspace Panel: Main's variables as tables / 
 include("basemap.jl")    # World Topo Tiles picker (ported from Mirone bg_map.m)
 include("tilestool.jl")  # Tools > Tiles Tool (ported from Mirone tiles_tool.m; mosaic via GMT.mosaic)
 include("wayback.jl")    # Tiles Tool provider "Esri Wayback": dated imagery, one STORE file per real image
-include("gehistory.jl")  # Tiles Tool provider "Google Earth history": Google Earth's dated imagery (time machine)
+include("globestream.jl")  # streaming globe, view -> tiles: which tiles (level of detail) a globe view needs
+include("gehistory.jl")
+include("streamearth.jl")  # streaming Earth: the globe / flat map fills with tiles as the view moves (Esri, Google Earth)  # Tiles Tool provider "Google Earth history": Google Earth's dated imagery (time machine)
 include("lidarpt.jl")    # Tools > LIDAR2011 PT (ported from Mirone cartas_militares.m 'nikles' mode)
 include("gadm.jl")      # Geography > Administrative units (GADM): GMT.jl gadm boundaries
 include("cartasmil.jl") # Tools > PT tools > Cartas Militares (Mirone cartas_militares.m, 1:25000 sheets)
@@ -347,6 +349,7 @@ function __init__()
 	# kept `using InteractiveGMT` from paying @cfunction inference for every GMT-touching callback.
 	# Tolerant of a missing/unbuilt DLL (and non-Windows) so `using` still succeeds; viewer calls then
 	# error on first use.
+	_prefer_fast_gpu()          # two-GPU laptops: the discrete GPU for julia.exe, unless already chosen (libgmtvtk.jl)
 	try
 		_load_library()
 		try

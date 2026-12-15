@@ -103,6 +103,7 @@ const tutorials = [
         "Seismology" => [
             "Elastic Deformation"          => "62-elastic-deformation.md",
             "Seismic stations & waveforms" => "84b-seisstations-tutorial.md",
+            "Polar cross section of the Earth" => "69g-polar-section.md",
         ],
     ],
     "Satellite" => [

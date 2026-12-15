@@ -9825,6 +9825,196 @@ GMTVTK_API int gmtvtk_crash_report_dialog(const char *summary, const char *zip, 
 	}
 }
 
+// ===== streaming Earth (89_tilestream.cpp): the view, and tile patches on the globe / flat map =====
+
+// out[0] = mode (0 = not a streamable view, 1 = globe, 2 = flat 2-D map)
+// out[1] = lon, out[2] = lat of the point looked at, out[3] = ppd, out[4] = width px, out[5] = height px,
+// out[6] = the flat map's x scale (screen px per degree of lon = ppd * out[6]); 1 on the globe,
+// out[7], out[8] = where north points on the screen at the view centre (unit vector, y up; (0,1) on the flat map).
+// Returns 1 when the scene is alive (out[0] says whether the view can be streamed), else 0.
+GMTVTK_API int gmtvtk_stream_view_h(void *handle, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!out) return 0;
+	for (int i = 0; i < 9; ++i) out[i] = 0.0;
+	if (!sceneAlive(s) || !s->ren) return 0;
+	vtkCamera *cam = s->ren->GetActiveCamera();
+	int *sz = s->ren->GetSize();
+	if (!cam || !sz || sz[0] < 2 || sz[1] < 2 || !cam->GetParallelProjection()) return 1;
+	const double visH = 2.0 * cam->GetParallelScale();
+	if (!(visH > 0.0)) return 1;
+	out[3] = sz[1] / visH;                         // px per world unit; a world unit is one degree of arc
+	out[4] = sz[0];
+	out[5] = sz[1];
+	double pos[3], foc[3];
+	cam->GetPosition(pos);
+	cam->GetFocalPoint(foc);
+	if (s->globe && !s->cube) {
+		double n[3] = { pos[0] - foc[0], pos[1] - foc[1], pos[2] - foc[2] };
+		const double L = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+		if (L < 1e-12) return 1;
+		for (int i = 0; i < 3; ++i) n[i] /= L;
+		// The sphere point on the view axis: the line foc + t*n meets |P| = globeR (the near hit).
+		const double R = s->globeR, fn = foc[0] * n[0] + foc[1] * n[1] + foc[2] * n[2];
+		const double ff = foc[0] * foc[0] + foc[1] * foc[1] + foc[2] * foc[2];
+		const double disc = fn * fn - ff + R * R;
+		const double t = -fn + std::sqrt(std::max(0.0, disc));
+		const double P[3] = { foc[0] + t * n[0], foc[1] + t * n[1], foc[2] + t * n[2] };
+		double lon, lat, z;
+		if (!sceneWorldToGeo(s, P, lon, lat, z)) return 1;
+		out[0] = 1.0;  out[1] = lon;  out[2] = lat;  out[6] = 1.0;
+		// Where NORTH points on the screen at that spot (unit vector, display px, y up): the selector needs the
+		// view's orientation to cut the tiles to the screen RECTANGLE, not to a circle round it.
+		{
+			const double dlat = (lat < 89.0) ? 0.05 : -0.05;
+			double Q[3];
+			sceneGeoToWorld(s, lon, lat + dlat, 0.0, Q);
+			double P0[3] = { P[0], P[1], P[2] };
+			double d0[3], d1[3];
+			s->ren->SetWorldPoint(P0[0], P0[1], P0[2], 1.0);  s->ren->WorldToDisplay();  s->ren->GetDisplayPoint(d0);
+			s->ren->SetWorldPoint(Q[0], Q[1], Q[2], 1.0);     s->ren->WorldToDisplay();  s->ren->GetDisplayPoint(d1);
+			double nx = (d1[0] - d0[0]) * (dlat > 0 ? 1.0 : -1.0), ny = (d1[1] - d0[1]) * (dlat > 0 ? 1.0 : -1.0);
+			const double nl = std::sqrt(nx * nx + ny * ny);
+			if (nl > 1e-9) { out[7] = nx / nl;  out[8] = ny / nl; }
+			else           { out[7] = 0.0;      out[8] = 1.0; }
+		}
+	}
+	else if (!s->globe && s->flat2d) {
+		const double xf = (s->xfac != 0.0) ? s->xfac : 1.0;
+		out[0] = 2.0;  out[1] = foc[0] / xf;  out[2] = foc[1];  out[6] = xf;  out[7] = 0.0;  out[8] = 1.0;
+	}
+	return 1;
+}
+
+// Put tile `key` on the view: its box `wesn` (W, E, S, N degrees), its picture the FILE `imgpath` (JPEG/PNG,
+// first scanline = the tile's NORTH edge, as every web tile is), `merc` = Web Mercator picture, `level` = the
+// tile's quadtree level (finer tiles are drawn on top of coarser ones). An existing tile of the same key is
+// replaced. Returns 1, or 0 on a dead window or an unreadable picture. NO render: the host calls
+// gmtvtk_stream_sync_h once per batch.
+GMTVTK_API int gmtvtk_stream_tile_put_h(void *handle, const char *key, const double *wesn, const char *imgpath,
+                                        int merc, int level) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !s->ren || !key || !key[0] || !wesn || !imgpath || !imgpath[0]) return 0;
+	auto tex = makeFileTexture(imgpath);
+	if (!tex) return 0;
+	tex->RepeatOff();                  // never wrap: the picture's far edge bleeding into this edge draws the seam line
+	tex->EdgeClampOn();
+	auto pd = streamTilePatch(wesn, merc);
+	vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
+	vtkNew<vtkPolyDataMapper> map;
+	map->SetInputData(pd);
+	map->ScalarVisibilityOff();
+	// Only a TIE-BREAKER between a tile and its coarser parent (finer a hair nearer). NOT a way to beat
+	// other rasters: a polygon offset is written into the depth buffer, so a big one shifts every
+	// depth-based pick under the tile (zoom to cursor, recenter, readout) to the wrong place — the mouse
+	// "jumps". Other images are taken out of the way by the host (gmtvtk_hide_other_images) instead.
+	const double off = -(2.0 + (double)std::max(0, level));
+	map->SetRelativeCoincidentTopologyPolygonOffsetParameters(off, off);
+	auto a = vtkSmartPointer<vtkActor>::New();
+	a->SetMapper(map);
+	a->SetTexture(tex);
+	a->GetProperty()->LightingOff();
+	a->PickableOff();
+	a->SetScale((s->xfac != 0.0) ? s->xfac : 1.0, 1.0, 1.0);
+	s->ren->AddActor(a);
+	auto &m = streamTilesOf(s);
+	auto it = m.find(key);
+	if (it != m.end()) streamTileDrop(s, it->second);
+	StreamTile t;
+	t.actor = a;
+	t.ren = s->ren.Get();
+	m[key] = t;
+	if (s->globe) globeAttachActor(s, a, true);
+	return 1;
+}
+
+// Take tile `key` off the view. 1 when it was there.
+GMTVTK_API int gmtvtk_stream_tile_remove_h(void *handle, const char *key) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !key) return 0;
+	auto &m = streamTilesOf(s);
+	auto it = m.find(key);
+	if (it == m.end()) return 0;
+	streamTileDrop(s, it->second);
+	m.erase(it);
+	return 1;
+}
+
+// Take every tile off the view. Returns how many there were.
+GMTVTK_API int gmtvtk_stream_clear_h(void *handle) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return 0;
+	auto &m = streamTilesOf(s);
+	const int n = (int)m.size();
+	for (auto &kv : m) streamTileDrop(s, kv.second);
+	m.clear();
+	g_streamTiles.erase(s);
+	return n;
+}
+
+// How many tiles the view carries (-1 = window gone).
+GMTVTK_API int gmtvtk_stream_count_h(void *handle) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return -1;
+	return (int)streamTilesOf(s).size();
+}
+
+// Put every tile in the state the CURRENT view mode wants (globe: on the sphere, identity scale; flat map:
+// plain lon/lat at the window's x scale), then draw once. Called after each batch of puts/removes and
+// whenever the view mode may have changed. Returns the tile count.
+GMTVTK_API int gmtvtk_stream_sync_h(void *handle) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return -1;
+	auto &m = streamTilesOf(s);
+	for (auto &kv : m) {
+		vtkActor *a = kv.second.actor;
+		if (!a) continue;
+		if (s->globe) globeAttachActor(s, a, true);
+		else {
+			globeAttachActor(s, a, false);
+			a->SetScale((s->xfac != 0.0) ? s->xfac : 1.0, 1.0, 1.0);
+		}
+	}
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+	return (int)m.size();
+}
+
+
+// Mark / unmark `handle` as a streaming window: its double click zooms to the point and its middle click
+// recenters on it (89_tilestream.cpp). Unmarked windows behave exactly as before.
+GMTVTK_API int gmtvtk_stream_active_h(void *handle, int on) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return 0;
+	if (on) g_streamActive[s] = 1;
+	else    g_streamActive.erase(s);
+	streamMouseAttach(s, on != 0);         // the ball-drag observer (89_tilestream.cpp)
+	return 1;
+}
+
+
+// TEST HOOK (src/streamearth.jl uses it from scratch drivers only): send one synthetic mouse event to the
+// window's view. kind: 0 press, 1 move, 2 release, 3 double click, 4 wheel (button = angle delta y). x, y in
+// widget (Qt) pixels. Returns 1 when sent.
+GMTVTK_API int gmtvtk_stream_test_mouse_h(void *handle, int kind, int x, int y, int button) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !s->widget) return 0;
+	QWidget *w = s->widget;
+	const double dpr = std::max(1.0, w->devicePixelRatioF());     // x, y arrive in DEVICE pixels (what the view reports)
+	const QPointF p(x / dpr, y / dpr);
+	const QPointF g = w->mapToGlobal(QPoint(int(x / dpr), int(y / dpr)));
+	Qt::MouseButton b = button == 2 ? Qt::RightButton : (button == 4 ? Qt::MiddleButton : Qt::LeftButton);
+	if (kind == 4) {
+		QWheelEvent ev(p, g, QPoint(0, 0), QPoint(0, button), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+		QApplication::sendEvent(w, &ev);
+		return 1;
+	}
+	QEvent::Type t = kind == 0 ? QEvent::MouseButtonPress : kind == 2 ? QEvent::MouseButtonRelease
+	               : kind == 3 ? QEvent::MouseButtonDblClick : QEvent::MouseMove;
+	const Qt::MouseButtons down = (kind == 2) ? Qt::NoButton : b;
+	QMouseEvent ev(t, p, p, g, kind == 1 ? Qt::NoButton : b, down, Qt::NoModifier);
+	QApplication::sendEvent(w, &ev);
+	return 1;
+}
+
 // --- test-only hooks for the fault-trace endpoint logic (exercised by the Julia test suite) -------
 // Compiled ONLY into gmtvtk_test.dll (GMTVTK_TEST_API, set by the gmtvtk_test CMake target).
 // The production gmtvtk.dll never sees these symbols at all — not hidden, not exported.
@@ -15977,6 +16167,13 @@ GMTVTK_API int gmtvtk_volume_cube_test(void *handle, int action, int arg, double
 	else if (action == 2) chk[std::clamp(arg, 0, 2)]->click();
 	else if (action == 3) (arg ? fin[axis] : beg[axis])->click();
 	else if (action == 4) sl[std::clamp(arg / 100000, 0, 2)]->setValue(arg % 100000);
+	else if (action == 10) dlg->grab().save(QDir::tempPath() + "/igmt_dlg_volume.png");   // the dialog's own picture, in the temp folder (docs figures)
+	else if (action == 9) {                                    // the Longitude (arg 0) / Latitude (arg 1) row's POLAR button, as a click
+		if (auto *pb = dlg->findChild<QToolButton *>(QString("volumePolar%1").arg(std::clamp(arg, 0, 1)))) pb->click();
+		ve = nullptr;                                          // the click may add the base map image: s->extras was reallocated, `ve` is stale
+		for (auto &e : s->extras) if (e.vol) { ve = &e; break; }
+		if (!ve) return 0;
+	}
 	auto *map = vtkPolyDataMapper::SafeDownCast(ve->actor->GetMapper());
 	vtkPolyData *pd = map ? vtkPolyData::SafeDownCast(map->GetInput()) : nullptr;
 	double bb[6] = { 0, 0, 0, 0, 0, 0 };
@@ -17953,6 +18150,46 @@ GMTVTK_API int gmtvtk_volume_polar_h(void *handle, const char *name, int axis) {
 			return 1;
 		}
 	return 0;
+}
+
+// The polar panel's optional SURFACE MAP patch (the same switch as the polar button's right-click menu "Show surface map
+// on top"): on = 1 shows it, 0 hides it. Returns 1, 0 when there is no such volume.
+GMTVTK_API int gmtvtk_volume_polar_map_h(void *handle, const char *name, int on) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &e : s->extras)
+		if (e.vol && e.name == name) {
+			polarPanelSetMap(s, on != 0);
+			return 1;
+		}
+	return 0;
+}
+
+// How far the polar panel's surface map reaches behind the section, as a fraction of the section's length (clamped to
+// 0.02 .. 1.5, 0.08 by default): the menu's "Surface map depth" and Ctrl + wheel over the panel. Returns 1, 0 when no such volume.
+GMTVTK_API int gmtvtk_volume_polar_map_depth_h(void *handle, const char *name, double depth) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &e : s->extras)
+		if (e.vol && e.name == name) {
+			polarPanelSetMapDepth(s, depth);
+			return 1;
+		}
+	return 0;
+}
+
+// The geometry of the SURFACE MAP the open polar panel shows, for the "Plot with GMT.jl" export (volume.jl), so the
+// exported figure draws the same patch the panel does: out[0] the patch's near radius (km), out[1] how far it reaches
+// behind the section (km), out[2] which way it lies (sign of the across coordinate), out[3] its width across the section
+// (degrees), out[4] the perspective constant, out[5] / out[6] the near edge's angular span (degrees, section-centred),
+// out[7] 1 = the flat band of a global section. Returns 1, 0 when no panel is open or it shows no map.
+GMTVTK_API int gmtvtk_volume_polar_map_state_h(void *handle, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !out) return 0;
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p || !p->open || !p->showMap || !p->stValid) return 0;
+	for (int i = 0; i < 8; ++i) out[i] = p->stGeom[i];
+	return 1;
 }
 
 // The BASE MAP behind the volume layer `name` on the Cartesian display, at `opacity` in [0, 1] (0 hides it): what the Volume

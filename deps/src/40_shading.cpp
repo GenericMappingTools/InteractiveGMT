@@ -1224,6 +1224,19 @@ static bool dayNightNodeBake(Scene *s, vtkActor *act, vtkPolyDataMapper *m) {
 	return true;
 }
 
+// IS THIS ACTOR A VOLUME'S SLICE PLANE (or its polar wedge)? Their relief is in their DATA, not their geometry.
+static bool isVolumeSliceActor(Scene *s, vtkActor *act) {
+	for (auto &ex : s->extras)
+		if (ex.vol && (ex.actor.Get() == act || ex.polarActor.Get() == act)) return true;
+	return false;
+}
+// THE ONE QUESTION "is this layer's PBR picture baked per node?" -- method 7 always; and method 1 on a volume's
+// slices once it has been CHOSEN: VTK's own lighting cannot show a plane's data relief (the planes are flat), so
+// method 1 there is the same per-node PBR bake method 7 is, instead of nothing. A fresh volume (nothing chosen
+// yet) stays drawn as its plain values.
+static inline bool lookBakesPBR(const LayerShade &lk, bool volumeSlice) {
+	return lk.litBake && !lk.useHillshade && (lk.pbrBake || (volumeSlice && lk.picked));
+}
 static void hillshadeMapper(Scene *s, vtkActor *act) {
 	if (!act) return;
 	const LayerShade &lk = lookOfActor(s, act);   // THIS layer's own look, never the window's
@@ -1284,7 +1297,7 @@ static void hillshadeMapper(Scene *s, vtkActor *act) {
 	const bool dnOn = s->dayNight.on && dayNightNodeBake(s, act, m);
 	// METHOD 7 ON THE GRID'S OWN SURFACE: the CPU PBR shade (applyPBRShade, the same one bakeLayerRGBA
 	// runs) baked per node, exactly like the hillshade looks below. Never a flat image with a drape.
-	const bool pbrB = lk.litBake && lk.pbrBake && !lk.useHillshade;
+	const bool pbrB = lookBakesPBR(lk, isVolumeSliceActor(s, act));
 	if (!lk.useHillshade && !pbrB && !landCol && !dnOn) {  // revert to whatever this geometry's colouring IS
 		// NOT hard-coded to "point data, through the LUT" any more. That is right for a grid and
 		// wrong for every MESH: a per-vertex RGB array pushed through a LUT is mapped by its
@@ -1532,7 +1545,7 @@ static void applySurfStyle(Scene *s, vtkActor *a) {
 		prop->SetAmbient(1.0); prop->SetDiffuse(0.0); prop->SetSpecular(0.0);
 		prop->SetAmbientColor(1.0, 1.0, 1.0);
 	}
-	else if (lk.useHillshade || (lk.litBake && lk.pbrBake)) {
+	else if (lk.useHillshade || lookBakesPBR(lk, isVolumeSliceActor(s, a))) {
 		// Baked shade IS the shading -> render UNLIT (flat ambient) so colours show verbatim.
 		prop->SetInterpolationToFlat();
 		prop->SetAmbient(1.0); prop->SetDiffuse(0.0); prop->SetSpecular(0.0);
@@ -1776,6 +1789,7 @@ static void sceneSetReliefLook(Scene *s, int look, bool keepExternShade = false)
 	lkA.useHillshade = (look == RL_HillLambert || look == RL_HillGrdimage);
 	lkA.hillGrd      = (look == RL_HillGrdimage);
 	lkA.litBake      = (look == RL_PBR);
+	lkA.picked       = true;                // a method was chosen on this layer (see LayerShade::picked)
 	// A LOOK IS THE WINDOW'S, NOT ONE SIDE'S. An Aquamoto layer keeps a light snapshot per side so the
 	// dock can edit water and land independently — but the LOOK (VTK PBR / grdimage / Lambert / none)
 	// is the whole window's choice, and it must land on BOTH. It used to reach only the side the Shade

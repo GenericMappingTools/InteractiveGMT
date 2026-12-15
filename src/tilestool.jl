@@ -149,7 +149,7 @@ function _on_tiles(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, cparams::Cstring)::Cvoid
 		elseif op == "bg" && gT >= 0
 			# The picker's background for the date asked (the date box has its own request, "gedates").
 			off = length(parts) >= 7 ? something(tryparse(Int, parts[7]), 3) : 3
-			I = first(_ge_mosaic(dlg, W, E, S, N, max(1, zoom - off), gT, cache))
+			I = first(_ge_mosaic(dlg, W, E, S, N, _ge_bg_level(W, E, S, N, max(1, zoom - off)), gT, cache))
 			png = joinpath(tempdir(), "igmt_tiles_bg_$(time_ns()).png")
 			_gmtwrite(png, I)
 			isempty(_LAST_BG[]) || rm(_LAST_BG[]; force=true)

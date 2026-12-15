@@ -809,6 +809,11 @@ static std::function<void(Scene *, const std::string &, const std::string &, dou
 // ...and a plain left click on one of a dialog's picture sheets: scene, tool, verb, the sheet's name.
 static std::function<void(Scene *, const std::string &, const std::string &, const std::string &)> g_sceneSheetPick;
 
+// Streaming Earth (89_tilestream.cpp, defined later in this translation unit): false = not a streaming window,
+// the caller then does what it always did.
+static bool streamDoubleClick(Scene *s, double dx, double dy);
+static bool streamRecenter(Scene *s, double dx, double dy);
+
 class GLView : public QVTKOpenGLNativeWidget {
 public:
 	Scene *s = nullptr;
@@ -846,6 +851,7 @@ protected:
 	void recenterAt(const QPoint &p) {
 		if (!s || !s->ren) return;
 		double x, y; devPx(p, x, y);
+		if (streamRecenter(s, x, y)) return;    // a streaming Earth: recenter on the point under the pointer
 		const bool moved = (s->surfCloud && s->cloudPD) ? camRecenterOnCloud(s, x, y)   // a point cloud
 		                                                : camRecenterOnPick(s->ren, sceneRecenterTargets(s), x, y);
 		if (moved) renderWindow()->Render();
@@ -900,6 +906,8 @@ protected:
 		if (s && e->button() == Qt::LeftButton) {
 			double dx, dy; devPx(e->position().toPoint(), dx, dy);
 			if (polygonHandleDblClick(s, (int)dx, (int)dy))
+				return;
+			if (streamDoubleClick(s, dx, dy))        // a streaming Earth: double click zooms to that point
 				return;
 		}
 		QVTKOpenGLNativeWidget::mouseDoubleClickEvent(e);

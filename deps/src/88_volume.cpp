@@ -580,17 +580,33 @@ static QString volumeSliceText(const VolumeSlices &v, int a, bool geog) {
 // NOW; retarget() points it at another one.
 static bool polarPanelUsable(const ExtraObj &ex);                // below: is this volume an Earth model (a wedge makes sense)
 static int polarPanelAxis(Scene *s, int tag);                    // ...which slice the polar panel shows now (-1 none)
+static bool polarPanelMapOn(Scene *s);                           // ...is its surface map shown
+static double polarPanelMapDepth(Scene *s);                      // ...how wide the surface map is (fraction of the section's length)
+static void polarPanelSetMap(Scene *s, bool on);
+static void polarPanelSetMapDepth(Scene *s, double f);
+static void polarDialogSync(Scene *s);                           // ...the dialog's own surface map widgets follow the panel
 
 class VolumeSlicesDlg : public QDialog {
 public:
 	Scene *s;
 	int tag = -1;
 	QToolButton *polarBtn[2] = {};          // the Longitude / Latitude rows' POLAR buttons (open the polar section panel)
+	QCheckBox *mapChk = nullptr;            // the SURFACE MAP row (the polar panel's map on its outer arc): on / off ...
+	QSlider *mapSl = nullptr;               // ... and how wide it is, as a percentage of the section's length
+	QLabel *mapVal = nullptr;
 	// The polar buttons as the volume says: offered for an Earth model only, and the one whose slice the panel
 	// shows is pressed.
 	void syncPolar(const ExtraObj &ex) {
 		const bool ok = polarPanelUsable(ex);
 		const int shown = polarPanelAxis(s, ex.tag);
+		if (mapChk) {                                                // the surface map row: the panel's own state
+			QSignalBlocker b1(mapChk), b2(mapSl);
+			mapChk->setEnabled(ok);
+			mapChk->setChecked(polarPanelMapOn(s));
+			mapSl->setEnabled(ok && mapChk->isChecked());
+			mapSl->setValue((int)std::lround(polarPanelMapDepth(s) * 100.0));
+			mapVal->setText(QString("%1 %").arg(mapSl->value()));
+		}
 		for (int a = 0; a < 2; a++) {
 			if (!polarBtn[a]) continue;
 			QSignalBlocker b(polarBtn[a]);
@@ -1100,6 +1116,7 @@ static void volLimitEnsure(Scene *s) {
 // plane demo's inset (68_faultdemo.cpp); this observer takes the mouse only inside the panel.
 static void polarPanelSync(Scene *s, ExtraObj &ex);
 static void polarPanelClose(Scene *s);
+static void volumeBaseMapSet(Scene *s, std::string volName, double a);   // below: the Opacity slider's base map (adds it once)
 namespace {
 constexpr double kPolR = 6371.0;                      // the Earth's radius, km: the surface of an Earth model
 
@@ -1107,13 +1124,18 @@ constexpr double kPolR = 6371.0;                      // the Earth's radius, km:
 struct PolarPanel {
 	Scene *s = nullptr;
 	vtkSmartPointer<vtkRenderer> ren;
-	vtkSmartPointer<vtkPolyData> wedgePD, framePD;
-	vtkSmartPointer<vtkActor> wedge, frame;
+	vtkSmartPointer<vtkPolyData> wedgePD, framePD, stripPD;
+	vtkSmartPointer<vtkActor> wedge, frame, strip;      // strip: the SURFACE CHUNK, the base map bent along the outer arc (the section's geographic setting)
 	std::vector<vtkSmartPointer<vtkBillboardTextActor3D>> labels;
 	vtkSmartPointer<vtkTextActor> title;
 	vtkSmartPointer<vtkCallbackCommand> fitCmd, mouseCmd;
 	unsigned long fitTag = 0, mouseTags[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	vtkSmartPointer<vtkTextActor> info;                // the radial scale's readout
+	bool stValid = false;                              // the surface map is on the panel now ...
+	double stGeom[8] = {};                             // ... and this is its geometry (see polarBuild; read by the GMT.jl export)
+	double mapDepth = 0.08;                            // how far the surface map reaches behind the section, as a fraction of the section's own length (the user's width / stretch control)
+	bool showMap = true;                             // the SURFACE MAP patch on the wedge's outer arc: ON by default, optional (the polar button's right-click menu)
+	double topFrac = 0.0;                             // fraction of the panel's height kept free at the top for the title and readout (the surface chunk reaches the top)
 	double kr = 1.0;                                   // RADIAL SCALE ("thickness"): the depth is drawn kr times its true size against the arc
 	int lastW = 0, lastH = 0;                          // the window size the labels were last spaced for
 	long styleGen = -1;                                // Scene::styleGen the wedge's light was last baked under
@@ -1138,6 +1160,12 @@ struct PolarPanel {
 
 QHash<Scene *, PolarPanel *> &polarPanels() {
 	static QHash<Scene *, PolarPanel *> reg;
+	return reg;
+}
+
+// The map patch's depth the user chose, kept per window (the panel object is made on the first open).
+QHash<Scene *, double> &polarMapDepthPref() {
+	static QHash<Scene *, double> reg;
 	return reg;
 }
 
@@ -1187,7 +1215,7 @@ double polarFitScale(const PolarPanel &p, const int *sz) {
 	// the room for the tick labels is a FIXED number of pixels around the wedge, never a fraction of it: a wide
 	// wedge must not pay a margin that grows with its size
 	const double mx = polarMarginX, my = polarMarginY;
-	const double pw = std::max(40.0, W - 2.0 * mx), ph = std::max(40.0, H - 2.0 * my);
+	const double pw = std::max(40.0, W - 2.0 * mx), ph = std::max(40.0, H - 2.0 * my - p.topFrac * H);
 	return 0.5 * H * std::max(h / ph, w / pw);                                  // km per pixel x half the height in pixels
 }
 
@@ -1238,6 +1266,107 @@ bool polarBuild(PolarPanel &p, ExtraObj &ex) {
 			xmin = std::min(xmin, x);  xmax = std::max(xmax, x);  ymin = std::min(ymin, y);  ymax = std::max(ymax, y);
 		}
 	}
+	// THE SURFACE CHUNK: a band of the real surface (the volume's base map, its own texture) bent along the outer arc,
+	// as long as the section and a few degrees wide across it, the section line down its middle -- the geographic setting
+	// of the section, as in the tomography papers. Up on the page is OUTWARD, along the arc is the section's own direction.
+	// Added to the bounds first, so the camera and the panel's width make room for it.
+	bool haveStrip = false;
+	double stR0 = 0.0, stT = 0.0;                                      // the patch's near radius (= the wedge's outer arc) and how far it reaches behind the section (km)
+	// THE PERSPECTIVE. The map lies behind the section and is seen in one-point perspective: a point at depth fraction `f`
+	// (0 at the section, 1 at the far edge) is scaled toward the section's centre line by k = 1 / (1 + a f), and its row
+	// is placed at the perspective position of that depth. The near edge (k = 1) stays EXACTLY on the wedge's outer arc;
+	// the far edge is shorter by 1 / (1 + a) whatever the patch's thickness, so a thin patch is clearly a receding
+	// surface (a trapezoid) and never a flat band, and it keeps an even thickness along the whole arc.
+	constexpr double kPerspective = 0.4;
+	bool stWide = false;                                             // a section spanning over 120 degrees (a global model): ONLY the labels and the room round it differ (outward, not up) -- the map is in perspective like any other section's
+	auto st_proj = [&](double th, double f, double &x, double &y) {
+		const double k = 1.0 / (1.0 + kPerspective * f);                 // the scale at depth fraction f: 1 at the section, 1 / (1 + a) at the far edge
+		const double rho = stT * (1.0 - k) / (1.0 - 1.0 / (1.0 + kPerspective));   // the depth f as it is SEEN: rows crowd toward the far edge (d / (D + d)), the far edge is still stT out
+		const double rr = stR0 + rho, ang = th * k;                      // converging toward the centre line of the section
+		x = rr * std::sin(ang);  y = rr * std::cos(ang);
+	};
+	{
+		ExtraObj *bm = nullptr;
+		const std::string bmName = "Base map (" + ex.name + ")";
+		if (p.showMap)
+			for (auto &e : p.s->extras) if (e.name == bmName && e.isImage && e.tex && e.bx1 > e.bx0 && e.by1 > e.by0) { bm = &e;  break; }
+		if (bm) {
+			const double sTh0 = std::min(theta(hc->GetTuple1(j0)), theta(hc->GetTuple1(j1)));
+			const double sTh1 = std::max(theta(hc->GetTuple1(j0)), theta(hc->GetTuple1(j1)));
+			const double rTop = kPolR + p.kr * zc->GetTuple1(nz - 1);
+			const double arcLen = rTop * (sTh1 - sTh0);
+			const double wedgeExt = std::max(xmax - xmin, ymax - ymin);
+			stT = std::min(0.5 * rTop, std::max(0.03 * wedgeExt, p.mapDepth * arcLen));       // the user's width / stretch: the patch reaches this far behind the section (never past a quarter turn of the globe)
+			stWide = (sTh1 - sTh0) > 2.1;
+			stR0 = rTop;                                                // no gap: the patch starts ON the wedge's outer arc, which is the section line
+			const double latMid = axis == 0 ? 0.5 * (hc->GetTuple1(j0) + hc->GetTuple1(j1)) : fixedV;
+			const double degKm = rTop * vtkMath::Pi() / 180.0;          // km per degree of arc at the surface
+			double behind = axis == 0 ? -1.0 : 1.0;                     // which way the map lies behind the section (the sign of the across coordinate)
+			const double acrossKm = axis == 0 ? degKm * std::max(0.05, std::cos(latMid * vtkMath::Pi() / 180.0)) : degKm;   // across the section: a longitude degree shrinks with latitude
+			{	// the picture only covers the volume's own region: the patch stops where it ends, it never smears the last row of pixels
+				const bool wholeEarth = bm->bx1 > 180.0 + 1e-6;         // the [0 360] picture wraps: no edge across a longitude slice
+				double roomBack = axis == 0 ? fixedV - bm->bx0 : bm->by1 - fixedV;      // picture left behind the section: west of a longitude slice, north of a latitude one
+				const double roomFront = axis == 0 ? bm->bx1 - fixedV : fixedV - bm->by0;
+				if (!wholeEarth && roomBack < stT / acrossKm && roomFront > roomBack) {   // ONLY a section standing at the picture's edge, with too little room on its usual side, takes the map to the other side (never vanishes); otherwise north stays up, west stays behind
+					behind = -behind;
+					roomBack = roomFront;
+				}
+				const double availDeg = wholeEarth ? 1e9 : roomBack;
+				if (stT / acrossKm > availDeg) stT = std::max(0.02 * wedgeExt, std::max(0.0, availDeg) * acrossKm);
+			}
+			const double hw = stT / acrossKm;                           // how far the patch reaches behind the section, degrees across it
+			constexpr int na = 28;                                      // fine rows: the texture is interpolated linearly across each quad, the perspective is not
+			vtkNew<vtkPoints> sp;
+			sp->SetNumberOfPoints((vtkIdType)nh * na);
+			vtkNew<vtkFloatArray> stc;
+			stc->SetNumberOfComponents(2);
+			stc->SetName("TextureCoordinates");
+			stc->SetNumberOfTuples((vtkIdType)nh * na);
+			const double wrap360 = bm->bx1 > 180.0 + 1e-6;               // the Pacific-centred [0 360] picture
+			for (int m = 0; m < na; ++m) {
+				const double f = double(m) / (na - 1);
+				const double across = fixedV + behind * f * hw;           // looking down on the surface: a longitude slice has WEST behind it, a latitude slice NORTH (unless that side has no picture)
+				for (int j = 0; j < nh; ++j) {
+					const double h = hc->GetTuple1(j0 + j);
+					double lon = axis == 0 ? across : h, lat = axis == 0 ? h : across;
+					if (wrap360) { lon = std::fmod(std::fmod(lon, 360.0) + 360.0, 360.0); }
+					const vtkIdType id = (vtkIdType)m * nh + j;
+					double x, y;
+					st_proj(theta(h), f, x, y);
+					sp->SetPoint(id, x, y, 0.0);
+					stc->SetTuple2(id, std::clamp((lon - bm->bx0) / (bm->bx1 - bm->bx0), 0.0, 1.0), std::clamp((lat - bm->by0) / (bm->by1 - bm->by0), 0.0, 1.0));
+					xmin = std::min(xmin, x);  xmax = std::max(xmax, x);  ymin = std::min(ymin, y);  ymax = std::max(ymax, y);
+				}
+			}
+			vtkNew<vtkCellArray> sq;
+			for (int m = 0; m + 1 < na; ++m)
+				for (int j = 0; j + 1 < nh; ++j) {
+					const vtkIdType a = (vtkIdType)m * nh + j;
+					const vtkIdType q[4] = { a, a + 1, a + nh + 1, a + nh };
+					sq->InsertNextCell(4, q);
+				}
+			if (!stWide) ymax += 0.17 * wedgeExt;                       // room above the map's far edge for its two rows of labels
+			else {                                                      // all round the ring
+				const double mg = 0.13 * wedgeExt;
+				xmin -= mg;  xmax += mg;  ymin -= mg;  ymax += mg;
+			}
+			p.stripPD->Initialize();
+			p.stripPD->SetPoints(sp);
+			p.stripPD->SetPolys(sq);
+			p.stripPD->GetPointData()->SetTCoords(stc);
+			p.stripPD->Modified();
+			p.strip->SetTexture(bm->tex);
+			haveStrip = true;
+			// what the GMT.jl export needs to draw this very patch (gmtvtk_volume_polar_map_state_h): the patch's near radius and
+			// reach (km), which side of the section it lies (sign of the across coordinate), its width across (degrees), the
+			// perspective, the near edge's angular span (degrees) and whether it is the flat band of a global section
+			p.stGeom[0] = stR0;  p.stGeom[1] = stT;  p.stGeom[2] = behind;  p.stGeom[3] = hw;  p.stGeom[4] = kPerspective;
+			p.stGeom[5] = sTh0 * 180.0 / vtkMath::Pi();  p.stGeom[6] = sTh1 * 180.0 / vtkMath::Pi();  p.stGeom[7] = stWide ? 1.0 : 0.0;
+		}
+		p.stValid = haveStrip;
+		p.strip->SetVisibility(haveStrip ? 1 : 0);
+		p.topFrac = haveStrip ? 0.15 : 0.0;
+	}
 	vtkNew<vtkCellArray> quads;
 	for (int k = 0; k + 1 < nz; ++k)
 		for (int j = 0; j + 1 < nh; ++j) {
@@ -1270,7 +1399,7 @@ bool polarBuild(PolarPanel &p, ExtraObj &ex) {
 		const int *sz = p.s->widget->renderWindow()->GetSize();
 		if (sz && sz[0] > 1 && sz[1] > 1) {
 			const double A = (xmax - xmin) / std::max(1e-9, ymax - ymin);
-			const double wpx = A * (double(sz[1]) - 2.0 * polarMarginY) + 2.0 * polarMarginX;   // the wedge at full height, plus its label margins
+			const double wpx = A * (double(sz[1]) * (1.0 - p.topFrac) - 2.0 * polarMarginY) + 2.0 * polarMarginX;   // the wedge at full height, plus its label margins
 			if (!p.userX0 && !p.limDrag) p.x0 = 1.0 - std::clamp(wpx / double(sz[0]), 0.2, 0.6);
 			if (p.open) polarApplyViewports(p);
 		}
@@ -1297,6 +1426,23 @@ bool polarBuild(PolarPanel &p, ExtraObj &ex) {
 	arc(rIn);  arc(rOut);
 	polyline({ { rIn * std::sin(th0), rIn * std::cos(th0) }, { rOut * std::sin(th0), rOut * std::cos(th0) } });
 	polyline({ { rIn * std::sin(th1), rIn * std::cos(th1) }, { rOut * std::sin(th1), rOut * std::cos(th1) } });
+	if (haveStrip) {                                                  // the patch's outline, projected like the patch: its near edge is the wedge's outer arc, the far edge is smaller and higher
+		std::vector<std::array<double, 2>> pl, sl0, sl1;
+		for (int i = 0; i <= 120; ++i) {
+			const double th = th0 + (th1 - th0) * i / 120.0;
+			double x, y;
+			st_proj(th, 1.0, x, y);
+			pl.push_back({ x, y });
+		}
+		for (int i = 0; i <= 24; ++i) {
+			double x, y;
+			st_proj(th0, double(i) / 24.0, x, y);
+			sl0.push_back({ x, y });
+			st_proj(th1, double(i) / 24.0, x, y);
+			sl1.push_back({ x, y });
+		}
+		polyline(pl);  polyline(sl0);  polyline(sl1);
+	}
 	for (auto &l : p.labels) p.ren->RemoveViewProp(l);
 	p.labels.clear();
 	// depth ticks on the left radial edge (the left-most angle), the depth in km: 0 at the surface
@@ -1335,9 +1481,18 @@ bool polarBuild(PolarPanel &p, ExtraObj &ex) {
 		p.aStepShown = hs;
 		for (double h = std::ceil(h0 / hs) * hs; h <= h1 + 1e-9; h += hs) {
 			const double th = theta(h), sx = std::sin(th), cy = std::cos(th);
-			polyline({ { rOut * sx, rOut * cy }, { (rOut + tl) * sx, (rOut + tl) * cy } });
 			char b[32];  std::snprintf(b, sizeof(b), "%g\xC2\xB0", h);
-			p.labels.push_back(polarLabel(b, (rOut + 3.4 * tl) * sx, (rOut + 3.4 * tl) * cy));
+			if (haveStrip) {                                           // with the map up, the coordinate is annotated ABOVE the map's far edge, never over the picture
+				double fx, fy;
+				st_proj(th, 1.0, fx, fy);
+				const double nx = stWide ? sx : 0.35 * sx, ny = stWide ? cy : 1.0, nl = std::hypot(nx, ny);   // up for a section seen from one side, outward round a global one
+				polyline({ { fx, fy }, { fx + tl * nx / nl, fy + tl * ny / nl } });
+				p.labels.push_back(polarLabel(b, fx + 3.4 * tl * nx / nl, fy + 3.4 * tl * ny / nl));
+			}
+			else {
+				polyline({ { rOut * sx, rOut * cy }, { (rOut + tl) * sx, (rOut + tl) * cy } });
+				p.labels.push_back(polarLabel(b, (rOut + 3.4 * tl) * sx, (rOut + 3.4 * tl) * cy));
+			}
 		}
 	}
 	p.framePD->Initialize();
@@ -1349,7 +1504,14 @@ bool polarBuild(PolarPanel &p, ExtraObj &ex) {
 	p.mPos[m][0] = rOut * std::sin(th);  p.mPos[m][1] = rOut * std::cos(th);
 	if (p.mSrc[m]) { p.mSrc[m]->SetCenter(p.mPos[m][0], p.mPos[m][1], 3.0);  p.mSrc[m]->SetRadius(0.016 * ext); }
 	char b[32];  std::snprintf(b, sizeof(b), "%.4g\xC2\xB0", hc->GetTuple1(m == 0 ? j0 : j1));
-	auto lb = polarLabel(b, (rOut + 6.0 * tl) * std::sin(th) + (m == 0 ? 0.07 : -0.07) * ext, (rOut + 6.0 * tl) * std::cos(th));   // pulled inward: a label at the panel's edge would be cut
+	double lx = (rOut + 6.0 * tl) * std::sin(th) + (m == 0 ? 0.07 : -0.07) * ext, ly = (rOut + 6.0 * tl) * std::cos(th);   // pulled inward: a label at the panel's edge would be cut
+	if (haveStrip) {                                                   // above the map's far edge, over the coordinate labels: never on the picture
+		double fx, fy;
+		st_proj(th, 1.0, fx, fy);
+		if (stWide) { lx = fx + 6.5 * tl * std::sin(th);  ly = fy + 6.5 * tl * std::cos(th); }      // round a global ring: outside it, off the picture
+		else        { lx = fx;  ly = fy + 9.0 * tl; }                                                  // a row of its own above the coordinate labels, over its own corner
+	}
+	auto lb = polarLabel(b, lx, ly);
 	lb->GetTextProperty()->SetBackgroundColor(0.25, 0.05, 0.2);
 	lb->GetTextProperty()->SetBackgroundOpacity(0.7);
 	lb->GetTextProperty()->SetColor(1, 1, 1);
@@ -1422,7 +1584,7 @@ void polarFit(vtkObject *, unsigned long, void *clientData, void *) {
 	const double aspect = (double(sz[0]) * (1.0 - p->x0)) / double(sz[1]);
 	const double scale = polarFitScale(*p, sz);
 	const double cx = 0.5 * (p->bx[0] + p->bx[1]);                              // the wedge is centred: the colour scale is the 3-D view's, not repeated here
-	const double cy = 0.5 * (p->bx[2] + p->bx[3]) - 0.02 * scale;
+	const double cy = 0.5 * (p->bx[2] + p->bx[3]) - 0.02 * scale + p->topFrac * scale;   // the free band at the top: the focal point rises by half of it
 	vtkCamera *cam = p->ren->GetActiveCamera();
 	cam->SetFocalPoint(cx, cy, 0.0);
 	cam->SetPosition(cx, cy, 10000.0);
@@ -1441,6 +1603,17 @@ void polarSetKr(PolarPanel *p, double kr) {
 	if (!ex || !polarIsEarth(*ex)) return;
 	p->kr = kr;
 	polarBuild(*p, *ex);                       // clamps kr, re-lays the wedge, its ticks and the readout
+	p->s->widget->renderWindow()->Render();
+}
+
+// The surface map's depth (how far it reaches behind the section, a fraction of the section's length): re-lays the panel.
+void polarSetMapDepth(PolarPanel *p, double f) {
+	p->mapDepth = std::clamp(f, 0.02, 1.5);
+	polarMapDepthPref().insert(p->s, p->mapDepth);
+	polarDialogSync(p->s);                                             // Ctrl + wheel: the dialog's slider follows
+	ExtraObj *ex = volumeExtra(p->s, p->tag);
+	if (!p->showMap || !ex || !polarIsEarth(*ex)) return;
+	polarBuild(*p, *ex);
 	p->s->widget->renderWindow()->Render();
 }
 
@@ -1535,6 +1708,8 @@ if (eid == vtkCommand::MouseMoveEvent) {
 	else if (eid == vtkCommand::LeftButtonReleaseEvent) {
 		if (p->grab) { p->grab = false;  handled = true; }
 	}
+	else if (inside && p->showMap && rwi->GetControlKey() && eid == vtkCommand::MouseWheelForwardEvent) polarSetMapDepth(p, p->mapDepth * 1.1);      // Ctrl + wheel: the surface map's depth
+	else if (inside && p->showMap && rwi->GetControlKey() && eid == vtkCommand::MouseWheelBackwardEvent) polarSetMapDepth(p, p->mapDepth / 1.1);
 	else if (inside && eid == vtkCommand::MouseWheelForwardEvent) polarSetKr(p, p->kr * 1.1);
 	else if (inside && eid == vtkCommand::MouseWheelBackwardEvent) polarSetKr(p, p->kr / 1.1);
 	p->mouseCmd->SetAbortFlagOnExecute(handled ? 1 : 0);
@@ -1554,14 +1729,70 @@ static void polarPanelClose(Scene *s) {
 	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 }
 
+// The surface map patch wears the volume's BASE MAP: make it exist (the Opacity slider's own function, which adds it
+// once), and put it back as the slider has it -- hidden at 0 -- when this is what created it. Returns the volume
+// again: adding the image reallocates s->extras, so every ExtraObj* held across this call is stale.
+static ExtraObj *polarMapEnsure(Scene *s, int tag) {
+	ExtraObj *ex = volumeExtra(s, tag);
+	if (!ex) return nullptr;
+	const std::string vn = ex->name, bn = "Base map (" + vn + ")";
+	auto have = [&]() { for (auto &e : s->extras) if (e.name == bn) return true;  return false; };
+	if (!have()) {
+		volumeBaseMapSet(s, vn, 1.0);
+		if (have()) volumeBaseMapSet(s, vn, 0.0);
+	}
+	return volumeExtra(s, tag);
+}
+
+// The choice outlives the panel object (which is made on the first open): asked for before the first open, it is kept here.
+static QHash<Scene *, bool> &polar_map_wanted() {
+	static QHash<Scene *, bool> reg;
+	return reg;
+}
+
+static bool polarPanelMapOn(Scene *s) {
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	return p ? p->showMap : polar_map_wanted().value(s, true);
+}
+
+static double polarPanelMapDepth(Scene *s) {
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	return p ? p->mapDepth : polarMapDepthPref().value(s, 0.08);
+}
+
+// The surface map's depth behind the section (fraction of the section's length, 0.02 .. 1.5); an open panel re-lays itself.
+static void polarPanelSetMapDepth(Scene *s, double f) {
+	f = std::clamp(f, 0.02, 1.5);
+	polarMapDepthPref().insert(s, f);
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (p) polarSetMapDepth(p, f);
+}
+
+// Show / hide the surface map patch; an open panel re-lays itself at once.
+static void polarPanelSetMap(Scene *s, bool on) {
+	polar_map_wanted().insert(s, on);
+	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (!p) return;
+	p->showMap = on;
+	if (!p->open) return;
+	ExtraObj *ex = on ? polarMapEnsure(s, p->tag) : volumeExtra(s, p->tag);
+	if (ex && polarIsEarth(*ex) && polarBuild(*p, *ex) && s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+}
+
 // Open the panel on the volume `tag`'s slice `axis` (0 longitude, 1 latitude), or re-aim an open one.
 static void polarPanelOpen(Scene *s, int tag, int axis) {
 	ExtraObj *ex = volumeExtra(s, tag);
 	if (!ex || !polarIsEarth(*ex) || !s->widget || !s->widget->renderWindow() || !s->ren) return;
 	PolarPanel *p = polarPanels().value(s, nullptr);
+	if (polarPanelMapOn(s)) {                                      // the surface map patch is shown by default, optional (switched off in the polar button's right-click menu): only then is its picture needed
+		ex = polarMapEnsure(s, tag);                               // adding the image reallocates s->extras
+		if (!ex) return;
+	}
 	if (!p) {
 		p = new PolarPanel();
 		p->s = s;
+		p->showMap = polar_map_wanted().value(s, true);
+		p->mapDepth = polarMapDepthPref().value(s, 0.08);
 		p->ren = vtkSmartPointer<vtkRenderer>::New();
 		p->ren->SetBackground(0.97, 0.97, 0.94);             // its own light ground: the panel is plainly not the 3-D view
 		p->ren->GetActiveCamera()->ParallelProjectionOn();
@@ -1583,7 +1814,17 @@ static void polarPanelOpen(Scene *s, int tag, int axis) {
 		p->frame->GetProperty()->SetColor(0.1, 0.1, 0.1);
 		p->frame->GetProperty()->SetLineWidth(1.5);
 		p->frame->GetProperty()->LightingOff();
+		p->stripPD = vtkSmartPointer<vtkPolyData>::New();
+		vtkNew<vtkPolyDataMapper> sm;
+		sm->SetInputData(p->stripPD);
+		sm->ScalarVisibilityOff();
+		p->strip = vtkSmartPointer<vtkActor>::New();
+		p->strip->SetMapper(sm);
+		p->strip->GetProperty()->LightingOff();
+		p->strip->PickableOff();
+		p->strip->VisibilityOff();
 		p->ren->AddViewProp(p->wedge);
+		p->ren->AddViewProp(p->strip);
 		p->ren->AddViewProp(p->frame);
 		for (int m = 0; m < 2; ++m) {
 			p->mSrc[m] = vtkSmartPointer<vtkSphereSource>::New();
@@ -1664,6 +1905,13 @@ static void polarPanelSync(Scene *s, ExtraObj &ex) {
 static QHash<Scene *, QPointer<VolumeSlicesDlg>> &volumeDlgs() {
 	static QHash<Scene *, QPointer<VolumeSlicesDlg>> reg;
 	return reg;
+}
+
+// The dialog's surface map widgets follow the panel (the menu, Ctrl + wheel and the dialog's own row all move the same two values).
+static void polarDialogSync(Scene *s) {
+	QPointer<VolumeSlicesDlg> d = volumeDlgs().value(s);
+	if (!d) return;
+	if (ExtraObj *e = volumeExtra(s, d->tag)) d->syncPolar(*e);
 }
 
 // RE-POINT THE ONE DIALOG at THE ACTIVE LAYER -- asked of resolveActiveGrid, THE resolver the colour
@@ -1925,7 +2173,8 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 				if (!e) return;
 				if (polarPanelAxis(dlg->s, e->tag) == a) polarPanelClose(dlg->s);      // the same button again: put it away
 				else polarPanelOpen(dlg->s, e->tag, a);
-				dlg->syncPolar(*e);
+				e = volumeDlgTarget(dlg);                  // opening may add the base map image, which reallocates s->extras: `e` is stale
+				if (e) dlg->syncPolar(*e);
 			});
 			pb->setContextMenuPolicy(Qt::CustomContextMenu);
 			QObject::connect(pb, &QToolButton::customContextMenuRequested, dlg, [dlg, a, pb](const QPoint &pos) {
@@ -1934,9 +2183,33 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 				QMenu m(dlg);
 				QAction *aScript = m.addAction("Plot with GMT.jl…");
 				aScript->setEnabled(polarPanelAxis(dlg->s, e->tag) == a);       // the script is of what the panel shows
-				if (m.exec(pb->mapToGlobal(pos)) == aScript) {
+				QAction *aMap = m.addAction("Show surface map on top");
+				aMap->setCheckable(true);
+				aMap->setChecked(polarPanelMapOn(dlg->s));
+				aMap->setToolTip(wrappedTooltip("A patch of the real surface (the volume's base map) drawn in perspective on the wedge's outer arc, "
+				                                "behind the section, to show its geographic setting."));
+				QMenu *depthMenu = m.addMenu("Surface map depth");               // how far the map reaches behind the section (also Ctrl + wheel over the panel)
+				QActionGroup *depthGroup = new QActionGroup(depthMenu);
+				const double depths[5] = { 0.04, 0.08, 0.15, 0.3, 0.5 };
+				const char *depthNames[5] = { "Very thin", "Thin", "Medium", "Thick", "Thicker" };
+				QAction *depthAct[5];
+				for (int i = 0; i < 5; ++i) {
+					depthAct[i] = depthMenu->addAction(depthNames[i]);
+					depthAct[i]->setCheckable(true);
+					depthAct[i]->setActionGroup(depthGroup);
+					depthAct[i]->setChecked(std::fabs(polarPanelMapDepth(dlg->s) - depths[i]) < 0.005);
+				}
+				depthMenu->setEnabled(polarPanelMapOn(dlg->s));
+				QAction *chosen = m.exec(pb->mapToGlobal(pos));
+				for (int i = 0; i < 5; ++i)
+					if (chosen == depthAct[i]) polarPanelSetMapDepth(dlg->s, depths[i]);
+				if (chosen == aScript) {
 					volumeSectionScript(dlg->s, QString::fromStdString(e->name), a, polarPanelKr(dlg->s));
 				}
+				else if (chosen == aMap) {
+					polarPanelSetMap(dlg->s, aMap->isChecked());
+				}
+				polarDialogSync(dlg->s);                                    // the dialog's own surface map row shows what the menu just set
 			});
 		}
 		QObject::connect(dlg->fin[a], &QCheckBox::toggled, dlg, [dlg, a](bool on) {
@@ -1969,7 +2242,33 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 			volumeRefresh(dlg->s, *e);
 		});
 	}
-	dlg->setFixedSize(W, m + pitch * 4 + m);
+	{	// THE SURFACE MAP ROW, under the three slice rows: a checkbox (the map on the polar panel's outer arc, shown or not) and a
+		// slider (how wide it is, as a percentage of the section's length). The same two controls the polar button's right-click
+		// menu and Ctrl + wheel over the panel move; every one of them leaves the others showing the truth (polarDialogSync).
+		const int y = m + pitch * 4;
+		dlg->mapChk = new QCheckBox("Surface", dlg);
+		dlg->mapChk->setObjectName("volumeSurfaceMap");
+		dlg->mapChk->setGeometry(m, y, 90, rowH);
+		dlg->mapChk->setToolTip(wrappedTooltip("Show the real surface (the volume's base map) in perspective on the polar section's outer arc, "
+		                                       "to show the section's geographic setting. Earth models, polar panel."));
+		dlg->mapSl = new QSlider(Qt::Horizontal, dlg);
+		dlg->mapSl->setObjectName("volumeSurfaceMapWidth");
+		dlg->mapSl->setRange(2, 150);
+		dlg->mapSl->setGeometry(VolumeSlicesDlg::kSlX, y, 232, rowH);
+		dlg->mapSl->setToolTip(wrappedTooltip("How wide the surface map is, behind the polar section, as a percentage of the section's length. "
+		                                      "Ctrl + wheel over the polar panel moves the same value."));
+		dlg->mapVal = new QLabel(dlg);
+		dlg->mapVal->setGeometry(VolumeSlicesDlg::kValX, y, W - VolumeSlicesDlg::kValX - m, rowH);
+		QObject::connect(dlg->mapChk, &QCheckBox::toggled, dlg, [dlg](bool on) {
+			polarPanelSetMap(dlg->s, on);
+			polarDialogSync(dlg->s);
+		});
+		QObject::connect(dlg->mapSl, &QSlider::valueChanged, dlg, [dlg](int k) {
+			polarPanelSetMapDepth(dlg->s, k / 100.0);
+			dlg->mapVal->setText(QString("%1 %").arg(k));
+		});
+	}
+	dlg->setFixedSize(W, m + pitch * 5 + m);
 	dlg->retarget(ex);
 	parkOnMinimise(dlg, [dlg]() { dlg->park(); });
 	// Gone (window closing, last volume removed): its parked handle goes too, and the window forgets it.

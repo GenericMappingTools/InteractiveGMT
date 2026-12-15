@@ -228,6 +228,7 @@ function _xform_ctx(scene::Ptr{Cvoid}, src::AbstractString)
 	dst = _window_srs(scene)
 	(isempty(src) || isempty(dst)) && return nothing
 	same = _same_srs(src, dst)
+	same && ccall(_fn(:gmtvtk_get_view_mode_h), Cint, (Ptr{Cvoid},), scene) >= 2 && return nothing
 	f = _seis_display_frame(scene)
 	f === nothing && return same ? nothing : (src = String(src), dst = dst, frame = nothing, box = nothing, same = false)
 	return (src = String(src), dst = dst, frame = f, box = same ? f : _box_to(dst, src, f...), same = same)

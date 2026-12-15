@@ -820,6 +820,10 @@ struct LayerShade {
 	                                  // NODE onto the grid's OWN surface (hillshadeMapper), never a drape.
 	                                  // Off = method 1, VTK's own PBR render of that same surface.
 	bool   noShade      = false;      // "Remove illumination": NO light at all, plain CPT, unlit.
+	bool   picked       = false;      // a method was CHOSEN for this layer (sceneSetReliefLook, the one act that picks one).
+	                                  // Only a VOLUME's slices read it: they are drawn unlit until a light is asked for, and
+	                                  // VTK cannot light a plane whose relief is in its DATA, so a chosen method 1 is baked
+	                                  // per node there, by the same function method 7 is (hillshadeMapper).
 	double lightAz = 315.0, lightEl = 45.0;   // THIS layer's sun: azimuth (deg from north, CW) + elevation
 	double roughness = 0.3, metallic = 0.0, ior = 1.5;   // its PBR material (F3D defaults)
 	double opacity = 1.0;             // THIS layer's opacity (gmtvtk_layer_opacity_h); every tile inherits it

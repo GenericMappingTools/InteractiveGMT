@@ -36140,6 +36140,44 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	// Pick two diagonal tiles, hit GO -> Julia builds the mosaic (GMT.mosaic) in a new viewer. Non-modal
 	// (stays open for repeated picks); closing PARKS it in Scene Objects (tilesToolShow brings it back).
 	mTools->addAction("Tiles Tool", [s]() { tilesToolShow(s); });   // parked -> the SAME picker comes back
+	// Streaming Earth (the Google Earth replacement, GE_REPLACEMENT_PLAN.md): the globe / flat map fills with
+	// imagery as the wheel zooms and the mouse turns it. The menu only names the source; src/streamearth.jl
+	// does the work, through the window's Julia console door (the scene pointer is passed as a literal).
+	// An EMPTY window gets a new Earth window; a window that already shows something streams into itself.
+	{
+		QMenu *mStream = mTools->addMenu("Streaming Earth");
+		auto streamRun = [win, s](const char *call, bool askDate) {
+			QString date;
+			if (askDate) {
+				bool ok = false;
+				date = QInputDialog::getText(win, "Google Earth capture date",
+				           "Capture date (yyyy-mm-dd); leave empty for the newest picture:",
+				           QLineEdit::Normal, QString(), &ok);
+				if (!ok) return;
+				QString clean;
+				for (const QChar &c : date) if (c.isDigit() || c == QChar('-')) clean += c;
+				date = clean;
+			}
+			if (!g_juliaEval) {
+				QMessageBox::warning(win, "Streaming Earth", "The Julia side is not connected.");
+				return;
+			}
+			const QString code = QString("Main.InteractiveGMT._stream_menu(Ptr{Cvoid}(UInt(%1)), %2, \"%3\")")
+			                         .arg((qulonglong)(quintptr)s).arg(QString::fromLatin1(call)).arg(date);
+			QApplication::setOverrideCursor(Qt::WaitCursor);
+			char buf[4096] = { 0 };
+			g_juliaEval(s, code.toUtf8().constData(), buf, (int)sizeof(buf));
+			QApplication::restoreOverrideCursor();
+			const QString out = QString::fromUtf8(buf).trimmed();
+			if (out.contains("Error", Qt::CaseInsensitive))
+				QMessageBox::warning(win, "Streaming Earth", out);
+		};
+		mStream->addAction("Google Earth (newest)", [streamRun]() { streamRun(":ge", false); });
+		mStream->addAction("Google Earth (pick a capture date)…", [streamRun]() { streamRun(":ge", true); });
+		mStream->addAction("Esri World Imagery (newest)", [streamRun]() { streamRun(":esri", false); });
+		mStream->addSeparator();
+		mStream->addAction("Stop streaming", [streamRun]() { streamRun(":stop", false); });
+	}
 	// Notebook > Jupyter / Basic. Jupyter (86_notebook.cpp): a .jl file cut into `# %%` cells, run one by
 	// one through this window's Julia console door (`fig` = this window). Parks like every tool window.
 	// Basic (86_notebook_basic.cpp): the original one -- one editor cut into `# %%` cells, output in its

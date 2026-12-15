@@ -34,11 +34,41 @@ const _GE_MIN_DATE = 545                   # packed 0001-01-01: "no real date" (
 const _ge_date_t = NamedTuple{(:date, :epoch, :prov), Tuple{Int, Int, Int}}
 const _ge_node_t = NamedTuple{(:child, :img, :dates), Tuple{Int, Int, Vector{_ge_date_t}}}
 
-const _GE_KEY       = Ref{Vector{UInt8}}(UInt8[])
+# Bytes read WHERE THEY LIE: a contiguous view into the buffer the file/download was read into. Every nested
+# protobuf message, the XOR key and the dbRoot body are such views — never copies.
+const _ge_view = SubArray{UInt8, 1, Vector{UInt8}, Tuple{UnitRange{Int}}, true}
+const _ge_bytes = Union{Vector{UInt8}, _ge_view}
+_ge_view(b::Vector{UInt8}) = view(b, 1:length(b))
+
+const _GE_KEY       = Ref{_ge_view}(_ge_view(UInt8[]))   # a view into the dbRoot buffer (kept alive by it)
 const _GE_QVER      = Ref(0)
 const _GE_ROOT      = Ref("")              # the cache root the dbRoot above was read for
 const _GE_PROVIDERS = Dict{Int, String}()  # provider id -> copyright line
 const _GE_PACKETS   = Dict{String, Dict{Int, _ge_node_t}}()   # "<path>.<epoch>" -> subindex -> node
+
+# THE REQUEST GOVERNOR. Google refuses an address for a while after bursts (HTTP 403 "automated queries"),
+# and a view-driven viewer asks far more than one GO does. Every request to Google goes through _ge_fetch:
+#  - at most 2 at a time, one starting every _GE_GAP seconds, and at most _GE_PER_MIN in any minute (a task
+#    over budget SLEEPS until a slot frees: the UI keeps pumping, nothing is dropped);
+#  - the first 403/429 starts a BLOCK of _GE_BLOCK_SECS: nothing more is sent (more requests only prolong
+#    it), every caller gets _ge_refused at once, and the block is kept in <root>/ge_tm/blocked_until.txt so
+#    a restart does not walk straight back into it;
+#  - a request that failed any other way is not repeated for _GE_MISS_SECS (no hammering a missing tile).
+# ONE block for kh.google.com and khmdb.google.com alike: Google refuses the ADDRESS, and both servers were
+# seen answering the same "Sorry..." page at once (checked live 2026-12-15).
+const _GE_GAP        = 0.6
+const _GE_PER_MIN    = 60
+const _GE_BLOCK_SECS = 900.0
+const _GE_MISS_SECS  = 300.0
+const _GE_GOV_LOCK   = ReentrantLock()
+const _GE_SEM        = Base.Semaphore(2)
+const _GE_LAST       = Ref(0.0)                 # start time of the latest request
+const _GE_STAMPS     = Float64[]                # start times within the last minute
+const _GE_BLOCK_AT   = Ref(0.0)                 # block end (epoch s); 0 = file not read yet, -1 = no block
+const _GE_MISS       = Dict{String, Float64}()  # url -> when it failed
+const _GE_BLOCK_LEFT = Ref(900.0)               # length of the block just started (the message says it)
+const _GE_PROBE_SECS = 60.0                     # during a block, ONE request may go out this often to see if it is over
+const _GE_PROBE_AT   = Ref(0.0)                 # when the last such probe went out
 
 # ---------- the wire formats ----------
 
@@ -52,57 +82,79 @@ function _ge_varint(b::Vector{UInt8}, i::Int)
 	end
 end
 
-# A protobuf message as (field, wire, value): value is a UInt64 (varint), or the bytes of a
-# length-delimited field / group body. Only what these messages use.
-function _ge_pb(b::Vector{UInt8})::Vector{Tuple{Int, Int, Any}}
-	out = Tuple{Int, Int, Any}[]
-	i = 1
-	while i <= length(b)
-		k, i = _ge_varint(b, i)
-		f = Int(k >> 3);  w = Int(k & 7)
-		if w == 0
-			v, i = _ge_varint(b, i);  push!(out, (f, w, v))
-		elseif w == 1
-			push!(out, (f, w, b[i:i+7]));  i += 8
-		elseif w == 2
-			n, i = _ge_varint(b, i);  push!(out, (f, w, b[i:i+Int(n)-1]));  i += Int(n)
-		elseif w == 5
-			push!(out, (f, w, b[i:i+3]));  i += 4
-		elseif w == 3                      # a group: its body runs to the matching end tag
-			st = i;  depth = 1
-			while true
-				k2, j = _ge_varint(b, i)
-				w2 = Int(k2 & 7)
-				if w2 == 4
-					depth -= 1
-					if depth == 0
-						push!(out, (f, 3, b[st:i-1]));  i = j
-						break
-					end
-					i = j
-				elseif w2 == 3
-					depth += 1;  i = j
-				elseif w2 == 0
-					_, i = _ge_varint(b, j)
-				elseif w2 == 1
-					i = j + 8
-				elseif w2 == 5
-					i = j + 4
-				else
-					n, j = _ge_varint(b, j);  i = j + Int(n)
-				end
+# A protobuf message, READ WHERE IT LIES: the buffer and the index range of the message in it. Nothing is
+# parsed until asked and nothing is copied: iterating it walks its fields as (field, wire, varint, lo, hi) —
+# `varint` for wire 0, `lo:hi` the bytes of a length-delimited field / fixed field / group body for the others.
+# A nested message is the SAME buffer with a narrower range. Only what these messages use.
+struct _ge_msg
+	b::Vector{UInt8}
+	lo::Int
+	hi::Int
+end
+_ge_pb(b::Vector{UInt8}) = _ge_msg(b, 1, length(b))
+_ge_pb(v::_ge_view) = (r = parentindices(v)[1]; _ge_msg(parent(v), first(r), last(r)))
+
+Base.IteratorSize(::Type{_ge_msg}) = Base.SizeUnknown()
+Base.eltype(::Type{_ge_msg}) = Tuple{Int, Int, UInt64, Int, Int}
+function Base.iterate(m::_ge_msg, i::Int = m.lo)
+	i > m.hi && return nothing
+	b = m.b
+	k, i = _ge_varint(b, i)
+	f = Int(k >> 3);  w = Int(k & 7)
+	if w == 0
+		v, i = _ge_varint(b, i)
+		return (f, w, v, 0, -1), i
+	elseif w == 1
+		return (f, w, UInt64(0), i, i + 7), i + 8
+	elseif w == 2
+		n, i = _ge_varint(b, i)
+		return (f, w, UInt64(0), i, i + Int(n) - 1), i + Int(n)
+	elseif w == 5
+		return (f, w, UInt64(0), i, i + 3), i + 4
+	elseif w == 3                      # a group: its body runs to the matching end tag
+		st = i;  depth = 1
+		while true
+			k2, j = _ge_varint(b, i)
+			w2 = Int(k2 & 7)
+			if w2 == 4
+				depth -= 1
+				depth == 0 && return (f, 3, UInt64(0), st, i - 1), j
+				i = j
+			elseif w2 == 3
+				depth += 1;  i = j
+			elseif w2 == 0
+				_, i = _ge_varint(b, j)
+			elseif w2 == 1
+				i = j + 8
+			elseif w2 == 5
+				i = j + 4
+			else
+				n, j = _ge_varint(b, j);  i = j + Int(n)
 			end
-		else
-			error("Google Earth: unreadable packet (wire type $w)")
 		end
 	end
-	return out
+	error("Google Earth: unreadable packet (wire type $w)")
 end
-_ge_get(m, f) = [v for (ff, _, v) in m if ff == f]
-_ge_int(m, f, def = 0) = (v = _ge_get(m, f); isempty(v) ? def : Int(v[1] % Int32))
+
+# Every bytes field `f` of `m`, as views into its buffer (lazy: nothing is collected).
+_ge_get(m::_ge_msg, f::Int) = (view(m.b, lo:hi) for (ff, w, _, lo, hi) in m if ff == f && w != 0)
+# The first bytes field `f` (a view), or `nothing`.
+function _ge_first(m::_ge_msg, f::Int)::Union{Nothing, _ge_view}
+	for (ff, w, _, lo, hi) in m
+		(ff == f && w != 0) && return view(m.b, lo:hi)
+	end
+	return nothing
+end
+# The first varint field `f`, as Google's int32, or `def`.
+function _ge_int(m::_ge_msg, f::Int, def::Int = 0)::Int
+	for (ff, w, v, _, _) in m
+		(ff == f && w == 0) && return Int(v % Int32)
+	end
+	return def
+end
 
 # Google Earth's XOR cipher (packets, tiles and the dbRoot body), in place.
-function _ge_xor!(d::Vector{UInt8}, key::Vector{UInt8})
+function _ge_xor!(d::_ge_bytes, key::_ge_bytes)
 	off = 16
 	@inbounds for j in eachindex(d)
 		d[j] ⊻= key[off+1];  off += 1
@@ -122,13 +174,14 @@ function _ge_libz()
 end
 
 # A packet's body: 4-byte magic 0x7468dead, the decompressed size, then a zlib stream.
-function _ge_inflate(p::Vector{UInt8})::Vector{UInt8}
+function _ge_inflate(p::_ge_bytes)::Vector{UInt8}
 	length(p) > 8 || error("Google Earth: empty packet")
-	magic = reinterpret(UInt32, p[1:4])[1];  n = reinterpret(UInt32, p[5:8])[1]
+	u32le(i) = UInt32(p[i]) | UInt32(p[i+1]) << 8 | UInt32(p[i+2]) << 16 | UInt32(p[i+3]) << 24
+	magic = u32le(1);  n = u32le(5)
 	magic == 0xadde6874 && (n = bswap(n))
 	(magic == 0x7468dead || magic == 0xadde6874) || error("Google Earth: not a packet")
 	out = Vector{UInt8}(undef, n);  len = Ref{Culong}(n)
-	r = ccall(_ge_libz(), Cint, (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong), out, len, pointer(p, 9), length(p) - 8)
+	r = GC.@preserve p ccall(_ge_libz(), Cint, (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong), out, len, pointer(p, 9), length(p) - 8)
 	r == 0 || error("Google Earth: packet does not decompress (zlib $r)")
 	return out
 end
@@ -185,20 +238,21 @@ function _ge_dbroot!(root::String)
 	f = joinpath(dir, "dbroot.bin")
 	if !(isfile(f) && time() - mtime(f) < 86400)
 		u = "$_GE_HOST/dbRoot.v5?db=tm&hl=en&gl=us&output=proto"
-		ok = _wb_fetch(u, f)
-		(ok || isfile(f)) || _ge_check_refused(u)
+		ok = _ge_fetch(root, u, f)
 		(ok || isfile(f)) || error("Google Earth: the imagery index (dbRoot) could not be downloaded")
 	end
 	enc = _ge_pb(read(f))
-	key = _ge_get(enc, 2)[1]
-	db  = _ge_pb(_ge_inflate(_ge_xor!(copy(_ge_get(enc, 3)[1]), key)))
-	_GE_QVER[] = _ge_int(_ge_pb(_ge_get(db, 13)[1]), 1)
+	key = something(_ge_first(enc, 2))
+	# Deciphered IN PLACE: the buffer was read for this alone, and the key lies in another field of it.
+	db  = _ge_pb(_ge_inflate(_ge_xor!(something(_ge_first(enc, 3)), key)))
+	_GE_QVER[] = _ge_int(_ge_pb(something(_ge_first(db, 13))), 1)
 	empty!(_GE_PROVIDERS)
 	for p in _ge_get(db, 3)
 		pp = _ge_pb(p)
-		cs = _ge_get(pp, 2)
-		v  = isempty(cs) ? UInt8[] : (x = _ge_get(_ge_pb(cs[1]), 2); isempty(x) ? UInt8[] : x[1])
-		isempty(v) || (_GE_PROVIDERS[_ge_int(pp, 1)] = String(copy(v)))
+		cs = _ge_first(pp, 2)
+		v  = cs === nothing ? nothing : _ge_first(_ge_pb(cs), 2)
+		# The dict keeps a String: making one from the bytes is the one copy there is no way around.
+		(v === nothing || isempty(v)) || (_GE_PROVIDERS[_ge_int(pp, 1)] = String(v))
 	end
 	_GE_KEY[] = key
 	_GE_ROOT[] = root
@@ -215,10 +269,7 @@ function _ge_packet(root::String, path::String, epoch::Int)::Union{Nothing, Dict
 		mkpath(dirname(f))
 		enc = f * ".enc"
 		url = "$_GE_HOST/flatfile?db=tm&qp-$path-q.$epoch"
-		if !_wb_fetch(url, enc)
-			_ge_check_refused(url)                 # Google's block is an error, never "no imagery here"
-			return nothing
-		end
+		_ge_fetch(root, url, enc) || return nothing    # Google's block throws; a missing packet is "no imagery here"
 		try
 			tmp = string(f, ".", time_ns(), ".part")
 			write(tmp, _ge_inflate(_ge_xor!(read(enc), _GE_KEY[])))
@@ -230,15 +281,15 @@ function _ge_packet(root::String, path::String, epoch::Int)::Union{Nothing, Dict
 	nodes = Dict{Int, _ge_node_t}()
 	for g in _ge_get(_ge_pb(read(f)), 2)
 		gb = _ge_pb(g)
-		nb = _ge_pb(_ge_get(gb, 4)[1])
+		nb = _ge_pb(something(_ge_first(gb, 4)))
 		img = 0;  dates = _ge_date_t[]
 		for L in _ge_get(nb, 3)
 			l = _ge_pb(L)
 			t = _ge_int(l, 1)
 			if t == 0
 				img = _ge_int(l, 2)
-			elseif t == 3 && !isempty(_ge_get(l, 4))
-				for d in _ge_get(_ge_pb(_ge_get(l, 4)[1]), 1)
+			elseif t == 3 && (l4 = _ge_first(l, 4)) !== nothing
+				for d in _ge_get(_ge_pb(l4), 1)
 					dd = _ge_pb(d)
 					push!(dates, (date = _ge_int(dd, 1), epoch = _ge_int(dd, 2), prov = _ge_int(dd, 3)))
 				end
@@ -255,20 +306,122 @@ end
 # fetch is therefore asked ONCE more for its status (only on failure, so it costs nothing while Google
 # answers) and, refused, ends the whole request with an error saying so: no more requests thrown at the
 # block (which only prolongs it), and no "no imagery here" that is not true.
-struct _ge_refused <: Exception end
-Base.showerror(io::IO, ::_ge_refused) = print(io,
+struct _ge_refused <: Exception
+	left::Float64                      # seconds the block still has to run
+end
+_ge_refused() = _ge_refused(_GE_BLOCK_SECS)
+Base.showerror(io::IO, e::_ge_refused) = print(io,
 	"Google refused the requests (HTTP 403: \"your computer or network may be sending automated queries\"). " *
-	"Google blocks an address for a while after many requests: wait some minutes and try again. " *
-	"What was already downloaded stays in the cache.")
-function _ge_check_refused(url::String)
-	st = try
-		r = Downloads.request(url; output = IOBuffer(), throw = false, timeout = 30)
-		r isa Downloads.Response ? r.status : 0
-	catch
-		0
+	"iGMT sends nothing more for about ", max(1, ceil(Int, e.left / 60)), " minute(s) so the block can clear; " *
+	"then try again. What was already downloaded stays in the cache.")
+
+# Seconds the block still runs (<= 0: none). The block file is read once per session.
+function _ge_blocked_left(root::String)::Float64
+	if _GE_BLOCK_AT[] == 0.0
+		f = joinpath(root, "ge_tm", "blocked_until.txt")
+		_GE_BLOCK_AT[] = isfile(f) ? something(tryparse(Float64, strip(read(f, String))), -1.0) : -1.0
 	end
-	(st == 403 || st == 429) && throw(_ge_refused())
+	return _GE_BLOCK_AT[] - time()
+end
+
+# A refusal starts a block; a refusal that comes soon after the previous block ended (Google is still angry)
+# doubles the wait: 15, 30, 60 ... up to 240 minutes. Each retry sent into a block only prolongs it, so the
+# second and later waits must be longer, not the same. A request that works again resets the count.
+function _ge_block_set!(root::String)
+	cf = joinpath(root, "ge_tm", "blocked_count.txt")
+	n = 0
+	try
+		if isfile(cf)
+			p = split(strip(read(cf, String)))
+			(time() - parse(Float64, p[2]) < 6 * 3600) && (n = parse(Int, p[1]))
+		end
+	catch
+	end
+	n += 1
+	secs = _GE_BLOCK_SECS            # one fixed wait: no escalation (nothing shows it shortens a block)
+	_GE_BLOCK_AT[] = time() + secs
+	_GE_BLOCK_LEFT[] = secs
+	try
+		mkpath(joinpath(root, "ge_tm"))
+		write(joinpath(root, "ge_tm", "blocked_until.txt"), string(_GE_BLOCK_AT[]))
+		write(cf, string(n, " ", time()))
+	catch
+	end
 	return
+end
+
+# Wait for this request's turn: spacing, then the per-minute budget. Sleeps (yields), never spins.
+function _ge_pace!()
+	while true
+		wait_s = 0.0
+		lock(_GE_GOV_LOCK) do
+			t = time()
+			filter!(s -> t - s < 60, _GE_STAMPS)
+			if length(_GE_STAMPS) >= _GE_PER_MIN
+				wait_s = 60 - (t - _GE_STAMPS[1]) + 0.01
+			elseif t - _GE_LAST[] < _GE_GAP
+				wait_s = _GE_GAP - (t - _GE_LAST[])
+			else
+				_GE_LAST[] = t;  push!(_GE_STAMPS, t)
+			end
+		end
+		wait_s == 0.0 && return
+		sleep(wait_s)
+	end
+end
+
+# THE ONE DOOR to Google: download `url` to `dest` (temp name + mv). true = saved; false = Google has no
+# such thing (or the network failed); throws _ge_refused while Google's block runs.
+function _ge_fetch(root::String, url::String, dest::String)::Bool
+	# A BLOCK IS NOT FOREVER, and iGMT cannot see it end: Google lifts it on its own clock, and a new address (the
+	# user changed IP, 2026-12-15) ends it at once while the 15 minutes written on disk ran on and NOTHING was
+	# asked. So during a block one request a minute goes out as a probe: answered, the block is cleared and every
+	# request flows again; refused, the block restarts as before.
+	probe = false
+	left = _ge_blocked_left(root)
+	if left > 0
+		lock(_GE_GOV_LOCK) do
+			if time() - _GE_PROBE_AT[] >= _GE_PROBE_SECS
+				_GE_PROBE_AT[] = time()
+				probe = true
+			end
+		end
+		probe || throw(_ge_refused(left))
+	end
+	t0 = lock(() -> get(_GE_MISS, url, 0.0), _GE_GOV_LOCK)
+	time() - t0 < _GE_MISS_SECS && return false
+	Base.acquire(_GE_SEM)
+	try
+		_ge_pace!()
+		left = _ge_blocked_left(root)              # another task may have met the block while this one waited
+		(left > 0 && !probe) && throw(_ge_refused(left))
+		tmp = string(dest, ".", time_ns(), ".part")
+		try
+			r = Downloads.request(url; output = tmp, throw = false, timeout = 60)
+			st = r isa Downloads.Response ? r.status : 0
+			if st == 403 || st == 429
+				_ge_block_set!(root)
+				throw(_ge_refused(_GE_BLOCK_LEFT[]))
+			end
+			if 200 <= st < 300 && filesize(tmp) >= 100
+				mv(tmp, dest; force = true)
+				rm(joinpath(root, "ge_tm", "blocked_count.txt"); force = true)     # it works: the next refusal starts at 15 min again
+				if _GE_BLOCK_AT[] > time()                 # a probe got through: the block is over
+					_GE_BLOCK_AT[] = -1.0
+					rm(joinpath(root, "ge_tm", "blocked_until.txt"); force = true)
+				end
+				return true
+			end
+		catch e
+			e isa _ge_refused && rethrow()
+		finally
+			rm(tmp; force = true)
+		end
+		lock(() -> (_GE_MISS[url] = time()), _GE_GOV_LOCK)
+		return false
+	finally
+		Base.release(_GE_SEM)
+	end
 end
 
 # The node of tile `p`, through the chain of packets above it; `nothing` where Google has none.
@@ -287,12 +440,16 @@ end
 
 # Which picture of node `n` a request for date `T` (packed; 0 = the newest) shows: the latest capture on
 # or before T, else the oldest one there is; a node with no dated pictures shows its default one.
+# "Latest" (T = 0) is ONLY the picture Google itself shows by default: one blended layer, no seams. A node
+# without one answers `nothing`, and the caller covers the tile with its nearest ancestor's default picture
+# (the mosaic's ancestor walk, the streamer's stand-ins) — as Google Earth does. Never a dated capture: that
+# comes from another day and season tile by tile, the patchwork of differently toned squares (2026-12-15).
 function _ge_pick(n::_ge_node_t, T::Int)::Union{Nothing, _ge_date_t}
+	T == 0 && return n.img > 0 ? (date = 0, epoch = n.img, prov = 0) : nothing
 	ds = sort!([d for d in n.dates if d.date > _GE_MIN_DATE]; by = d -> d.date)
 	if isempty(ds)
 		return n.img > 0 ? (date = 0, epoch = n.img, prov = 0) : nothing
 	end
-	T == 0 && return ds[end]
 	k = findlast(d -> d.date <= T, ds)
 	return k === nothing ? ds[1] : ds[k]
 end
@@ -307,10 +464,7 @@ function _ge_tile!(root::String, p::String, n::_ge_node_t, d::_ge_date_t)::Strin
 	url = d.prov != 0 ? "$_GE_HOST/flatfile?db=tm&f1-$p-i.$(d.epoch)-$(string(d.date, base = 16))" :
 	      "$_GE_KH/flatfile?f1-$p-i.$(n.img)"
 	enc = f * ".enc"
-	if !_wb_fetch(url, enc)
-		_ge_check_refused(url)                     # Google's block: an error, not a missing tile
-		return ""
-	end
+	_ge_fetch(root, url, enc) || return ""         # Google's block throws; a missing tile is "not served"
 	try
 		b = _ge_xor!(read(enc), _GE_KEY[])
 		(length(b) > 3 && b[1] == 0xff && b[2] == 0xd8) || return ""     # not a JPEG: no picture
@@ -337,15 +491,15 @@ end
     _ge_dates(W, E, S, N, L, cache) -> Vector{(date, count, total)}
 
 The capture dates Google has over W/E/S/N at level `L`, newest first, each with how many of the tiles
-looked at carry it (out of `total`). A large view is sampled on a 5x5 grid of its tiles (each sample is a
-chain of packets, read on the UI thread).
+looked at carry it (out of `total`). A large view is sampled on a 3x3 grid of its tiles (each sample is a
+chain of packets, every one a request to Google: few samples, so few requests).
 """
 function _ge_dates(W, E, S, N, L::Int, cache::String)
 	root = _wb_cache_root(cache)
 	_ge_dbroot!(root)
 	r0, r1, c0, c1 = _ge_span(W, E, S, N, L)
-	rows = r1 - r0 + 1 <= 5 ? (r0:r1) : unique(round.(Int, range(r0, r1; length = 5)))
-	cols = c1 - c0 + 1 <= 5 ? (c0:c1) : unique(round.(Int, range(c0, c1; length = 5)))
+	rows = r1 - r0 + 1 <= 3 ? (r0:r1) : unique(round.(Int, range(r0, r1; length = 3)))
+	cols = c1 - c0 + 1 <= 3 ? (c0:c1) : unique(round.(Int, range(c0, c1; length = 3)))
 	cnt = Dict{Int, Int}();  total = 0
 	for r in rows, c in cols
 		n = _ge_node(root, _ge_path(r, c, L))
@@ -392,20 +546,22 @@ function _ge_mosaic(dlg::Ptr{Cvoid}, W, E, S, N, L::Int, T::Int, cache::String)
 		end
 	end
 	isempty(src) && error("Google Earth history: no imagery over this area")
+	length(src) > 600 && error("Google Earth history: $(length(src)) pictures at level $L — pick a smaller area or zoom out " *
+	                           "(Google blocks an address that asks for too much)")
 	_tiles_log(dlg, "Google Earth history: $(length(src)) picture(s) for $ntile tile(s) at level $L")
 	files = Dict{String, String}()
 	n_new = Threads.Atomic{Int}(0)
 	# Two at a time: Google blocks an address that sends it bursts. Once it refuses, nothing more is asked.
-	refused = Ref(false)
+	refused = Ref{Union{Nothing, _ge_refused}}(nothing)
 	asyncmap(collect(keys(src)); ntasks = 2) do q
-		refused[] && return nothing
+		refused[] === nothing || return nothing
 		n, d = src[q]
 		had = isfile(joinpath(root, "ge_tm", "_tiles", string(length(q) - 1), q, "$(_ge_ymd(d.date))_$(d.prov).jpg"))
 		f = try
 			_ge_tile!(root, q, n, d)
 		catch e
 			e isa _ge_refused || rethrow()
-			refused[] = true
+			refused[] = e
 			return nothing
 		end
 		isempty(f) && return _tiles_log(dlg, "Google Earth history: tile $q ($(_ge_datestr(d.date))) not served")
@@ -416,7 +572,7 @@ function _ge_mosaic(dlg::Ptr{Cvoid}, W, E, S, N, L::Int, T::Int, cache::String)
 		return nothing
 	end
 	_tiles_log(dlg, "Google Earth history: $(n_new[]) picture(s) downloaded, $(length(files) - n_new[]) from the cache")
-	refused[] && throw(_ge_refused())
+	refused[] === nothing || throw(refused[])
 	isempty(files) && error("Google Earth history: Google served none of the pictures")
 	# The VRT: level-L pixels (d/256 degrees), coarse ancestors first so the real tiles lie on top.
 	d  = 360 / (1 << L)
@@ -486,6 +642,17 @@ function _ge_push_dates(dlg::Ptr{Cvoid}, W, E, S, N, L::Int, cache::String)
 	end
 	ccall(_fn(:gmtvtk_tiles_set_releases), Cvoid, (Ptr{Cvoid}, Cstring), dlg, join(lines, '\n'))
 	return
+end
+
+# The level the picker's BACKGROUND is fetched at: the asked one, coarsened until it is at most `maxtiles`
+# tiles — a background must never cost hundreds of requests to Google on every pan or zoom.
+function _ge_bg_level(W, E, S, N, L::Int, maxtiles::Int = 16)::Int
+	while L > 1
+		r0, r1, c0, c1 = _ge_span(W, E, S, N, L)
+		(r1 - r0 + 1) * (c1 - c0 + 1) <= maxtiles && break
+		L -= 1
+	end
+	return max(1, L)
 end
 
 # "GEHist:<packed date>" -> the date (0 = latest); -1 when `prov` is not a Google Earth history request.

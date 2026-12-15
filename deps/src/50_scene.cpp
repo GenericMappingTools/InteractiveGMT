@@ -2143,7 +2143,8 @@ static void applyStacking(Scene *s) {
 				// A raster lands here only as a grid on the base's vertical scale; it may have worn a
 				// rank bias before that was switched on, so its bias is cleared, not just left alone.
 				if (!vec) mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, 0.0);
-			} else if ((realZ || onBody) && !s->flat2d) {
+			}
+			else if ((realZ || onBody) && !s->flat2d) {
 				// Lying ON the surface, so it still needs a nudge out of the coplanar z-fight — but a
 				// FEW depth increments, not the pile ramp: 20000 of them would put it back through the
 				// mountain the depth test just hid it behind.
@@ -2163,13 +2164,16 @@ static void applyStacking(Scene *s) {
 				// A FILLED overlay's triangles lie where its lines lie: same nudge, or its area
 				// z-fights the surface its outline was just lifted off.
 				if (it[ord[k]].filled || overlayActorFilled(s, a)) mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, nudge);
-			} else if (vec) {
+				if (!vec) mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, 0.0);   // a raster on the body: no pile bias
+			}
+			else if (vec) {
 				mp->SetRelativeCoincidentTopologyLineOffsetParameters(0.0, u);
 				mp->SetRelativeCoincidentTopologyPointOffsetParameter(u);
 				// ...and the same rank value, so two coplanar filled layers (a traced picture's
 				// colours) are ordered by the pile exactly like their outlines.
 				if (it[ord[k]].filled || overlayActorFilled(s, a)) mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, u);
-			} else {
+			}
+			else {
 				mp->SetRelativeCoincidentTopologyPolygonOffsetParameters(0.0, u);
 			}
 		}
@@ -3083,6 +3087,26 @@ static void gridGroupRecolor(Scene *s, const std::string &m, const QString &cmap
 	QApplication::restoreOverrideCursor();
 }
 
+// A master's members AT EVERY DEPTH (a satellite's swath is declared under the satellite, which is under
+// "Satellites"), as Remove targets; their declarations are dropped with them.
+static std::vector<GroupChild> groupFamilyTakeKids(Scene *s, const std::string &m) {
+	std::set<std::string> fam = { m };
+	for (bool grew = true; grew; ) {
+		grew = false;
+		for (const auto &kv : s->groupMaster)
+			if (fam.count(kv.second) && fam.insert(kv.first).second) grew = true;
+	}
+	std::vector<GroupChild> kids;
+	for (const std::string &nm : fam) {
+		kids.push_back(GroupChild(GroupChild::Overlays,    nm));
+		kids.push_back(GroupChild(GroupChild::Polygons,    nm));
+		kids.push_back(GroupChild(GroupChild::SymbolLayer, nm));
+		kids.push_back(GroupChild(GroupChild::TextBatch,   nm));
+		s->groupMaster.erase(nm);
+	}
+	return kids;
+}
+
 // Remove EVERY grid of the master — each through the deleter its own row's Remove uses
 // (sceneRemoveExtraAt / sceneRemoveSurface) — plus any non-grid member, as the generic master does.
 static void gridGroupRemove(Scene *s, const std::string m) {   // by value: the row whose menu called this dies in the rebuild
@@ -3094,17 +3118,7 @@ static void gridGroupRemove(Scene *s, const std::string m) {   // by value: the 
 	}
 	if (!s->emptyStart && (surfProp(s) || s->drape) && gridGroupMasterOf(s, s->surfName) == m)
 		sceneRemoveSurface(s);
-	std::vector<GroupChild> kids;
-	for (const auto &kv : s->groupMaster) {
-		if (kv.second != m) continue;
-		kids.push_back(GroupChild(GroupChild::Overlays,    kv.first));
-		kids.push_back(GroupChild(GroupChild::Polygons,    kv.first));
-		kids.push_back(GroupChild(GroupChild::SymbolLayer, kv.first));
-		kids.push_back(GroupChild(GroupChild::TextBatch,   kv.first));
-	}
-	sceneDeleteGroup(s, kids);
-	for (auto it = s->groupMaster.begin(); it != s->groupMaster.end(); )
-		it = (it->second == m) ? s->groupMaster.erase(it) : std::next(it);
+	sceneDeleteGroup(s, groupFamilyTakeKids(s, m));
 	s->objExpanded.erase(m);
 	rebuildSceneObjects(s);
 }
@@ -3583,22 +3597,19 @@ static void rebuildSceneObjects(Scene *s) {
 			// object's call stack first; the deferred lambda owns its own copies.
 			QTimer::singleShot(0, s->widget, [sc = s, master = m]() {
 			if (!sceneAlive(sc)) return;
-			std::vector<GroupChild> kids;
-			for (const auto &kv : sc->groupMaster) {
-				if (kv.second != master) continue;
-				kids.push_back(GroupChild(GroupChild::Overlays,    kv.first));
-				kids.push_back(GroupChild(GroupChild::Polygons,    kv.first));
-				kids.push_back(GroupChild(GroupChild::SymbolLayer, kv.first));
-				kids.push_back(GroupChild(GroupChild::TextBatch,   kv.first));
+			// The sheets are matched by declaration below, so read them before the declarations go.
+			std::set<std::string> sheets;
+			for (const auto &cu : sc->curtains) {
+				auto mit = sc->groupMaster.find(cu.name);
+				if (mit != sc->groupMaster.end() && mit->second == master) sheets.insert(cu.name);
 			}
-			sceneDeleteGroup(sc, kids);
+			sceneDeleteGroup(sc, groupFamilyTakeKids(sc, master));
 			if (!sceneAlive(sc)) return;
 			// ...and the picture sheets declared under it (a quicklook stack): the master's Remove takes
 			// every member, whatever kind of element it is.
 			bool gone = false;
 			for (size_t i = sc->curtains.size(); i-- > 0; ) {
-				auto mit = sc->groupMaster.find(sc->curtains[i].name);
-				if (sc->curtains[i].groupName.empty() || mit == sc->groupMaster.end() || mit->second != master) continue;
+				if (sc->curtains[i].groupName.empty() || !sheets.count(sc->curtains[i].name)) continue;
 				if (sc->curtains[i].actor) sc->ren->RemoveActor(sc->curtains[i].actor);
 				sc->curtains.erase(sc->curtains.begin() + (long)i);
 				gone = true;

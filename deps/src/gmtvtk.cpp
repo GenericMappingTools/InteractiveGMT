@@ -99,4 +99,5 @@ static void notebookBasicOpen(Scene *s);   // 86_notebook_basic.cpp (Tools > Not
 #include "87_gsview.cpp"
 #include "87_vtkio.cpp"
 #include "88_volume.cpp"
+#include "89_tilestream.cpp"
 #include "90_c_api.cpp"
