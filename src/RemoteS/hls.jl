@@ -466,6 +466,7 @@ _hls_rings(D::GMTdataset)::Vector{Matrix{Float64}} = _hls_rings([D])
 _hls_rings(v::Vector{Matrix{Float64}})::Vector{Matrix{Float64}} = Matrix{Float64}[_hls_ring(M) for M in v]
 function _hls_rings(Ds::Vector{<:GMTdataset})::Vector{Matrix{Float64}}
 	out = Matrix{Float64}[]
+	InteractiveGMT._header_crs!(Ds)			# a plain gmtread leaves a `> "+proj=…"` header as text
 	for D in Ds
 		isempty(D.data) && continue			# a geometry-less entry of an OGR read (or a failed read): no ring
 		M = Matrix{Float64}(D.data[:, 1:2])

@@ -351,7 +351,20 @@ _roi_crop_grid(G::GMTgrid, w, e, s, n)   = GMT.crop(G; region=(w, e, s, n))[1]
 # same buffer handed over as "TRBa" crops right. Measured behaviour only — no claim here about what
 # GMT.jl's layout characters mean.
 _roi_crop_image(I::GMTimage, w, e, s, n) =
-	GMT.crop(_true_row_label(_to_band_planar(I)); region=(w, e, s, n))[1]
+	_crop_keep_registration!(GMT.crop(_true_row_label(_to_band_planar(I)); region=(w, e, s, n))[1], I)
+
+# MEASURED 2026-12-16: `GMT.crop` of a PIXEL-registered image (a Landsat band) returns the right pixels
+# labelled GRIDLINE, its limits on the pixel CENTRES — the crop sat half a pixel inside its source's
+# frame. Put the source's registration back: same pixels, limits on their edges.
+function _crop_keep_registration!(C::GMTimage, I::GMTimage)::GMTimage
+	(I.registration == 1 && C.registration == 0) || return C
+	hx, hy = C.inc[1] / 2, C.inc[2] / 2
+	C.range[1] -= hx;  C.range[2] += hx;  C.range[3] -= hy;  C.range[4] += hy
+	C.x = collect(LinRange(C.range[1], C.range[2], length(C.x) + 1))
+	C.y = collect(LinRange(C.range[3], C.range[4], length(C.y) + 1))
+	C.registration = 1
+	return C
+end
 
 # The image with the first layout character `_north_first` (drape.jl — the rule the texture packing
 # reads by) gives it: 'T' when that rule reads it top row first. A wrapper over the SAME buffer when the

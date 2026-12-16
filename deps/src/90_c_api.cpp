@@ -9867,9 +9867,11 @@ GMTVTK_API int gmtvtk_stream_view_h(void *handle, double *out) {
 	if (!cam || !sz || sz[0] < 2 || sz[1] < 2 || !cam->GetParallelProjection()) return 1;
 	const double visH = 2.0 * cam->GetParallelScale();
 	if (!(visH > 0.0)) return 1;
-	out[3] = sz[1] / visH;                         // px per world unit; a world unit is one degree of arc
-	out[4] = sz[0];
-	out[5] = sz[1];
+	// LOGICAL pixels: GetSize() is device pixels, at 225% scaling 5x the tiles the view needs.
+	const double dpr = (s->widget && s->widget->devicePixelRatioF() > 0.0) ? s->widget->devicePixelRatioF() : 1.0;
+	out[3] = sz[1] / dpr / visH;                   // px per world unit; a world unit is one degree of arc
+	out[4] = sz[0] / dpr;
+	out[5] = sz[1] / dpr;
 	double pos[3], foc[3];
 	cam->GetPosition(pos);
 	cam->GetFocalPoint(foc);

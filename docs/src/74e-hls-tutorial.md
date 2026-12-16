@@ -69,6 +69,25 @@ enough (41 Sentinel-2, 32 Landsat), read in about 2.5 minutes. Their means, draw
 Landsat and Sentinel-2 points fall on the same curve: that is what *harmonized* buys — the two
 sensors' bands are adjusted to each other, so their dates can be mixed in one series.
 
+### The same curve in the X,Y tool
+
+The plot above was made with GMT (the code is further down), but the curve is one click away inside
+iGMT. In **Scene Objects**, open the cube's group: under the cube is a row **Time series (73 dates)**.
+Click it and choose **Plot in the X,Y tool**. The *X,Y Plot* window opens with two curves against the
+date: the mean NDVI of the region (`ndvi_mean`) and the clear share of each date (`clear_fraction`,
+1 = no pixel masked):
+
+![The year's series in the X,Y tool](assets/hls_xy_year.png)
+
+The X axis is a real date axis. Zoom on any stretch (the 4 March dip, the May fall) with the mouse, read
+a point's date and value under the cursor, and use the X,Y tool's own menus — *File → Plot with
+GMT.jl…* turns the page into a GMT script, the way the figure above was made. Asking for the plot again
+brings back the same page, never a second copy.
+
+**One field instead of the whole region**: the region mean mixes dry-farmed and irrigated land. The
+companion tutorial [HLS: one field through the year](74j-hls-parcel-tutorial.md) runs the same year over a
+single centre-pivot field and reads its crops from the curve.
+
 ## Keeping the results
 
 The series is one cube, one layer per date, opened in the window with a slider to step through the
@@ -109,7 +128,8 @@ plot!(x[.!s2], S.mean[.!s2], marker = :square, ms = 0.2, fill = :orange, label =
 - **Ten times the pixels**: set **Sensor** to *Sentinel-2 L2A, 10 m (Earth Search, no login)* and run
   Example 1 again. The same fields at 10 m instead of 30 m (no account needed): nine pixels where HLS
   has one, so small fields and their edges come out.
-- **One field only**: *Draw → Circle* (or *Polygon*) around a single centre pivot in the window, then
+- **One field only** (worked through in [HLS: one field through the year](74j-hls-parcel-tutorial.md)):
+*Draw → Circle* (or *Polygon*) around a single centre pivot in the window, then
   **Pick in window** beside **Field polygon** and click it, and **Get the series**. Only the pivot's
   own pixels count, so its curve stays high all summer, unlike the region's. A field boundary file
   (GeoJSON, shapefile) goes in the same box through its **...** button.

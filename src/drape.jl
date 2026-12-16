@@ -168,13 +168,10 @@ end
 function _push_image_palette(scene::Ptr{Cvoid}, I::GMTimage, name::String)
 	n, rgb = 0, UInt8[]
 	if eltype(I.image) == Bool
-		# A Bool mask keeps the legend its 0/255 grey copy used to give it (the 256-level grey ramp) —
-		# it is drawn without that copy now (`_grey_texture`), and its legend must not change with it.
-		n = 256
-		rgb = Vector{UInt8}(undef, 3n)
-		@inbounds for k = 1:n, b = 1:3
-			rgb[3(k - 1) + b] = UInt8(k - 1)
-		end
+		# A Bool mask has TWO states, so its legend is two blocks: 0 black, 1 white (what `_grey_texture`
+		# draws). A 256-level grey ramp labelled its 0..255 bytes, values no mask holds.
+		n = 2
+		rgb = UInt8[0x00, 0x00, 0x00, 0xff, 0xff, 0xff]
 	elseif _img_is_indexed(I)
 		L = _img_palette(I)
 		n = clamp(Int(maximum(I.image)) + 1, 1, size(L, 1))     # highest value in use decides the count

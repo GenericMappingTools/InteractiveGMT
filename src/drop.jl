@@ -2132,7 +2132,22 @@ _gmt_safe_path(x; quoted::Bool = true) = x                 # an in-memory object
 # type is stated for it; types GMT.jl opens itself, not through a command string (OGR, .obj, .las,
 # Geosoft), keep the plain name.
 const _GMTREAD_TYPE_KEYS = (:grd, :grid, :img, :image, :data, :dataset, :table, :cpt, :cmap, :ps, :ogr)
-function _gmtread(path::AbstractString; kw...)
+_gmtread(path::AbstractString; kw...) = _header_crs!(_gmtread_path(path; kw...))
+
+# A GMT table may carry its CRS only as a segment header, `> "+proj=…"` (what iGMT's own table save
+# writes): GMT keeps that as text, so it is made the CRS of every segment that has none.
+function _header_crs!(o)
+	Ds = o isa GMTdataset ? [o] : o isa AbstractVector{<:GMTdataset} ? o : return o
+	k = findfirst(d -> occursin("+proj=", d.header), Ds)
+	k === nothing && return o
+	p = String(strip(match(r"\+proj=[^\"]*", Ds[k].header).match))
+	for d in Ds
+		(isempty(d.proj4) && isempty(d.wkt)) && (d.proj4 = p)
+	end
+	return o
+end
+
+function _gmtread_path(path::AbstractString; kw...)
 	s = _gmt_safe_path(path)
 	(isempty(s) || s[1] != '"') && return GMT.gmtread(s; kw...)
 	any(k -> haskey(kw, k), _GMTREAD_TYPE_KEYS) && return GMT.gmtread(s; kw...)

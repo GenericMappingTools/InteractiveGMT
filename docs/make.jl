@@ -109,6 +109,8 @@ const tutorials = [
     "Satellite" => [
         "SWOT"                         => "74c-swot-tutorial.md",
         "HLS time series"              => "74e-hls-tutorial.md",
+        "HLS: one field through the year" => "74j-hls-parcel-tutorial.md",
+        "HLS: a dam lake's water"      => "74i-hls-dam-tutorial.md",
         "Landsat bands to NDVI"        => "74g-remote-sensing-tutorial.md",
         "(PT) RGB, NDVI e máscara"     => "74h-tutorial-rgb-ndvi-mascara.md",
     ],

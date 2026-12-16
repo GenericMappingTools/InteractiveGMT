@@ -367,7 +367,14 @@ static bool lineWriteTable(Scene *s, const std::vector<std::vector<std::array<do
 	QFile f(path);
 	if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
 	QTextStream out(&f);
-	out << lineTableText(s, polylines, threeD);
+	QString txt = lineTableText(s, polylines, threeD);
+	// The window's CRS rides in the first segment header, `> "+proj=…"`: a bare x y table says nothing of
+	// what its numbers are. `_header_crs!` (drop.jl) reads it back as the dataset's CRS.
+	if (!s->crsProj4.empty()) {
+		const QString h = "> \"" + QString::fromStdString(s->crsProj4) + "\"";
+		txt = txt.startsWith(">\n") ? h + txt.mid(1) : h + "\n" + txt;
+	}
+	out << txt;
 	f.close();
 	return true;
 }

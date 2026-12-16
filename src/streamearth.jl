@@ -22,7 +22,7 @@
 
 const _SE_MAX_TILES     = 160          # tiles wanted at once (one patch each)
 const _SE_PUT_BUDGET   = 0.030        # seconds of patch adds per poll (a JPEG decode each): the view keeps moving
-const _SE_POLL          = 0.25         # seconds between view polls
+const _SE_POLL          = 0.05         # seconds between view polls: a batch still to put keeps loading at this pace
 const _SE_FRESH_DAYS    = 30           # Google satellite: a cached tile older than this is fetched again
 const _SE_ANCESTOR      = 3            # also fetch the ancestor this many levels up: coarse first, then sharp
 
@@ -400,8 +400,8 @@ function _se_poll!(st::_se_state)::Bool
 		st.cur = cur;  st.since = 0
 	end
 	st.last_calc += 1
-	# A view at rest gets its tiles; one that keeps moving gets them every 4th poll (about a second).
-	if cur != st.sig && (st.since >= 1 || st.last_calc >= 4)
+	# A view at rest (a quarter second) gets its tiles; one that keeps moving gets them every 20th poll (about a second).
+	if cur != st.sig && (st.since >= 5 || st.last_calc >= 20)
 		st.sig = cur;  st.last_calc = 0
 		st.wanted = globe_select_tiles(cur[1], cur[2], cur[3], cur[4], cur[5];
 		                               scheme = _se_scheme(st), maxlevel = _se_maxlevel(st),
