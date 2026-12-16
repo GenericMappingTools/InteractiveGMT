@@ -1918,6 +1918,9 @@ struct Scene {
 	// "Digitize whites" traces the boundary between those two states, so it is offered only for these.
 	// Set from Julia (gmtvtk_set_mask_flag_h), the only side that sees the raster's real values.
 	std::set<std::string> maskNames;
+	// Handles that are a Streaming Earth's scaffold image (gmtvtk_set_stream_base_flag_h): never shown, so no
+	// Image row and no image tools; a Projection row instead.
+	std::set<std::string> streamBaseNames;
 	// The FILES an element is made of, keyed by the element's own name (a .vrt's sources, set by the
 	// host: gmtvtk_set_source_files_h). Scene Objects lists them under that element's group, each with
 	// a "Load file" menu.
@@ -6247,9 +6250,13 @@ static inline bool extraVisible(const ExtraObj &ex) {
 // below, is the ONE transition a layer selection goes through (the by-prop door delegates to them,
 // and so do the Scene Objects checkboxes, hide_other_grids and the session restore). Syncing HERE
 // means no caller has to remember to, which is how the handle came to sit on a stale number.
+static void streamTilesSetVisible(Scene *s, bool on);   // 89_tilestream.cpp
 static inline void rasterLayerSetVisible(Scene *s, ExtraObj &ex, bool on) {
-	if (ex.actor) ex.actor->SetVisibility(on ? 1 : 0);
-	if (ex.drape) ex.drape->SetVisibility(on ? 1 : 0);
+	// A Streaming Earth layer IS its streamed tiles: they show and hide with it; its scaffold image never shows.
+	const bool tiles = s->streamBaseNames.count(ex.name) != 0;
+	if (tiles) streamTilesSetVisible(s, on);
+	if (ex.actor) ex.actor->SetVisibility(on && !tiles ? 1 : 0);
+	if (ex.drape) ex.drape->SetVisibility(on && !tiles ? 1 : 0);
 	ex.ax.shown = on;
 	// ex.palette.show is an IMAGE's own equivalent of a grid's showBar (50_scene.cpp's group checkbox
 	// ORs it in exactly the same way: `ex.palette.n > 0 && ex.palette.show`). Left untouched here, a
@@ -6266,8 +6273,10 @@ static inline void rasterLayerSetVisible(Scene *s, ExtraObj &ex, bool on) {
 }
 static inline void baseLayerSetVisible(Scene *s, bool on) {
 	if (!s) return;
-	surfSetVisibility(s, on ? 1 : 0);
-	if (s->drape) s->drape->SetVisibility(on ? 1 : 0);
+	const bool tiles = s->streamBaseNames.count(s->surfName) || s->streamBaseNames.count(std::string());   // as rasterLayerSetVisible
+	if (tiles) streamTilesSetVisible(s, on);
+	surfSetVisibility(s, on && !tiles ? 1 : 0);
+	if (s->drape) s->drape->SetVisibility(on && !tiles ? 1 : 0);
 	s->baseAxes.shown = on;
 	// s->palette.show is the base IMAGE's legend intent, exactly as ex.palette.show is an extra's (the
 	// base image group ORs it in, 50_scene.cpp). Left on, a base image hidden by a newly adopted one
@@ -6542,6 +6551,8 @@ static double sceneZRef(Scene *s) {
 // not geography), so their POINTS are moved instead — symbolApplyZ, one line further down applyVE.
 static bool sceneHasRealGrid(Scene *s);     // 55_lineprops.cpp: a grid to stand on (not an image placeholder)
 
+static void streamGlobeSync(Scene *s, bool on);   // 89_tilestream.cpp: the streamed tiles
+
 static void sceneGlobeSync(Scene *s) {
 	if (!s) return;
 	const bool on = s->globe;
@@ -6578,6 +6589,7 @@ static void sceneGlobeSync(Scene *s) {
 	globeAttachActor(s, s->polyHandles, on, true);
 	for (auto &rr : s->rulers) globeAttachActor(s, rr.line, on, true);
 	globeAttachActor(s, s->rulerCircle, on, true);
+	streamGlobeSync(s, on);
 	// Symbol layers move their POINTS instead of wearing the filter (a glyph must not be warped), so
 	// they are brought along here rather than by globeAttachActor — same pass, same guarantee for a
 	// layer plotted after the globe went up. symbolApplyZ is a no-op for a layer already in the right

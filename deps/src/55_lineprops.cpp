@@ -1292,7 +1292,9 @@ static void rectRoiCrop(Scene *s, const LineRef &lr, const char *kind) {
 	const QString cmd = QString("InteractiveGMT._on_roi_crop(Ptr{Cvoid}(UInt(%1)),\"%2\",\"%3\")")
 							.arg((qulonglong)reinterpret_cast<uintptr_t>(s)).arg(kind).arg(rect);
 	std::vector<char> buf(1 << 12);
+	showBusyDialog("Cropping...");                 // a streamed picture is assembled from its tiles first
 	int n = g_juliaEval(s, cmd.toStdString().c_str(), buf.data(), (int)buf.size());
+	closeBusyDialog();
 	if (n < 0) sceneLogError(s, QString::fromUtf8(buf.data(), -n));         // Julia threw -> Errors tab
 }
 

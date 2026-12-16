@@ -1382,6 +1382,7 @@ static void restackStack(Scene *s, int *stackPtr, int op);
 static void openMakeMovie(Scene *s);   // 70_window.cpp, after MovieDialog
 static void cubeSliderFollow(Scene *s);   // 70_window.cpp, beside the slider it retargets
 static void volumeSlicesFollow(Scene *s, int wantTag = -1);   // 88_volume.cpp: the one slices dialog follows the active volume
+static bool streamHasDates(Scene *s);   // 89_tilestream.cpp: the window streams DATED imagery (Google, Esri)
 
 static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 	const bool base = idx < 0;
@@ -1429,10 +1430,11 @@ static void imageHandleMenu(Scene *s, int idx, const QPoint &g) {
 	// which opens them — or brings back a parked/hidden one — for the displayed image.
 	// Same "Image > Show Histogram" the menu bar opens, on THIS handle's image (the menu-bar entry
 	// has to guess which image is displayed; here the handle already says which one).
-	QAction *aHisto = g_showImageHisto ? m.addAction("Show Histogram") : nullptr;
+	const bool se = flagged(s->streamBaseNames);    // a Streaming Earth's scaffold: no image tools
+	QAction *aHisto = (g_showImageHisto && !se) ? m.addAction("Show Histogram") : nullptr;
 	// Same "Image > Image Enhance > 1 - Indexed and RGB" dialog, on THIS handle's image.
-	QAction *aEnhance = g_enhanceReopen ? m.addAction("Image Enhance") : nullptr;
-	QAction *aResize = g_showImageResize ? m.addAction("Image resize…") : nullptr;
+	QAction *aEnhance = (g_enhanceReopen && !se) ? m.addAction("Image Enhance") : nullptr;
+	QAction *aResize = (g_showImageResize && !se) ? m.addAction("Image resize…") : nullptr;
 	// A MASK (two states, 0/1 — a tsunami file's inundation footprint, a beach) can be DIGITIZED: the
 	// outline of its whites, as vector geometry. Offered only for a handle Julia flagged as a mask.
 	QAction *aDigit = flagged(s->maskNames) ? m.addAction("Digitize whites") : nullptr;
@@ -3274,7 +3276,7 @@ static void rasterRenamePrompt(Scene *s, const std::string &oldName, bool base) 
 		if (!base && ex.name == oldName) ex.name = nw;
 		if (ex.owner == oldName) ex.owner = nw;
 	}
-	for (std::set<std::string> *st : { &s->imgHasOrig, &s->specCubeNames, &s->imgRGB, &s->maskNames })
+	for (std::set<std::string> *st : { &s->imgHasOrig, &s->specCubeNames, &s->imgRGB, &s->maskNames, &s->streamBaseNames })
 		if (st->erase(oldName)) st->insert(nw);
 	for (auto *mp : { &s->srcFiles, &s->srcBands, &s->srcTables }) {
 		auto it = mp->find(oldName);
@@ -3440,6 +3442,39 @@ static void rebuildSceneObjects(Scene *s) {
 		// boxes too (a slice, a sync, a group's cascade). In place — objRowsAboveFollow — never a rebuild.
 		QTreeWidget *t = tree;
 		QObject::connect(cb, &QCheckBox::clicked, [s, t, item](bool) { objRowsAboveFollow(s, t, item); cubeSliderFollow(s); });
+	};
+
+	// A Streaming Earth's own rows under its group, with no box (the group's cascade must never flip them): its
+	// PROJECTION (a click switches orthographic globe <-> Cartesian flat map through the toolbar's sceneSetViewMode)
+	// and, for dated imagery, its CAPTURE DATES — the one layer slider over the dates under the view.
+	auto plainRow = [&](const QString &label, const QString &tip, std::function<void(const QPoint&)> onClick) {
+		QWidget *row = new QWidget(tree);
+		QHBoxLayout *h = new QHBoxLayout(row);
+		h->setContentsMargins(0, 1, 0, 1);
+		h->setSpacing(5);
+		h->addSpacing(row->style()->pixelMetric(QStyle::PM_IndicatorWidth));
+		QLabel *icon = new QLabel(row); icon->setPixmap(makeObjectIcon(IC_Circle));
+		ClickableLabel *text = new ClickableLabel(label, row);
+		text->setCursor(Qt::PointingHandCursor);
+		text->setToolTip(tip);
+		text->onClick = onClick;
+		h->addWidget(icon, 0);
+		h->addWidget(text, 1);
+		QTreeWidgetItem *item = new QTreeWidgetItem();
+		if (curParent) curParent->addChild(item); else tree->addTopLevelItem(item);
+		tree->setItemWidget(item, 0, row);
+	};
+	auto streamProjRow = [&](const std::string &nm) {
+		plainRow(s->cube ? "Projection: Cube" : s->globe ? "Projection: Orthographic" : "Projection: Cartesian",
+		         s->globe && !s->cube ? "Click: Cartesian (flat map)" : "Click: Orthographic (globe)",
+		         [s](const QPoint&) { sceneSetViewMode(s, s->globe && !s->cube ? IGVIEW_FLAT2D : IGVIEW_GLOBE); sceneQueueRebuildObjects(s); });
+		if (streamHasDates(s) && g_juliaCubeSlider)
+			plainRow("Capture dates…", "The capture dates of the imagery under the view, on a time slider",
+			         [s, nm](const QPoint&) {
+				         showBusyDialog("Reading capture dates...");
+				         g_juliaCubeSlider(s, nm.c_str());   // THE layer slider door ("Cube layers…")
+				         closeBusyDialog();
+			         });
 	};
 
 	// beginGroupHandle / endGroup: a collapsible PARENT node that is ITSELF a full handle — its header
@@ -4116,10 +4151,16 @@ static void rebuildSceneObjects(Scene *s) {
 		        // FOLDED, like every other image and grid group. Three bands opened the same way came up
 		        // as one EXPANDED group (the first, the window's base image) and two folded ones — one
 		        // operation behaving differently for one element (SACRED_LAW.md).
-		        /*startFolded=*/true,
+		        /*startFolded=*/!(s->streamBaseNames.count(s->surfName) || s->streamBaseNames.count(std::string())),   // a Streaming Earth opens: its Projection row in sight
 		        [s]() { rasterRenamePrompt(s, s->surfName, true); });   // double-click: rename
 		// The picture is the drape AND the base surface it lies on: one element, one switch. Hiding the
 		// drape alone left the base mesh on screen in its placeholder CPT colour (a red plate).
+		if (s->streamBaseNames.count(s->surfName) || s->streamBaseNames.count(std::string())) {   // a Streaming Earth: its layer IS the streamed tiles
+			makeRow("Streamed imagery", IC_Image, s->baseAxes.shown, [s](bool on) { baseLayerSetVisible(s, on); rebuildAxisLabels(s); },
+			        nullptr, "Show / hide the streamed tiles");
+			streamProjRow(s->surfName);
+		}
+		else
 		makeRow("Image", imgIcon, imgVis,                           // Image leaf handle kept as a child
 		        [s, dp](bool on) {
 			        dp->SetVisibility(on ? 1 : 0);
@@ -4155,8 +4196,15 @@ static void rebuildSceneObjects(Scene *s) {
 			        // byte masks (LongBeach / ShortBeach) arrived expanded while its bathymetry arrived
 			        // folded — one operation behaving differently for one element type (SACRED_LAW.md).
 			        // `objExpanded` still remembers whatever the user opens afterwards.
-			        /*startFolded=*/true,
+			        /*startFolded=*/!s->streamBaseNames.count(ex.name),   // a Streaming Earth opens: its Projection row in sight
 			        [s, en = ex.name]() { rasterRenamePrompt(s, en, false); });   // double-click: rename
+			if (s->streamBaseNames.count(ex.name)) {                           // a Streaming Earth: its layer IS the streamed tiles
+				makeRow("Streamed imagery", IC_Image, ex.ax.shown,
+				        [s, en = ex.name](bool on) { for (auto &e2 : s->extras) if (e2.name == en) rasterLayerSetVisible(s, e2, on); rebuildAxisLabels(s); },
+				        nullptr, "Show / hide the streamed tiles");
+				streamProjRow(ex.name);
+			}
+			else
 			makeRow("Image", imgIcon, a && a->GetVisibility() != 0,    // Image leaf handle kept as a child
 			        [a](bool on) { if (a) a->SetVisibility(on ? 1 : 0); },
 			        [s, a](const QPoint &g) { imageObjectMenu(s, a, g); },

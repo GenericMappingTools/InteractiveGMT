@@ -1245,6 +1245,7 @@ function _on_cube_follow(scene::Ptr{Cvoid}, cname::Cstring)::Cvoid
 		ccall(_fn(:gmtvtk_cube_dock_images_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(isimg))
 		isimg || _cube_dock_saveable!(scene, c.info.path)
 		_cube_dock_inram!(scene, c)
+		_cube_dock_labels!(scene, c.info.name)
 	catch e
 		@error "Layer slider: could not follow the active element" exception=(e, catch_backtrace())
 	end
@@ -1253,6 +1254,7 @@ end
 function _on_cube_slider(scene::Ptr{Cvoid}, cname::Cstring)::Cvoid
 	try
 		name = unsafe_string(cname)
+		_se_dates_open!(scene, name) && return     # a stream's capture dates: read for the view NOW, then the slider
 		c = _cube_named(scene, name)
 		c === nothing && (@warn "Cube layers: no cube named $name"; return)
 		_CUBE_ACTIVE[scene] = c.info.name      # BEFORE the dock fires its first layer at it
@@ -1263,8 +1265,11 @@ function _on_cube_slider(scene::Ptr{Cvoid}, cname::Cstring)::Cvoid
 		ccall(_fn(:gmtvtk_cube_dock_images_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(isimg))
 		isimg || _cube_dock_saveable!(scene, c.info.path)
 		_cube_dock_inram!(scene, c)
+		_cube_dock_labels!(scene, c.info.name)
 	catch e
-		@error "Cube layers menu failed" exception=(e, catch_backtrace())
+		# The user clicked for it: the failure is put IN FRONT of them (a Google refusal of the capture dates above all)
+		_tool_failed(scene, "Layer slider", e)
+		ccall(_fn(:gmtvtk_oc_message), Cvoid, (Ptr{Cvoid}, Cstring, Cstring), scene, "Layer slider", sprint(showerror, e))
 	end
 	return
 end
@@ -1272,6 +1277,14 @@ end
 # The dock's "Load all in RAM" button tells the truth about THE CUBE IT DRIVES: "In RAM ✓" for a cube
 # that is (an HLS cube, a prescanned one), "Load all in RAM" for one that is not. Pointed at another cube,
 # the button kept the previous cube's answer.
+# The layer dialog shows the LAYERS' OWN NAMES when they have them: a stream's capture dates, an image series' dates.
+function _cube_dock_labels!(scene::Ptr{Cvoid}, name::AbstractString)
+	d = get(_SE_DATES, (scene, String(name)), nothing)
+	ser = get(_CUBE_IMAGES, (scene, String(name)), nothing)
+	noun, labels = d !== nothing ? ("Date", d.labels) : ser !== nothing ? ("Image", ser.labels) : ("", String[])
+	ccall(_fn(:gmtvtk_cube_dock_labels_h), Cvoid, (Ptr{Cvoid}, Cstring, Cstring), scene, noun, join(labels, '\n'))
+end
+
 _cube_dock_inram!(scene::Ptr{Cvoid}, c::_CubeState) =
 	ccall(_fn(:gmtvtk_cube_dock_inram_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(c.ram !== nothing))
 
@@ -1426,6 +1439,8 @@ function _cube_show_layer!(scene::Ptr{Cvoid}, name::AbstractString, layer_index:
 	info = c.info
 	# A series of IMAGES: a layer is a picture, uploaded into the same image (_cube_show_image_layer!).
 	_cube_images(scene, info) === nothing || return _cube_show_image_layer!(scene, c, Int(layer_index) + 1, layer_index, use_global)
+	# A stream's CAPTURE DATES: a layer is a date the stream switches to (_se_dates_layer!, streamearth.jl).
+	haskey(_SE_DATES, (scene, info.name)) && return _se_dates_layer!(scene, c, Int(layer_index) + 1, layer_index)
 
 	layer_i = Int(layer_index) + 1                     # 0-based (C/UI) -> 1-based (Julia)
 	layer_name = info.name                             # stable name so the grid updates in place

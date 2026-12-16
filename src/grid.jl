@@ -550,6 +550,37 @@ function _displayed_image_at(scene::Ptr{Cvoid}, x::Real, y::Real)
 	return I isa GMTimage ? (name, I) : ("", nothing)
 end
 
+# The IMAGERY a Streaming Earth window shows over box w/e/s/n, at the finest level it shows there, assembled by the
+# Tiles Tool's own mosaic path (`_mosaic_logged` / `_ge_mosaic`, same provider and cache): the picture itself, never
+# a screen grab. `nothing` when the window does not stream or its layer is hidden.
+function _stream_image(scene::Ptr{Cvoid}, w, e, s, n)
+	st = _se_on_screen(scene)
+	st === nothing && return nothing
+	L = 0
+	for t in values(st.shown)
+		W, E, S, N = _gs_bounds(_se_scheme(st), t...)
+		(W < e && E > w && S < n && N > s) && (L = max(L, t[1]))
+	end
+	L == 0 && return nothing
+	# NEVER COARSER THAN THE WINDOW WILL SHOW IT: the crop is then framed alone in the window, so it is cut at the
+	# level that fills the window one tile pixel per screen pixel (the level the stream itself would load for that
+	# framing), or the level that was on screen if finer. Kept within the source's finest level and 1024 tiles.
+	v = zeros(9)
+	ccall(_fn(:gmtvtk_stream_view_h), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), scene, v)
+	my(l) = log(tand(45 + clamp(l, -85.05, 85.05) / 2))
+	Lfit = max(ceil(Int, log2(max(v[5], 1) * 360 / (256 * (e - w)))),
+	           ceil(Int, log2(max(v[6], 1) * 2pi / (256 * max(my(n) - my(s), 1e-9)))))
+	L = min(max(L, Lfit), _se_maxlevel(st))
+	while L > 1 && ((e - w) / 360 * 2^L + 1) * ((my(n) - my(s)) / 2pi * 2^L + 1) > 1024
+		L -= 1
+	end
+	_se_src(st) === :gehist && return first(_ge_mosaic(C_NULL, w, e, s, n, L, st.date, st.root))
+	src = _se_src(st)
+	kw = Dict{Symbol,Any}(:zoom => L, :cache => st.root,   # the stream's own cache: one set of files
+	                      :provider => _tiles_provider(src === :gsat ? "Google" : src === :bing ? "Bing" : src === :osm ? "OSM" : "Wayback:$(st.rel)"))
+	return _mosaic_logged(scene, C_NULL, [w, e], [s, n], kw)
+end
+
 function _on_roi_crop(scene::Ptr{Cvoid}, kind::String, rectstr::String)::Cvoid
 	k = ""
 	try
@@ -577,7 +608,10 @@ function _on_roi_crop(scene::Ptr{Cvoid}, kind::String, rectstr::String)::Cvoid
 			# the hover readout gives there (seenImageAt): the image on top, never the first image the
 			# window happens to hold (a hidden one was cropped before). A grid on display there is
 			# photographed instead (`capturedFromGrid` below).
-			srcname, I = _displayed_image_at(scene, (w + e) / 2, (s + n) / 2)
+			# A streaming window shows its tiles ON TOP of everything (the stream hides the other images): they are
+			# what is displayed there, and their picture is the imagery itself (`_stream_image`).
+			I = _stream_image(scene, w, e, s, n)
+			srcname, I = I === nothing ? _displayed_image_at(scene, (w + e) / 2, (s + n) / 2) : (_SE_LAYER, I)
 			wantCoords = (k == "image_coords")
 			# No separate bitmap image in this window (e.g. a pure grid, no draped/dropped image) ->
 			# capture the rendered grid itself instead of erroring. See `_capture_rect_image`.
@@ -592,6 +626,7 @@ function _on_roi_crop(scene::Ptr{Cvoid}, kind::String, rectstr::String)::Cvoid
 			# grid) is not a case at all any more — which is the point of there being one function.
 			# The margin images keep so their tick labels stay on screen comes from the data type too.
 			_adopt_derived!(scene, newname, Ic)
+			ccall(_fn(:gmtvtk_set_view_mode_h), Cint, (Ptr{Cvoid}, Cint), scene, Cint(1))   # a cropped image is ALWAYS Cartesian (flat map)
 		else
 			error("Roi Crop: unknown kind '$k'")
 		end

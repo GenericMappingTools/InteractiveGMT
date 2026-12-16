@@ -57,6 +57,7 @@ end
 const _SE_STATES = Dict{Ptr{Cvoid}, _se_state}()
 
 _se_key(L::Int, row::Int, col::Int) = string(L, "/", row, "/", col)
+const _SE_LAYER = "Streaming Earth"        # the stream's own element (Scene Objects): its layer IS the tiles
 # Where the pictures come from. Google "Latest" (:ge, no date) = GOOGLE SATELLITE, mt1.google.com/vt/lyrs=s: Google's
 # default imagery, what Google Earth shows, in Web Mercator — the SAME source, cache (<root>/gs/s/<zz>/<quadkey>.jpg)
 # and fetch (GMT.jl's netFetchTile) as the Tiles Tool's Google provider (GMT.mosaic), so every tile the Tiles Tool
@@ -65,25 +66,37 @@ _se_key(L::Int, row::Int, col::Int) = string(L, "/", row, "/", col)
 _se_src(st::_se_state) = st.provider === :ge ? (st.date == 0 ? :gsat : :gehist) : st.provider
 _se_scheme(st::_se_state) = _se_src(st) === :gehist ? :plate : :mercator
 _se_maxlevel(st::_se_state) = _se_src(st) === :gehist ? 20 : _se_src(st) === :gsat ? 22 : 19
-_se_workers(st::_se_state) = _se_src(st) === :gehist ? 2 : 4
+_se_workers(st::_se_state) = _se_src(st) in (:gehist, :osm) ? 2 : 8     # OSM's tile policy: 2 connections at most
 
-_se_gsat_file(st::_se_state, L::Int, row::Int, col::Int) =
-	joinpath(st.root, "gs", "s", lpad(string(L), 2, '0'), GMT.XY2quadtree(col, row, L) * ".jpg")
+# Google satellite, Bing aerial, OpenStreetMap: the tiles GMT.mosaic fetches (imgtiles.jl getprovider), in GMT.mosaic's own
+# cache files (completeCacheName, named by quadkey), so the stream, the Tiles Tool and Crop Image share ONE set of files.
+_se_gmt(st::_se_state) = _se_src(st) in (:gsat, :bing, :osm)
+_se_gmt_code(st::_se_state) = _se_src(st) === :gsat ? ("gs", "s", "jpg") : _se_src(st) === :bing ? ("bing", "a", "jpg") : ("osm", "", "png")
+function _se_gmt_file(st::_se_state, L::Int, row::Int, col::Int)
+	code, v, ext = _se_gmt_code(st)
+	c, supp = GMT.completeCacheName(st.root, L, code; variant = v)
+	return joinpath(c * supp, GMT.XY2quadtree(col, row, L) * "." * ext)
+end
+_se_gmt_url(st::_se_state, L::Int, row::Int, col::Int) =
+	_se_src(st) === :gsat ? "https://mt1.google.com/vt/lyrs=s&x=$col&y=$row&z=$L" :
+	_se_src(st) === :bing ? "http://a0.ortho.tiles.virtualearth.net/tiles/a" * GMT.XY2quadtree(col, row, L) * "?g=244" :
+	                        "https://tile.openstreetmap.org/$L/$col/$row.png"
 
 # The picture file of tile (L, row, col) — downloaded when it is not on disk. "" = there is none.
 # Throws _ge_refused while Google's block runs (the caller stops asking).
 function _se_tile_file(st::_se_state, L::Int, row::Int, col::Int)::String
-	if _se_src(st) === :gsat
-f = _se_gsat_file(st, L, row, col)
+	if _se_gmt(st)
+f = _se_gmt_file(st, L, row, col)
 k = _se_key(L, row, col)
 q = GMT.XY2quadtree(col, row, L)
+ext = _se_gmt_code(st)[3]
 if isfile(f) && k in st.refresh
 	# Download the CURRENT picture beside the old one and swap it in only when it came: a failed download
 	# leaves the old tile, never a hole and never a half-written file in the Tiles Tool's cache.
 	tmp = mktempdir()
 	try
-		GMT.netFetchTile("https://mt1.google.com/vt/lyrs=s&x=$col&y=$row&z=$L", tmp, q, "jpg", 0)
-		nf = joinpath(tmp, q * ".jpg")
+		GMT.netFetchTile(_se_gmt_url(st, L, row, col), tmp, q, ext, 0)
+		nf = joinpath(tmp, q * "." * ext)
 		isfile(nf) && mv(nf, f; force = true)
 	finally
 		rm(tmp; recursive = true, force = true)
@@ -91,7 +104,7 @@ if isfile(f) && k in st.refresh
 	return f
 end
 isfile(f) && return f
-GMT.netFetchTile("https://mt1.google.com/vt/lyrs=s&x=$col&y=$row&z=$L", dirname(f), GMT.XY2quadtree(col, row, L), "jpg", 0)
+GMT.netFetchTile(_se_gmt_url(st, L, row, col), dirname(f), q, ext, 0)
 		return isfile(f) ? f : ""
 	end
 	if st.provider === :esri
@@ -121,8 +134,10 @@ GMT.netFetchTile("https://mt1.google.com/vt/lyrs=s&x=$col&y=$row&z=$L", dirname(
 	return ""
 end
 
+# The Tiles Tool's own Wayback file of the tile (`_wb_dirs`' VIEW dir, named by quadkey, as GMT.mosaic reads it): the
+# stream and a mosaic (Crop Image, the Tiles Tool) share ONE set of files, never two copies of a tile.
 _se_esri_file(st::_se_state, L::Int, row::Int, col::Int) =
-	joinpath(st.root, "stream", "esri_$(st.rel)", string(L), "$(row)_$(col).jpg")
+	joinpath(_wb_dirs(st.root, L, st.rel)[1], GMT.XY2quadtree(col, row, L) * ".jpg")
 
 # ---- DISK FIRST: a tile already on disk is shown at once, never queued behind the network ----------------
 # The fetch queue is paced for the NETWORK (2 at a time for Google, one start per poll), so a cached tile sent
@@ -156,8 +171,8 @@ end
 # The picture of tile (L, row, col) if it is ON DISK: its file; `nothing` = known to have no picture (so it is
 # never asked for); "" = not on disk, or not knowable without the network (the queue fetches it).
 function _se_cached(st::_se_state, L::Int, row::Int, col::Int)::Union{Nothing, String}
-	if _se_src(st) === :gsat
-		f = _se_gsat_file(st, L, row, col)
+	if _se_gmt(st)
+		f = _se_gmt_file(st, L, row, col)
 		return isfile(f) ? f : ""
 	end
 	if st.provider === :esri
@@ -249,6 +264,7 @@ function _se_fetch_one!(st::_se_state, L::Int, row::Int, col::Int)
 		st.running -= 1
 		st.dirty = true
 	end
+	get(_SE_STATES, st.scene, nothing) === st && _se_start!(st)   # the freed slot takes the next tile now (never after a stop)
 	_se_tell!(st)
 	return
 end
@@ -375,7 +391,7 @@ function _se_poll!(st::_se_state)::Bool
 		ccall(_fn(:gmtvtk_stream_sync_h), Cint, (Ptr{Cvoid},), st.scene)   # globe <-> flat map: re-seat every patch
 		st.sig = ntuple(_ -> 0.0, 8)
 	end
-	mode == 0 && return true
+	mode == 0 && (empty!(st.queue); return true)    # nothing to stream (layer hidden, unsupported view): no new downloads
 	cur = (round(v[2]; digits = 5), round(v[3]; digits = 5), round(v[4]; digits = 4), v[5], v[6], v[7],
 	       round(v[8]; digits = 3), round(v[9]; digits = 3))
 	if cur == st.cur
@@ -422,15 +438,18 @@ tiles it needs are fetched and drawn. `provider` is `:esri` (Esri World Imagery,
 (Google Earth, with capture `date` packed as `(year << 9) | (month << 5) | day`, 0 = the newest). Calling it
 again on the same window switches provider/date. Stop with `stream_stop(scene)`.
 """
-function stream_earth!(scene::Ptr{Cvoid}; provider::Symbol = :esri, date::Int = 0)
-	(provider === :esri || provider === :ge) || error("stream_earth!: provider must be :esri or :ge")
-	haskey(_SE_STATES, scene) && stream_stop(scene)
+function stream_earth!(scene::Ptr{Cvoid}; provider::Symbol = :esri, date::Int = 0, rel::Int = 0)
+	provider in (:ge, :esri, :bing, :osm) || error("stream_earth!: provider must be :ge, :esri, :bing or :osm")
+	if haskey(_SE_STATES, scene)
+		_SE_STATES[scene].provider === provider || _se_dates_drop!(scene)   # another provider: its dates are not these
+		stream_stop(scene)
+	end
 	root = _wb_cache_root("gmt")
-	rel = 0
 	if provider === :esri
-		rel = _wb_releases(root)[1].num
+		rel > 0 || (rel = _wb_releases(root)[1].num)   # 0 = the newest release
 	else
-		date == 0 || _ge_dbroot!(root)          # Latest = Google satellite: no Google Earth index needed
+		rel = 0
+		(provider === :ge && date != 0) && _ge_dbroot!(root)   # Latest = Google satellite: no Google Earth index needed
 	end
 	WANT = NamedTuple{(:level, :row, :col, :dist), Tuple{Int, Int, Int, Float64}}
 	st = _se_state(scene, provider, date, root, rel, Dict{String, String}(), Set{String}(), Set{String}(), Set{String}(),
@@ -440,8 +459,9 @@ function stream_earth!(scene::Ptr{Cvoid}; provider::Symbol = :esri, date::Int = 
 	# The streamed tiles ARE the picture now: any image already in the window (the base map, the world
 	# image `_stream_base!` laid in an empty window) rides a plane ABOVE the globe's skin and would hide
 	# them, so those images are unchecked (still in Scene Objects, one click to bring back).
-	ccall(_fn(:gmtvtk_hide_other_images), Cvoid, (Ptr{Cvoid}, Cstring), scene, "")
-	ccall(_fn(:gmtvtk_stream_active_h), Cint, (Ptr{Cvoid}, Cint), scene, Cint(1))   # double click zooms to the point
+	ccall(_fn(:gmtvtk_hide_other_images), Cvoid, (Ptr{Cvoid}, Cstring), scene, _SE_LAYER)   # its own layer (the tiles) stays
+	# double click zooms to the point; 2 = the imagery is DATED (Google, Esri): its group offers "Capture dates"
+	ccall(_fn(:gmtvtk_stream_active_h), Cint, (Ptr{Cvoid}, Cint), scene, Cint(provider in (:ge, :esri) ? 2 : 1))
 	st.timer =Timer(_ -> _se_timer_cb(st), _SE_POLL; interval = _SE_POLL)
 	return scene
 end
@@ -464,6 +484,28 @@ function stream_stop(scene::Ptr{Cvoid})
 	return
 end
 
+# The streamer of `scene` when its imagery is ON SCREEN (the window streams and its layer is not hidden), else
+# `nothing`. THE test every tool asks before treating the streamed tiles as what the window displays.
+function _se_on_screen(scene::Ptr{Cvoid})
+	st = get(_SE_STATES, scene, nothing)
+	st === nothing && return nothing
+	v = zeros(9)
+	ccall(_fn(:gmtvtk_stream_view_h), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), scene, v)
+	return v[1] == 0 ? nothing : st
+end
+
+# Info ("i") on a streaming window: what the streamed imagery IS — source, tiling, levels on screen, tiles, cache.
+function _se_info(st::_se_state)::String
+	src = _se_src(st)
+	lv = isempty(st.shown) ? "none yet" : (l = extrema(t[1] for t in values(st.shown)); l[1] == l[2] ? string(l[1]) : "$(l[1])–$(l[2])")
+	what = src === :gsat ? "Google satellite (newest imagery)" : src === :gehist ? "Google Earth history, capture date " * _ge_datestr(st.date) :
+	       src === :esri ? "Esri World Imagery, Wayback release $(st.rel)" : src === :bing ? "Bing aerial" : "OpenStreetMap"
+	return join(["Streaming Earth", "Source:  " * what,
+	             "Tiling:  " * (_se_scheme(st) === :mercator ? "Web Mercator (EPSG:3857) quadtree" : "Google Earth plate carrée quadtree"),
+	             "Levels on screen:  $lv  (finest available: $(_se_maxlevel(st)))",
+	             "Tiles:  " * stream_status(st.scene), "Cache:  " * st.root], "\n")
+end
+
 """
     stream_status(scene) -> String
 
@@ -482,42 +524,36 @@ end
     stream_earth(; provider = :esri, date = 0, globe = true) -> scene
 
 Open a window on the whole Earth and let it stream imagery as you zoom with the mouse wheel and turn it
-with the left button. `globe = false` starts on the flat map. The base picture under the tiles is the
-bundled world image; tiles lie on top of it as they arrive.
+with the left button. `globe = false` starts on the flat map. The window holds only a small hidden world
+image as its geographic frame; the streamed tiles are the picture.
 """
 function stream_earth(; provider::Symbol = :ge, date::Int = 0, globe::Bool = true)
-	I, W, E, S, N = _crop_etopo4(-180.0, 180.0, -90.0, 90.0)
-	_georef_image!(I, W, E, S, N)
-	I.proj4 = "+proj=longlat +datum=WGS84 +no_defs"
-	I.epsg  = 4326
-	fig = iview_image_obj(I, "Earth"; title = "i'GMT — Earth")
-	scene = fig.h
+	scene = viz().h
+	_stream_base!(scene)                          # the SAME scaffold the Tools menu lays in an empty window
 	if globe && ccall(_fn(:gmtvtk_set_view_mode_h), Cint, (Ptr{Cvoid}, Cint), scene, Cint(2)) != 1
 		@warn "stream_earth: the window would not enter Globe mode; streaming into the flat 2-D map instead"
 	end
 	return stream_earth!(scene; provider = provider, date = date)
 end
 
-# Tools > Streaming Earth (70_window.cpp): `provider` is :esri, :ge or :stop; `datestr` "yyyy-mm-dd" or "" (the
-# newest). An EMPTY window gets a new Earth window; a window that shows something streams into itself, in
+# Tools > Streaming Earth (70_window.cpp): `provider` is :ge, :esri, :bing, :osm or :stop, always the newest imagery
+# (older dates: the group's "Capture dates"). An EMPTY window gets a new Earth window; a window that shows something streams into itself, in
 # Globe if it will go there, else the flat 2-D map. Returns "ok" or throws (the menu shows the error).
 function _stream_base!(scene::Ptr{Cvoid})
-	I, W, E, S, N = _crop_etopo4(-180.0, 180.0, -90.0, 90.0)
-	_georef_image!(I, W, E, S, N)
+	# A scaffold only (frame, geography, globe mode): the tiles are the picture, so 360x180, never the 5400x2700 base map
+	I = _georef_image!(GMT.gdaltranslate(_etopo4_path(), "-outsize 360 180"), -180.0, 180.0, -90.0, 90.0)
 	I.proj4 = "+proj=longlat +datum=WGS84 +no_defs"
 	I.epsg  = 4326
-	_place_image_in_window(scene, I, "Earth"; geographic = true)
+	_place_image_in_window(scene, I, _SE_LAYER; geographic = true)
+	ccall(_fn(:gmtvtk_set_stream_base_flag_h), Cvoid, (Ptr{Cvoid}, Cstring, Cint), scene, _SE_LAYER, Cint(1))   # no Image row, no image tools, a Projection row
 	return
 end
 
-function _stream_menu(scene::Ptr{Cvoid}, provider::Symbol, datestr::AbstractString = "")
+function _stream_menu(scene::Ptr{Cvoid}, provider::Symbol)
 	if provider === :stop
 		stream_stop(scene)
 		return "stopped"
 	end
-	date = 0
-	m = match(r"^(\d{4})-(\d{1,2})-(\d{1,2})$", strip(datestr))
-	m === nothing || (date = _ge_pack(parse(Int, m[1]), parse(Int, m[2]), parse(Int, m[3])))
 	if ccall(_fn(:gmtvtk_has_surface), Cint, (Ptr{Cvoid},), scene) == 0
 		_stream_base!(scene)                      # an EMPTY window gets the world image IN ITSELF, never a new window
 	end
@@ -527,6 +563,77 @@ function _stream_menu(scene::Ptr{Cvoid}, provider::Symbol, datestr::AbstractStri
 		ccall(_fn(:gmtvtk_set_view_mode_h), Cint, (Ptr{Cvoid}, Cint), scene, Cint(2)) == 1 ||
 			@warn "Streaming Earth: this window would not enter Globe mode; streaming into its flat map"
 	end
-	stream_earth!(scene; provider = provider, date = date)
+	stream_earth!(scene; provider = provider)       # the newest imagery; older dates from the group's "Capture dates"
 	return "ok"
+end
+
+# ---- CAPTURE DATES: the dated imagery's dates as LAYERS of the one layer slider ---------------------------------
+# Google: Google Earth history's capture dates under the view, then "Latest" (Google satellite); Esri: every Wayback
+# release. Oldest first. They go through the SAME doors an image series does (_cube_load_common!, the layer dock,
+# _cube_show_layer!, Make movie's layer source): what differs is only what a layer IS — a date the stream switches to.
+const _SE_DATES = Dict{Tuple{Ptr{Cvoid}, String}, NamedTuple{(:vals, :labels), Tuple{Vector{Int}, Vector{String}}}}()
+const _SE_DOCK_OPENING = Set{Ptr{Cvoid}}()     # the dock shows layer 1 as it opens: that is no date the user picked
+
+# Open the date slider on the stream of `scene` (element `name`). false when the window does not stream dated imagery.
+function _se_dates_open!(scene::Ptr{Cvoid}, name::String)::Bool
+	st = get(_SE_STATES, scene, nothing)
+	(name == _SE_LAYER && st !== nothing && st.provider in (:ge, :esri)) || return false
+	if st.provider === :esri
+		rels = reverse(_wb_releases(st.root))
+		vals = [r.num for r in rels];  labels = ["Esri Wayback release " * r.date for r in rels]
+		cur = something(findfirst(==(st.rel), vals), length(vals))
+	else
+		isempty(st.wanted) && error("Streaming Earth: no view yet to read capture dates for")
+		b = [_gs_bounds(:mercator, w.level, w.row, w.col) for w in st.wanted]
+		W = minimum(x[1] for x in b);  E = maximum(x[2] for x in b);  S = minimum(x[3] for x in b);  N = maximum(x[4] for x in b)
+		ds = sort(_ge_dates(W, E, S, N, min(20, maximum(w.level for w in st.wanted)), "gmt"); by = d -> d.date)
+		vals = push!([d.date for d in ds], 0)
+		labels = push!(["Google Earth " * _ge_datestr(d.date) * "  ($(d.count) of $(d.total) tiles)" for d in ds], "Google latest")
+		cur = st.date == 0 ? length(vals) : something(findfirst(==(st.date), vals), length(vals))
+	end
+	n = length(vals)
+	_SE_DATES[(scene, name)] = (vals = vals, labels = labels)
+	c = _cube_load_common!(scene, "", name, false, false, n, 0.0, 1.0, false)
+	c.loaded = true
+	c.cur = (layer = cur, G = nothing, cmap = "", loc = nothing, glob = nothing, flat = true, useglob = false)
+	_finish_cube_element!(scene, name, n)
+	_CUBE_ACTIVE[scene] = name
+	push!(_SE_DOCK_OPENING, scene)
+	try
+		ccall(_fn(:gmtvtk_show_cube_layer_dialog), Cvoid, (Ptr{Cvoid}, Cstring, Cint), scene, name, Cint(n))
+	finally
+		delete!(_SE_DOCK_OPENING, scene)
+	end
+	ccall(_fn(:gmtvtk_cube_dock_images_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(1))   # no palette / netCDF save
+	ccall(_fn(:gmtvtk_cube_dock_retarget_h), Cvoid, (Ptr{Cvoid}, Cstring, Cint, Cint, Cint), scene, name, Cint(n), Cint(cur), Cint(0))
+	_mark_cube(scene, Cint(cur - 1), Cint(0))
+	_cube_dock_labels!(scene, name)                # the exact dates, listed beside the slider
+	ccall(_fn(:gmtvtk_set_title_extra_h), Cvoid, (Ptr{Cvoid}, Cstring), scene, labels[cur])
+	return true
+end
+
+# Layer `k` of the date slider: the stream switches to that date (release). The one layer door, _cube_show_layer!, sends it.
+function _se_dates_layer!(scene::Ptr{Cvoid}, c, k::Int, layer_index::Cint)::Nothing
+	scene in _SE_DOCK_OPENING && return nothing
+	d = _SE_DATES[(scene, c.info.name)]
+	st = get(_SE_STATES, scene, nothing)
+	(st === nothing || !(1 <= k <= length(d.vals))) && return nothing
+	v = d.vals[k]
+	(st.provider === :esri ? st.rel == v : st.date == v) ||
+		stream_earth!(scene; provider = st.provider, date = st.provider === :ge ? v : 0, rel = st.provider === :esri ? v : 0)
+	c.cur = (layer = k, G = nothing, cmap = "", loc = nothing, glob = nothing, flat = true, useglob = false)
+	if _cube_driven(scene, c)
+		_mark_cube(scene, layer_index, Cint(0))
+		ccall(_fn(:gmtvtk_set_title_extra_h), Cvoid, (Ptr{Cvoid}, Cstring), scene, d.labels[k])
+	end
+	return nothing
+end
+
+# Another provider: the dates of the old one go, and so does its layer registration (the slider no longer drives it).
+function _se_dates_drop!(scene::Ptr{Cvoid})
+	delete!(_SE_DATES, (scene, _SE_LAYER))
+	reg = get(_CUBES, scene, nothing)
+	reg === nothing || delete!(reg, _SE_LAYER)
+	ccall(_fn(:gmtvtk_mark_element_cube), Cvoid, (Ptr{Cvoid}, Cstring, Cint), scene, _SE_LAYER, Cint(0))
+	return
 end

@@ -238,7 +238,11 @@ function _ge_dbroot!(root::String)
 	f = joinpath(dir, "dbroot.bin")
 	if !(isfile(f) && time() - mtime(f) < 86400)
 		u = "$_GE_HOST/dbRoot.v5?db=tm&hl=en&gl=us&output=proto"
-		ok = _ge_fetch(root, u, f)
+		# A refusal (Google's block) with an index already on disk: that index serves until the block clears.
+		ok = try _ge_fetch(root, u, f) catch e
+			(e isa _ge_refused && isfile(f)) || rethrow()
+			false
+		end
 		(ok || isfile(f)) || error("Google Earth: the imagery index (dbRoot) could not be downloaded")
 	end
 	enc = _ge_pb(read(f))
@@ -500,15 +504,25 @@ function _ge_dates(W, E, S, N, L::Int, cache::String)
 	r0, r1, c0, c1 = _ge_span(W, E, S, N, L)
 	rows = r1 - r0 + 1 <= 3 ? (r0:r1) : unique(round.(Int, range(r0, r1; length = 3)))
 	cols = c1 - c0 + 1 <= 3 ? (c0:c1) : unique(round.(Int, range(c0, c1; length = 3)))
-	cnt = Dict{Int, Int}();  total = 0
+	cnt = Dict{Int, Int}();  total = 0;  refused = nothing
 	for r in rows, c in cols
-		n = _ge_node(root, _ge_path(r, c, L))
+		p = _ge_path(r, c, L)
+		# The index ALREADY ON DISK first (no request for what is known); Google only for what is not. A refusal
+		# leaves that place out, never the whole answer: the dates of every place that is known still come back.
+		n = _se_ge_node_offline(root, p)
+		if n === missing
+			n = try _ge_node(root, p) catch e
+				e isa _ge_refused || rethrow()
+				refused = e;  nothing
+			end
+		end
 		n === nothing && continue
 		total += 1
 		for d in unique(d.date for d in n.dates if d.date > _GE_MIN_DATE)
 			cnt[d] = get(cnt, d, 0) + 1
 		end
 	end
+	(total == 0 && refused !== nothing) && throw(refused)      # nothing known at all: the refusal IS the answer
 	return [(date = d, count = cnt[d], total = total) for d in sort!(collect(keys(cnt)); rev = true)]
 end
 

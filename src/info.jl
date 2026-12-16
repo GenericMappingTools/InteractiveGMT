@@ -103,6 +103,9 @@ _info_to_string(x) = sprint(show, MIME("text/plain"), x)
 # only the fallback for a window with no grid layer at all (an image).
 function _info_text(fig, mode::AbstractString)::Nothing
 	h = try _fig_handle(fig) catch; C_NULL end
+	# A streaming window shows its tiles on top of everything: they are what is on screen (_se_on_screen).
+	st = h == C_NULL ? nothing : _se_on_screen(h)
+	st === nothing || (print(_se_info(st)); return nothing)
 	# WHAT IS ON SCREEN, asked of the viewer (gmtvtk_active_element_h): the visible grid, else the
 	# topmost visible image. Asking for "the grid" first answered with a HIDDEN grid whenever the window
 	# showed only an image -- a mask just computed from a grid unchecks that grid, and Info went on

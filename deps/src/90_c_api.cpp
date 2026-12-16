@@ -5902,6 +5902,21 @@ GMTVTK_API void gmtvtk_set_mask_flag_h(void *handle, const char *name, int on) {
 	if (s->maskNames != before) sceneQueueRebuildObjects(s);
 }
 
+// Is this handle a Streaming Earth's scaffold image (src/streamearth.jl)? Such a handle is never shown, so
+// Scene Objects gives it no Image row and its menu no image tools, and a Projection row instead.
+// `name` = the handle's Scene Objects name ("" = the window's primary raster).
+GMTVTK_API void gmtvtk_set_stream_base_flag_h(void *handle, const char *name, int on) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return;
+	imageFlagSet(s, s->streamBaseNames, name ? name : "", on != 0);
+	// From now on the layer's visibility is its tiles': re-apply its current state through the one layer setter,
+	// which also takes the scaffold picture off the screen.
+	bool isPrimary = false;
+	if (ExtraObj *ex = imageExtraByName(s, name ? name : "", isPrimary)) rasterLayerSetVisible(s, *ex, ex->ax.shown);
+	else if (isPrimary) baseLayerSetVisible(s, s->baseAxes.shown);
+	sceneQueueRebuildObjects(s);
+}
+
 // The files element `name` is made of (a .vrt's sources), '\n'-separated full paths. Scene Objects
 // lists them under that element's group, each with a "Load file" menu. Empty `files` clears the list.
 GMTVTK_API void gmtvtk_set_source_files_h(void *handle, const char *name, const char *files) {
@@ -8028,6 +8043,15 @@ GMTVTK_API void gmtvtk_cube_dock_saveable_h(void *handle, int saveable) {
 // The "Load all in RAM" button states THE CUBE THE DOCK DRIVES: "In RAM ✓" (disabled) when that cube is
 // held in memory, "Load all in RAM" when it is not. Retargeted to another cube, the button used to keep
 // the previous cube's answer.
+// The layers' own names in the layer dialog (cubeDlgSetLabels, 70_window.cpp): '\n'-separated `labels`, one per
+// layer; `noun` is what a layer is ("Date"). Empty labels = plain numbered layers.
+GMTVTK_API void gmtvtk_cube_dock_labels_h(void *handle, const char *noun, const char *labels) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return;
+	QStringList l;
+	if (labels && *labels) l = QString::fromUtf8(labels).split('\n');
+	cubeDlgSetLabels(s, QString::fromUtf8(noun ? noun : ""), l);
+}
 GMTVTK_API void gmtvtk_cube_dock_inram_h(void *handle, int inram) {
 	Scene *s = static_cast<Scene*>(handle);
 	if (!sceneAlive(s) || !s->cubeDlg) return;
@@ -9837,6 +9861,7 @@ GMTVTK_API int gmtvtk_stream_view_h(void *handle, double *out) {
 	if (!out) return 0;
 	for (int i = 0; i < 9; ++i) out[i] = 0.0;
 	if (!sceneAlive(s) || !s->ren) return 0;
+	if (g_streamHidden.count(s)) return 1;           // its layer is hidden: nothing to stream (out[0] = 0)
 	vtkCamera *cam = s->ren->GetActiveCamera();
 	int *sz = s->ren->GetSize();
 	if (!cam || !sz || sz[0] < 2 || sz[1] < 2 || !cam->GetParallelProjection()) return 1;
@@ -9914,6 +9939,7 @@ GMTVTK_API int gmtvtk_stream_tile_put_h(void *handle, const char *key, const dou
 	a->SetTexture(tex);
 	a->GetProperty()->LightingOff();
 	a->PickableOff();
+	a->SetVisibility(g_streamHidden.count(s) ? 0 : 1);   // its layer's state (streamTilesSetVisible)
 	a->SetScale((s->xfac != 0.0) ? s->xfac : 1.0, 1.0, 1.0);
 	s->ren->AddActor(a);
 	auto &m = streamTilesOf(s);
@@ -9984,9 +10010,10 @@ GMTVTK_API int gmtvtk_stream_sync_h(void *handle) {
 GMTVTK_API int gmtvtk_stream_active_h(void *handle, int on) {
 	Scene *s = static_cast<Scene*>(handle);
 	if (!sceneAlive(s)) return 0;
-	if (on) g_streamActive[s] = 1;
+	if (on) g_streamActive[s] = on;          // 2 = dated imagery: the stream's group offers "Capture dates"
 	else    g_streamActive.erase(s);
 	streamMouseAttach(s, on != 0);         // the ball-drag observer (89_tilestream.cpp)
+	sceneQueueRebuildObjects(s);
 	return 1;
 }
 
@@ -17112,17 +17139,27 @@ GMTVTK_API int gmtvtk_capture_rect_rgb(void *handle, double w, double e, double 
 	const double bx0 = w * s->xfac, bx1 = e * s->xfac;                    // world/scene units (actor scale)
 	const double bz0 = s->zmin * s->zfac * s->ve, bz1 = s->zmax * s->zfac * s->ve;
 	double nx0=1e300, nx1=-1e300, ny0=1e300, ny1=-1e300;
-	for (double cx : { bx0, bx1 })
-		for (double cy : { south, north })
-			for (double cz : { bz0, bz1 }) {
-				double p[4] = { cx, cy, cz, 1.0 }, o[4];
-				M->MultiplyPoint(p, o);
-				if (o[3] != 0.0) {
-					const double ndcx = o[0]/o[3], ndcy = o[1]/o[3];
-					nx0 = std::min(nx0, ndcx); nx1 = std::max(nx1, ndcx);
-					ny0 = std::min(ny0, ndcy); ny1 = std::max(ny1, ndcy);
-				}
+	auto toNdc = [&](double cx, double cy, double cz) {
+		double p[4] = { cx, cy, cz, 1.0 }, o[4];
+		M->MultiplyPoint(p, o);
+		if (o[3] != 0.0) {
+			const double ndcx = o[0]/o[3], ndcy = o[1]/o[3];
+			nx0 = std::min(nx0, ndcx); nx1 = std::max(nx1, ndcx);
+			ny0 = std::min(ny0, ndcy); ny1 = std::max(ny1, ndcy);
+		}
+	};
+	if (s->globe)                                  // on a body the box is curved: its edges, through the body's own mapping
+		for (int i = 0; i <= 16; ++i)
+			for (int j = 0; j <= 16; ++j) {
+				if (i % 16 && j % 16) continue;
+				double P[3];
+				sceneGeoToWorld(s, w + (e - w) * i / 16.0, south + (north - south) * j / 16.0, 0.0, P);
+				toNdc(P[0], P[1], P[2]);
 			}
+	else
+		for (double cx : { bx0, bx1 })
+			for (double cy : { south, north })
+				for (double cz : { bz0, bz1 }) toNdc(cx, cy, cz);
 	auto ndcToPix = [](double n, int size) { return std::clamp(int(std::round((n*0.5+0.5) * (size-1))), 0, size-1); };
 	const int px0 = ndcToPix(nx0, dims[0]), px1 = ndcToPix(nx1, dims[0]);
 	const int py0 = ndcToPix(ny0, dims[1]), py1 = ndcToPix(ny1, dims[1]);
@@ -17238,6 +17275,7 @@ GMTVTK_API int gmtvtk_capture_rect_databaked(void *handle, double w, double e, d
 	Scene *s = static_cast<Scene*>(handle);
 	if (!sceneAlive(s) || !outRgb || !outW || !outH) return 0;
 	if (s->gridZ.empty() || s->gnx < 2 || s->gny < 2 || s->gdx == 0.0 || s->gdy == 0.0) return 0;
+	if (const ActiveGrid ag = resolveActiveGrid(s); !ag.valid || ag.tag != -1) return 0;   // only the base grid ON DISPLAY, never a hidden one (a scaffold)
 	if (!(e > w && north > south)) return 0;
 	vtkColorTransferFunction *ctf = vtkColorTransferFunction::SafeDownCast(s->surfLut);
 	if (!ctf) return 0;

@@ -78,6 +78,24 @@ static vtkSmartPointer<vtkPolyData> streamTilePatch(const double *wesn, int merc
 	return pd;
 }
 
+// Shown or hidden as their layer is (rasterLayerSetVisible / baseLayerSetVisible): every tile now, and every tile
+// put afterwards (gmtvtk_stream_tile_put_h reads the same state).
+static std::set<Scene*> g_streamHidden;
+static void streamTilesSetVisible(Scene *s, bool on) {
+	if (on) g_streamHidden.erase(s); else g_streamHidden.insert(s);
+	auto it = g_streamTiles.find(s);
+	if (it == g_streamTiles.end()) return;
+	for (auto &kv : it->second) if (kv.second.actor) kv.second.actor->SetVisibility(on ? 1 : 0);
+}
+
+// The streamed tiles in sceneGlobeSync's pass, like every other element: on and off the globe by globeAttachActor.
+static void streamGlobeSync(Scene *s, bool on) {
+	auto it = g_streamTiles.find(s);
+	if (it == g_streamTiles.end()) return;
+	for (auto &kv : it->second)
+		if (kv.second.ren == s->ren.Get()) globeAttachActor(s, kv.second.actor, on);
+}
+
 static void streamTileDrop(Scene *s, StreamTile &t) {
 	if (!t.actor) return;
 	globeAttachActor(s, t.actor, false);
@@ -95,7 +113,8 @@ static void streamTileDrop(Scene *s, StreamTile &t) {
 // view ray meets the sphere of radius globeR (the skin the tiles lie on); on the flat map the pointer's
 // world point at the focal depth. Streaming windows are marked by the host (gmtvtk_stream_active_h); a window
 // that is not marked is never touched, so every other window keeps exactly the behaviour it had.
-static std::map<Scene*, int> g_streamActive;       // Scene* -> 1 while the host streams into it
+static std::map<Scene*, int> g_streamActive;       // Scene* -> 1 while the host streams into it, 2 = DATED imagery (Google, Esri)
+static bool streamHasDates(Scene *s) { auto it = g_streamActive.find(s); return it != g_streamActive.end() && it->second == 2; }
 static std::map<Scene*, int> g_streamAnimGen;      // Scene* -> animation generation (a new gesture cancels the old)
 
 static bool streamPick(Scene *s, double dx, double dy, double P[3]) {

@@ -30051,6 +30051,27 @@ static void cubeSliderFollow(Scene *s) {
 
 // Point the open slider at the layered element `name` (n layers) at ITS layer `cur` (1-based) and colour
 // choice, WITHOUT firing: the element is already showing that layer. Called by Julia's follow.
+// THE LAYERS' OWN NAMES in the layer dialog (a stream's capture dates, an image series' dates): a list beside the
+// slider, in step with it both ways, and the dialog says what a layer IS (`noun`: "Date"). Empty = plain layers.
+static void cubeDlgSetLabels(Scene *s, const QString &noun, const QStringList &labels) {
+	if (!sceneAlive(s) || !s->cubeDlg) return;
+	QWidget *bar   = qobject_cast<QWidget *>(s->cubeDlg->property("layerBar").value<QObject *>());
+	QObject *ctrls = bar ? static_cast<QObject *>(bar) : static_cast<QObject *>(s->cubeDlg);
+	auto *cmb = ctrls->findChild<QComboBox *>("layerNames");
+	auto *sb  = ctrls->findChild<QScrollBar *>("layerScrollBar");
+	auto *no  = s->cubeDlg->findChild<QLabel *>("layerNoLabel");
+	if (!cmb) return;
+	{
+		const QSignalBlocker b(cmb);
+		cmb->clear();
+		cmb->addItems(labels);
+		if (sb && !labels.isEmpty()) cmb->setCurrentIndex(std::clamp(sb->value() - 1, 0, (int)labels.size() - 1));
+	}
+	cmb->setVisible(!labels.isEmpty());
+	const bool named = !labels.isEmpty() && !noun.isEmpty();
+	if (no) no->setText(named ? noun + " " : QString("Layer "));
+	if (named) s->cubeDlg->setWindowTitle(QString("%1  (%2 %3s)").arg(QString::fromStdString(s->cubeTarget)).arg(labels.size()).arg(noun.toLower()));
+}
 static void cubeDlgRetarget(Scene *s, const QString &name, int n, int cur, bool useGlobal) {
 	if (!sceneAlive(s) || !s->cubeDlg || n <= 0) return;
 	QWidget *bar   = qobject_cast<QWidget *>(s->cubeDlg->property("layerBar").value<QObject *>());
@@ -30065,6 +30086,7 @@ static void cubeDlgRetarget(Scene *s, const QString &name, int n, int cur, bool 
 	for (QWidget *w : std::initializer_list<QWidget *>{ sb, spn, chk }) if (w) w->blockSignals(false);
 	s->cubeDlg->setWindowTitle(QString("%1  (%2 layers)").arg(name).arg(n));
 	s->cubeTarget = name.toStdString();
+	cubeDlgSetLabels(s, QString(), {});     // another element: its names, if any, come from the host
 	s->cubeVisPrev = cubeVisibleElements(s);
 	if (s->win) s->win->statusBar()->showMessage(QString("Layer slider now drives %1").arg(name), 5000);
 }
@@ -30092,6 +30114,7 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 		for (QWidget *w : std::initializer_list<QWidget *>{ sb, spn, chk }) if (w) w->blockSignals(false);
 		if (lbl) lbl->setText(QString("3D Cube: %1 (%2 layers)").arg(cubeName).arg(nLayers));
 		s->cubeDlg->setWindowTitle(QString("%1  (%2 layers)").arg(cubeName).arg(nLayers));
+		cubeDlgSetLabels(s, QString(), {});   // the new element's names, if any, come from the host
 		unparkTool(s, s->cubeDlg);        // a re-drop brings it back on screen, so it is not parked
 		s->cubeVisPrev = cubeVisibleElements(s);
 		// The "Load all in RAM" button is set for this cube by Julia (gmtvtk_cube_dock_inram_h); until
@@ -30154,6 +30177,17 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 	if (lbl) lbl->setText(QString("3D Cube: %1 (%2 layers)").arg(cubeName).arg(nLayers));
 	sb->setRange(1, nLayers);  sb->setValue(1);
 	spn->setRange(1, nLayers); spn->setValue(1);
+	// The layers' own names (cubeDlgSetLabels), under the slider; hidden until the host gives some. Connected FIRST,
+	// so the status message `fire` writes already reads the new name.
+	auto *cmb = new QComboBox(content);
+	cmb->setObjectName("layerNames");
+	cmb->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+	cmb->hide();
+	if (auto *g = content->findChild<QGridLayout *>("controlsGrid")) g->addWidget(cmb, 2, 0, 1, -1);
+	QObject::connect(sb, &QScrollBar::valueChanged, cmb, [cmb](int v) {
+		if (v >= 1 && v <= cmb->count()) { const QSignalBlocker b(cmb); cmb->setCurrentIndex(v - 1); }
+	});
+	QObject::connect(cmb, QOverload<int>::of(&QComboBox::activated), sb, [sb](int i) { sb->setValue(i + 1); });
 
 	// A WINDOW OF ITS OWN, and the only place it may be put away is Scene Objects. It used to be a
 	// QDockWidget that could be dragged into any dock area of the viewer — so it could end up glued to
@@ -30181,7 +30215,17 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 		             dock->setWindowState(dock->windowState() & ~Qt::WindowMinimized);
 		             dock->showNormal();  dock->raise();  dock->activateWindow();
 		         },
-		         nullptr);
+		         // Show / Delete, as every parked tool's row offers (MovieDialog::parkedMenu). Delete really closes it:
+		         // the destroyed connections below drop the row and s->cubeDlg.
+		         [s, dock](const QPoint &g) {
+		             QMenu m;
+		             QAction *aShow = m.addAction("Show");
+		             m.addSeparator();
+		             QAction *aDel = m.addAction("Delete");
+		             QAction *pick = m.exec(g);
+		             if (pick == aShow) { unparkTool(s, dock); dock->showNormal(); dock->raise(); dock->activateWindow(); }
+		             else if (pick == aDel) { unparkTool(s, dock); dock->deleteLater(); }
+		         });
 	};
 	parkOnMinimise(dock, parkCube);
 	// The X PARKS it too, it never deletes it: the cube stays loaded, so its selector must stay
@@ -30220,9 +30264,10 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 	// it does "nothing" only because the widget flips instantly; this message makes the actual work
 	// (recolour + colorbar retarget) visible. sb/chk captured by value (raw pointers valid for the
 	// dock's life; the connections that call this live on the widgets themselves).
-	auto fire = [s, sb, chk]() {
+	auto fire = [s, sb, chk, cmb]() {
 		if (s->win)
-			s->win->statusBar()->showMessage(chk->isHidden()          // a series of pictures: no colour scale
+			s->win->statusBar()->showMessage(cmb->count() > 0 ? cmb->currentText()   // the layer's own name (a date)
+				: chk->isHidden()          // a series of pictures: no colour scale
 				? QString("Layer %1").arg(sb->value())
 				: QString("Cube layer %1  —  colour scale: %2")
 					.arg(sb->value())
@@ -30360,10 +30405,11 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 		auto barAct    = std::make_shared<QPointer<QAction>>();
 		QPointer<QDialog> dlgP(dock);
 
-		auto toDialog = [s, dlgP, sb, spn, grid, spacerAct, barAct]() {
+		auto toDialog = [s, dlgP, sb, spn, cmb, grid, spacerAct, barAct]() {
 			if (!dlgP) return;
 			grid->addWidget(sb,  1, 0);         // back to the .ui's own cells (re-parents them)
 			grid->addWidget(spn, 1, 1);
+			grid->addWidget(cmb, 2, 0, 1, -1);
 			sb->setMinimumWidth(0);
 			dlgP->setProperty("layerBar", QVariant::fromValue<QObject *>(nullptr));
 			// deleteLater: this runs inside the bar's own button click, which must not delete itself.
@@ -30375,7 +30421,7 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 			dlgP->showNormal();  dlgP->raise();  dlgP->activateWindow();
 		};
 
-		QObject::connect(toBarBtn, &QToolButton::clicked, dock, [s, dock, sb, spn, spacerAct, barAct, toDialog]() {
+		QObject::connect(toBarBtn, &QToolButton::clicked, dock, [s, dock, sb, spn, cmb, spacerAct, barAct, toDialog]() {
 			if (!sceneAlive(s) || !s->win || *barAct) return;
 			QToolBar *tb = s->win->findChild<QToolBar *>("mainToolBar");
 			if (!tb) return;
@@ -30389,6 +30435,7 @@ static void showCubeLayerDialog(Scene *s, const QString &cubeName, int nLayers) 
 			sb->setMinimumWidth(220);
 			h->addWidget(sb);                  // re-parents them out of the dialog
 			h->addWidget(spn);
+			h->addWidget(cmb);                 // the layers' names travel with them (hidden when there are none)
 			auto *back = new QToolButton(bar);
 			back->setAutoRaise(true);
 			back->setIcon(bar->style()->standardIcon(QStyle::SP_TitleBarNormalButton));
@@ -36146,24 +36193,15 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	// An EMPTY window gets a new Earth window; a window that already shows something streams into itself.
 	{
 		QMenu *mStream = mTools->addMenu("Streaming Earth");
-		auto streamRun = [win, s](const char *call, bool askDate) {
-			QString date;
-			if (askDate) {
-				bool ok = false;
-				date = QInputDialog::getText(win, "Google Earth capture date",
-				           "Capture date (yyyy-mm-dd); leave empty for the newest picture:",
-				           QLineEdit::Normal, QString(), &ok);
-				if (!ok) return;
-				QString clean;
-				for (const QChar &c : date) if (c.isDigit() || c == QChar('-')) clean += c;
-				date = clean;
-			}
+		// The newest imagery of each source. Older capture dates (Google, Esri) are on the stream's own group in Scene
+		// Objects ("Capture dates"), read for the view on a time slider: a date nobody can know is never typed in.
+		auto streamRun = [win, s](const char *call) {
 			if (!g_juliaEval) {
 				QMessageBox::warning(win, "Streaming Earth", "The Julia side is not connected.");
 				return;
 			}
-			const QString code = QString("Main.InteractiveGMT._stream_menu(Ptr{Cvoid}(UInt(%1)), %2, \"%3\")")
-			                         .arg((qulonglong)(quintptr)s).arg(QString::fromLatin1(call)).arg(date);
+			const QString code = QString("Main.InteractiveGMT._stream_menu(Ptr{Cvoid}(UInt(%1)), %2)")
+			                         .arg((qulonglong)(quintptr)s).arg(QString::fromLatin1(call));
 			QApplication::setOverrideCursor(Qt::WaitCursor);
 			char buf[4096] = { 0 };
 			g_juliaEval(s, code.toUtf8().constData(), buf, (int)sizeof(buf));
@@ -36172,11 +36210,12 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 			if (out.contains("Error", Qt::CaseInsensitive))
 				QMessageBox::warning(win, "Streaming Earth", out);
 		};
-		mStream->addAction("Google Earth (newest)", [streamRun]() { streamRun(":ge", false); });
-		mStream->addAction("Google Earth (pick a capture date)…", [streamRun]() { streamRun(":ge", true); });
-		mStream->addAction("Esri World Imagery (newest)", [streamRun]() { streamRun(":esri", false); });
+		mStream->addAction("Google", [streamRun]() { streamRun(":ge"); });
+		mStream->addAction("Esri", [streamRun]() { streamRun(":esri"); });
+		mStream->addAction("Bing", [streamRun]() { streamRun(":bing"); });
+		mStream->addAction("OSM", [streamRun]() { streamRun(":osm"); });
 		mStream->addSeparator();
-		mStream->addAction("Stop streaming", [streamRun]() { streamRun(":stop", false); });
+		mStream->addAction("Stop streaming", [streamRun]() { streamRun(":stop"); });
 	}
 	// Notebook > Jupyter / Basic. Jupyter (86_notebook.cpp): a .jl file cut into `# %%` cells, run one by
 	// one through this window's Julia console door (`fig` = this window). Parks like every tool window.
