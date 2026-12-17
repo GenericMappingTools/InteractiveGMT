@@ -21948,6 +21948,24 @@ static DgtLidarDialog *openDgtDialog(QWidget *win, Scene *s, bool ortos) {
 	return w;
 }
 
+// "DGT LIDAR (Portugal)…" on a rectangle (55_lineprops.cpp): THE DGT dialog of this window, its region
+// boxes carrying the rectangle (lon/lat), shown on Main instead of opening the map. No account yet ->
+// the normal start (begin), which settles that first.
+static void rectDgtLidar(Scene *s, double w, double e, double so, double no) {
+	if (!s || !s->win) return;
+	auto it = g_dgtDlgs.find({s, false});
+	DgtLidarDialog *d = (it != g_dgtDlgs.end()) ? it->second : nullptr;
+	if (!d) {
+		d = new DgtLidarDialog(s->win, s, false);
+		if (!d->dlg) { delete d; return; }
+	}
+	d->xmin->setText(QString::number(w, 'f', 6));   d->xmax->setText(QString::number(e, 'f', 6));
+	d->ymin->setText(QString::number(so, 'f', 6));  d->ymax->setText(QString::number(no, 'f', 6));
+	if (!igmtSettings().value("dgt/credsOK", false).toBool()) { d->begin(s->win); return; }
+	d->unpark();
+	if (d->tabs) d->tabs->setCurrentIndex(0);
+}
+
 // ============================================================================================
 // EMODNET (Tools menu) — the EMODnet Bathymetry DTM over a region DRAWN on a map, instead of over
 // EMODnet's own download tiles. ONE dialog: the etopo world image (the Tiles Tool's basemap) showing

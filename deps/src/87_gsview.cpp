@@ -697,6 +697,7 @@ static GsView *buildGsView(const char *title) {
 		delete v;
 	});
 	v->root->show();
+	splashDropOnShow();   // `iGMT file.ps`: this window IS the launch, so the launcher's splash goes with it
 	return v;
 }
 

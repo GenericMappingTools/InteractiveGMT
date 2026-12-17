@@ -1005,7 +1005,7 @@ struct ImgDN {
 	bool at(double x, double y, QString &out) const {
 		if (!p || nx <= 0 || ny <= 0 || nb <= 0 || x1 == x0 || y1 == y0) return false;
 		const double fx = (x - std::min(x0, x1)) / std::abs(x1 - x0), fy = (y - std::min(y0, y1)) / std::abs(y1 - y0);
-		if (fx < 0.0 || fx > 1.0 || fy < 0.0 || fy > 1.0) return false;
+		if (!(fx >= 0.0 && fx <= 1.0 && fy >= 0.0 && fy <= 1.0)) return false;
 		const int ix = std::min(nx - 1, (int)(fx * nx)), iy = std::min(ny - 1, (int)(fy * ny));
 		out.clear();
 		for (int b = 0; b < nb; ++b) {
@@ -7330,7 +7330,7 @@ static double sampleGrid(const float *Z, int nx, int ny, double gx0, double gx1,
 	if (dx == 0.0 || dy == 0.0)
 		return std::numeric_limits<double>::quiet_NaN();
 	const double fx = (x - gx0) / dx, fy = (y - gy0) / dy;
-	if (fx < 0.0 || fy < 0.0 || fx > nx - 1 || fy > ny - 1)
+	if (!(fx >= 0.0 && fy >= 0.0 && fx <= nx - 1 && fy <= ny - 1))   // negated: a NaN coord must fail too
 		return std::numeric_limits<double>::quiet_NaN();
 	const int i0 = std::min((int)fx, nx - 2), j0 = std::min((int)fy, ny - 2);
 	const double tx = fx - i0, ty = fy - j0;

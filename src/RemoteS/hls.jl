@@ -232,7 +232,40 @@ end
 # them to its curl, which on Windows opens a file by its ANSI name, so C:\Users\João\.netrc is a file it
 # never finds — no login is sent and every open fails, while Julia (wide-character paths) reads the same
 # file fine. `gdaldiag.jl` reports the path exactly as handed over.
+#
+# GDAL's curl does not read every .netrc the way Julia's does: a password that STARTS with '#' is a comment
+# to it (empty password -> URS answers 401, "Authentication problem" in the GDAL log), while Julia's curl
+# keeps it (verified 2026-12-17 with a local server echoing the Basic header). So the URS login is made
+# here, with the credentials `_rs_netrc_get` parsed, and the session cookie goes into the file GDAL reads:
+# GDAL's request to URS then carries the session and the .netrc is never needed.
+const _HLS_URS_PROBE = "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/HLSL30.020/probe.tif"
+const _HLS_URS_LOCK = ReentrantLock()
+const _HLS_URS_T = Ref(0.0)
+function _hls_prime_urs(ck::String)
+	lock(_HLS_URS_LOCK) do
+		time() - _HLS_URS_T[] < 3600 && return
+		u, p = InteractiveGMT._rs_netrc_get(InteractiveGMT._rs_netrc_path(), InteractiveGMT._RS_URS)
+		(isempty(u) || isempty(p)) && return
+		try
+			D = InteractiveGMT.Downloads;  C = D.Curl
+			req(url, auth) = (dl = D.Downloader();
+				dl.easy_hook = (easy, info) -> (C.setopt(easy, C.CURLOPT_COOKIEFILE, ck); C.setopt(easy, C.CURLOPT_COOKIEJAR, ck);
+				                                C.setopt(easy, C.CURLOPT_FOLLOWLOCATION, 0);
+				                                auth && (C.setopt(easy, C.CURLOPT_HTTPAUTH, Clong(~(1 << 2))); C.setopt(easy, C.CURLOPT_USERPWD, u * ":" * p)));
+				D.request(url; output = devnull, timeout = 30, throw = false, downloader = dl))
+			r = req(_HLS_URS_PROBE, false)               # LP DAAC answers with the URS login address (state included)
+			k = findfirst(h -> lowercase(h.first) == "location" && startswith(h.second, "https://urs.earthdata.nasa.gov/"), r.headers)
+			k === nothing && return
+			r = req(r.headers[k].second, true)           # the login, with the credentials as parsed HERE
+			r.status in (302, 303) && (_HLS_URS_T[] = time())
+		catch
+		end
+	end
+	return
+end
+
 function _hls_gdal_opts()::Vector{Pair{String,String}}
+	_hls_prime_urs(joinpath(homedir(), ".urs_cookies"))
 	ck = InteractiveGMT._gmt_safe_path(joinpath(homedir(), ".urs_cookies"); quoted = false)
 	return ["GDAL_HTTP_NETRC" => "YES",
 	        "GDAL_HTTP_NETRC_FILE" => InteractiveGMT._gmt_safe_path(InteractiveGMT._rs_netrc_path(); quoted = false),

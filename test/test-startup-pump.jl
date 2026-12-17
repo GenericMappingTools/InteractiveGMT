@@ -39,8 +39,8 @@
 	#    box), NOT something the loop controls. The failure mode being guarded against is the WHOLE
 	#    block unpumped, which measured ~0.86 s, so the bound sits below that and above the compile
 	#    cost. The structural guard is assertion 1 (one pump per registration); this one only has to
-	#    catch "nothing was pumped at all".
-	@test IG._CB_MAXGAP[] < 0.8
+	#    catch "nothing was pumped at all". It is therefore asserted on the WARM second run below, never on
+	#    this first one: its gap is compile time, which six parallel shards stretched to 3.3 s (2026-12-17).
 
 	# The instrumentation must reset per run, or a second call would report a stale maximum.
 	IG._CB_DONE[] = false

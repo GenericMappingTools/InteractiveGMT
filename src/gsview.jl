@@ -20,8 +20,25 @@ function _gsv_open(title::String)::Ptr{Cvoid}
 	ccall(_fn(:gmtvtk_gsview_set_lib), Cvoid, (Cstring,), String(GMT.gslib))
 	h = ccall(_fn(:gmtvtk_gsview_open), Ptr{Cvoid}, (Cstring,), title)
 	h == C_NULL && error("gsview: the viewer could not be opened")
-	_start_pump()
+	_gsv_pump()
 	return h
+end
+
+# The Qt pump for a process that has shown NOTHING but PostScript so far (`iGMT file.ps`): the viewer needs
+# only the console callback (its "Save as…" converts through Julia), not the ~60 menu/tool registrations
+# `_start_pump` makes for an iGMT window — measured 1.0 s of the first open. Once an iGMT window is made,
+# its own `_start_pump` -> `_ensure_callbacks` still wires everything (`_CB_DONE` is untouched here).
+function _gsv_pump()
+	_PUMP[] === nothing || return
+	_CB_DONE[] && return _start_pump()
+	_register_console_eval()
+	_PUMP[] = Timer(0.0; interval=0.02) do t
+		n = ccall(_fn(:gmtvtk_process_events), Cint, ())
+		if n <= 0
+			close(t); _PUMP[] = nothing
+		end
+	end
+	return
 end
 
 # Hand the whole program over (replaces what the viewer had) and render it.

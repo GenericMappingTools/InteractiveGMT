@@ -286,6 +286,10 @@ static void streamMouseCB(vtkObject *caller, unsigned long eid, void *client, vo
 		if (rwi->GetControlKey()) return;
 		if (s->polyDragVert >= 0 || s->textDrag >= 0 || s->barDragging || s->mecaDrag >= 0 || s->symLayerDrag >= 0 ||
 		    (s->polyMode && (s->polyDrawing || s->polyShape == Scene::SH_Text))) return;
+		// This observer sees the press BEFORE the window's own handlers: a press on a vertex handle in edit
+		// mode, a beachball, an armed symbol or a profile marker is that element's drag, never the globe's.
+		if ((s->polyEdit >= 0 && polyHitHandle(s, x, y, 10.0) >= 0) || mecaHitAt(s, x, y) >= 0 ||
+		    (s->symArmed >= 0 && symHitHandle(s, x, y, 16.0)) || profMarkHit(s, x, y)) return;
 		double P[3];
 		if (!streamPick(s, x, y, P)) return;                  // the press is over the sky: not a globe drag
 		m->drag = true;  m->lastX = x;  m->lastY = y;         // the press itself runs on, untouched

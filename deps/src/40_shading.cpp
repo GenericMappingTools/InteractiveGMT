@@ -128,7 +128,7 @@ static inline double externShadeAt(const ExternShade &e, double x, double y) {
 	const double dx = (e.x1 - e.x0) / (nx - 1), dy = (e.y1 - e.y0) / (ny - 1);
 	if (dx == 0.0 || dy == 0.0) return std::numeric_limits<double>::quiet_NaN();
 	const double fx = (x - e.x0) / dx, fy = (y - e.y0) / dy;
-	if (fx < 0.0 || fy < 0.0 || fx > nx - 1 || fy > ny - 1) return std::numeric_limits<double>::quiet_NaN();
+	if (!(fx >= 0.0 && fy >= 0.0 && fx <= nx - 1 && fy <= ny - 1)) return std::numeric_limits<double>::quiet_NaN();
 	const int i0 = std::min((int)fx, nx - 2), j0 = std::min((int)fy, ny - 2);
 	const double tx = fx - i0, ty = fy - j0;
 	const int8_t *q = e.inten.data();

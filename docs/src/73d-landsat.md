@@ -73,7 +73,8 @@ floating pictures.
 
 The bands are stored as USGS delivers them, in digital numbers:
 
-* Level-2 reflectance = DN x 0.0000275 - 0.2
+* Level-2 reflectance = DN x 0.0000275 - 0.2, valid for DN > 0 only: DN = 0 is no-data (it would give -0.2)
+  and saturated pixels exceed 1. *Landsat calibration* sets those to NaN; use it rather than the bare formula.
 * Level-2 surface temperature (kelvin) = DN x 0.00341802 + 149
 * Level-1: the MTL file of the scene has the factors to radiance and reflectance.
 

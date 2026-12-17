@@ -91,6 +91,12 @@ superfície é
 
     reflectância = código × 0.0000275 − 0.2
 
+mas **só para os códigos válidos**. O código 0 marca os pixels sem dados (fora da cena): a fórmula dá-lhes
+−0.2, e é por isso que o mínimo de uma banda convertida à mão é −0.2. Os pixels saturados ou com
+retrieval mau passam de 1 (o máximo pode chegar a 1.3). A ferramenta *Landsat calibration* (abaixo)
+trata disto: os pixels sem dados e os valores fora de [−0.02, 1] ficam NaN, e os pequenos negativos
+(água escura) passam a 0. Não aplique a fórmula à mão sem este tratamento.
+
 Calcular o NDVI diretamente sobre os códigos dá um resultado errado, porque o −0.2 não se cancela na
 razão. Nesta cena a diferença é enorme: sobre os códigos a mediana do NDVI é 0.16, só **1.6 %** dos
 pixels chegam a 0.4 e praticamente nenhum a 0.6; sobre a reflectância a mediana é 0.40, **51 %** dos

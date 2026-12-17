@@ -2135,6 +2135,7 @@ static int wants_project(const char *root)
 	return file_exists(p);
 }
 
+static int ps_only(int n, char **files);   /* defined above run() */
 #ifdef _WIN32
 static void cmd_add(char *cmd, size_t n, const char *arg)
 {
@@ -2165,7 +2166,9 @@ static int spawn_julia(const char *julia, const char *root, int nfiles, char **f
 
 	memset(&si, 0, sizeof(si));
 	si.cb = sizeof(si);
-	si.dwFlags = STARTF_USESHOWWINDOW;
+	/* PostScript only has no console to take the "minimized" start state below, so it would fall on the
+	 * viewer window itself: no show-window instruction at all for it. */
+	si.dwFlags = ps_only(nfiles, files) ? 0 : STARTF_USESHOWWINDOW;
 	/* MINIMIZED, never hidden: SW_HIDE in STARTUPINFO is inherited by the Qt window, which then
 	 * never appears. iview_app.jl hides its own console on startup, so only the viewer remains. */
 	si.wShowWindow = SW_SHOWMINNOACTIVE;
@@ -2199,8 +2202,10 @@ static int spawn_julia(const char *julia, const char *root, int nfiles, char **f
 
 	wcmd = wide(cmd);
 	wdir = wide(root);
+	/* PostScript only: no console at all, so not even the minimized julia.exe taskbar button that
+	 * iview_app.jl otherwise hides a second later (it guards GetConsoleWindow == NULL). */
 	ok = CreateProcessW(NULL, wcmd, NULL, NULL, (si.dwFlags & STARTF_USESTDHANDLES) ? TRUE : FALSE,
-	                    CREATE_NEW_CONSOLE, NULL, wdir, &si, &pi);
+	                    ps_only(nfiles, files) ? CREATE_NO_WINDOW : CREATE_NEW_CONSOLE, NULL, wdir, &si, &pi);
 	free(wcmd);
 	free(wdir);
 	if (hlog != INVALID_HANDLE_VALUE) CloseHandle(hlog);   /* the child holds its own copies */
@@ -2612,6 +2617,40 @@ static int shortcut_mode(int argc, char **argv)
 
 /* ------------------------------------------------------------------------------------- main */
 
+/* Is every file given PostScript (.ps / .eps)? Such a launch opens the PostScript viewer and nothing
+ * else: no iGMT window comes, so no iGMT splash either. */
+static int ps_only(int n, char **files)
+{
+	int i;
+	if (n < 1) return 0;
+	for (i = 0; i < n; i++) {
+		const char *e = strrchr(files[i], '.');
+		if (!e) return 0;
+#ifdef _WIN32
+		if (_stricmp(e, ".ps") != 0 && _stricmp(e, ".eps") != 0) return 0;
+#else
+		if (strcasecmp(e, ".ps") != 0 && strcasecmp(e, ".eps") != 0) return 0;
+#endif
+	}
+	return 1;
+}
+
+/* What splash_run does without the picture: return when the viewer's window is up, or when startup
+ * died (g_failed, so run() reports it), or after the splash's own 180 s. */
+static void wait_quiet(void)
+{
+	int i;
+	for (i = 0; i < 3600; i++) {
+		if (file_exists(g_flag)) return;
+		if (launch_failed()) { g_failed = 1; return; }
+#ifdef _WIN32
+		Sleep(50);
+#else
+		usleep(50000);
+#endif
+	}
+}
+
 static int run(int argc, char **argv)
 {
 	char root[MAXP], julia[MAXP], bundle_root[MAXP], bundle_julia[MAXP];
@@ -2679,7 +2718,8 @@ static int run(int argc, char **argv)
 		return 1;
 	}
 
-	splash_run(root);   /* returns when the window is up - or when startup died */
+	if (ps_only(nfiles, files)) wait_quiet();   /* PostScript: the viewer alone, no iGMT splash */
+	else splash_run(root);   /* returns when the window is up - or when startup died */
 	free(files);
 	if (g_failed || launch_failed()) {
 #ifdef _WIN32

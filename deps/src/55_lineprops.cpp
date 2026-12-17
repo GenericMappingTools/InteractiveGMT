@@ -1339,6 +1339,38 @@ static void rectOceanColorRegion(Scene *s, const LineRef &lr) {
 // forward-declare pattern as faultRunDialog below). w/e/so/no are the rectangle in WINDOW units.
 static void rectRemoteDataset(Scene *s, double w, double e, double so, double no);
 
+// "DGT LIDAR (Portugal)…" on a small rectangle: the DGT dialog with the rectangle as its region
+// (defined in 70_window.cpp after DgtLidarDialog). w/e/so/no are lon/lat.
+static void rectDgtLidar(Scene *s, double w, double e, double so, double no);
+
+// Area of a lon/lat box in km2 (sphere).
+static double lonLatBoxKm2(double w, double e, double so, double no) {
+	const double d2r = 3.14159265358979323846 / 180.0, R = 6371.0088;
+	return R * R * std::fabs((e - w) * d2r) * std::fabs(std::sin(no * d2r) - std::sin(so * d2r));
+}
+
+// Is the whole lon/lat box inside MAINLAND Portugal? Coarse coastline + Spanish border outline
+// (islands and Spain excluded); all four corners must fall inside.
+static bool lonLatBoxInMainlandPT(double w, double e, double so, double no) {
+	static const double P[][2] = {
+		{-8.90, 41.90}, {-8.20, 42.17}, {-7.40, 41.90}, {-6.85, 41.99}, {-6.18, 41.58}, {-6.55, 41.30},
+		{-6.95, 41.00}, {-6.80, 40.30}, {-7.05, 39.70}, {-7.30, 39.10}, {-7.10, 38.90}, {-7.35, 38.40},
+		{-6.95, 38.15}, {-7.35, 37.85}, {-7.40, 37.15}, {-8.00, 36.95}, {-9.05, 36.95}, {-9.05, 37.45},
+		{-8.85, 38.10}, {-9.25, 38.40}, {-9.55, 38.78}, {-9.55, 39.35}, {-9.15, 39.65}, {-8.85, 40.15},
+		{-8.70, 40.65}, {-8.75, 41.20}, {-8.92, 41.80} };
+	const int n = int(sizeof(P) / sizeof(P[0]));
+	const double cx[4] = { w, e, w, e }, cy[4] = { so, so, no, no };
+	for (int k = 0; k < 4; k++) {
+		bool in = false;
+		for (int i = 0, j = n - 1; i < n; j = i++)
+			if (((P[i][1] > cy[k]) != (P[j][1] > cy[k])) &&
+			    (cx[k] < (P[j][0] - P[i][0]) * (cy[k] - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]))
+				in = !in;
+		if (!in) return false;
+	}
+	return true;
+}
+
 // Open the Vertical elastic deformation dialog for a fault line (defined in 70_window.cpp, after the
 // ElasticDialog class — this fragment is #included before it, so forward-declare it here).
 static void faultRunDialog(Scene *s, vtkActor *seedPatch = nullptr);
@@ -2409,11 +2441,24 @@ static void popupLineObjectMenu(Scene *s, const LineRef &lr, const QString &name
 				// A rectangle on a display with a KNOWN CRS names a piece of the Earth, so GMT's remote
 				// datasets can be fetched over it — the Earth regions "Dataset to bring back", with the
 				// rectangle as the region. Nothing needs to be loaded under it, only the referencing.
-				if (!isSlip && isRectShape && s->hasCRS())
-					m.addAction("GMT remote dataset over this rectangle…", [s, lr]() {
-						double rw, re, rs, rn;
-						if (lineBBox(s, lr, rw, re, rs, rn)) rectRemoteDataset(s, rw, re, rs, rn);
-					});
+				if (!isSlip && isRectShape && s->hasCRS()) {
+					// By size: the remote datasets only make sense over > 50 km2; a rectangle of
+					// <= 100 km2 inside mainland Portugal can also call the DGT LIDAR over it.
+					double gw, ge, gs, gn;
+					if (lineBBox(s, lr, gw, ge, gs, gn)) {
+						sceneToLonLat(s, gw, ge, gs, gn);
+						const double km2 = lonLatBoxKm2(gw, ge, gs, gn);
+						if (km2 > 50.0)
+							m.addAction("GMT remote dataset over this rectangle…", [s, lr]() {
+								double rw, re, rs, rn;
+								if (lineBBox(s, lr, rw, re, rs, rn)) rectRemoteDataset(s, rw, re, rs, rn);
+							});
+						if (km2 <= 100.0 && lonLatBoxInMainlandPT(gw, ge, gs, gn))
+							m.addAction("DGT LIDAR (Portugal)…", [s, gw, ge, gs, gn]() {
+								rectDgtLidar(s, gw, ge, gs, gn);
+							});
+					}
+				}
 			}
 		} else {
 			// Open lines / polylines only: length(s) + azimuth(s). Not for a SHAPENC boundary line

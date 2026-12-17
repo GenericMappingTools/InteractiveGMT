@@ -134,6 +134,12 @@ try
         # _on_drop. One shared open-file path; iview(f) (gmtvtk_view_grid) would be a second one.
         for f in ARGS
             try
+                # PostScript is a page for the PostScript viewer: straight to it, no iGMT window built
+                # (and no open-file dialog) just to hand it over.
+                if lowercase(splitext(f)[2]) in (".ps", ".eps")
+                    gsview(abspath(f))
+                    continue
+                end
                 fig = iview()         # empty launcher window
                 InteractiveGMT._on_drop(InteractiveGMT._fig_handle(fig), abspath(f))
             catch e

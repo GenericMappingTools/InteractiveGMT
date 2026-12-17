@@ -1657,6 +1657,13 @@ function _script_emit_geography(ctx::ScriptCtx, r::ElementRecipe)
 	kind == "coast"   && push!(kw, :shore => pen)
 	kind == "borders" && push!(kw, :borders => (type=typ, pen=pen))
 	kind == "rivers"  && push!(kw, :rivers => (type=typ, pen=pen))
+	if !ctx.geog		# a projected map (UTM...): the overlay is told the exact lon/lat corners + the CRS (GMT.jl's "-R...+r"), not metres as degrees
+		proj4 = _window_crs(ctx.scene).proj4
+		isempty(proj4) && (push!(ctx.notes, "coastline not exported: the window has no CRS"); return nothing)
+		x0, x1, y0, y1 = ctx.region
+		c = GMT.xy2lonlat([x0 y0; x1 y1]; s_srs = proj4)
+		push!(kw, :region_diag => (c[1, 1], c[2, 1], c[1, 2], c[2, 2]), :proj => replace(proj4, " " => "") * "+width=$(ctx.figsize)c")
+	end
 	return ScriptStep("$(r.name)  (geography, $kind)", DataBind[], :coast, nothing, kw, true)
 end
 
