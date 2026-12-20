@@ -81,10 +81,10 @@ east  = grdimage(mat2grid(permutedims(Cube.z[:, end, :])), cmap=cpt, A=true)
 
 fig = viz(Topo; cmap=:oleron)
 add!(fig, top; name="dVp at 1 km", drape=imgtop, samezscale=true)
-add_curtain!(fig, [0 38; 18 38];       image=south, zrange=(-1001000, -1000))
-add_curtain!(fig, [0 51.95; 18 51.95]; image=north, zrange=(-1001000, -1000))
-add_curtain!(fig, [0 38; 0 51.95];     image=west,  zrange=(-1001000, -1000))
-add_curtain!(fig, [18 38; 18 51.95];   image=east,  zrange=(-1001000, -1000))
+curtain!(fig, [0 38; 18 38];       image=south, zrange=(-1001000, -1000))
+curtain!(fig, [0 51.95; 18 51.95]; image=north, zrange=(-1001000, -1000))
+curtain!(fig, [0 38; 0 51.95];     image=west,  zrange=(-1001000, -1000))
+curtain!(fig, [18 38; 18 51.95];   image=east,  zrange=(-1001000, -1000))
 setvisible!(fig, "Surface", false)
 ```
 
@@ -120,7 +120,7 @@ GMG clips the volume at 3 %, which keeps the space where the anomaly is higher. 
 is the **iso-surface** at 3 %:
 
 ```julia
-add_isosurface!(fig2, Cube; level=3, color=:cyan, name="dVp = 3 %")
+isosurface!(fig2, Cube; level=3, color=:cyan, name="dVp = 3 %")
 setvisible!(fig2, "dVp at 201 km")
 ```
 
@@ -147,8 +147,8 @@ top101 = grdmath("? 0 MUL -101000 ADD", L101)
 
 fig3 = viz(Topo; cmap=:oleron)
 add!(fig3, top101; name="dVp at 101 km", drape=img101, samezscale=true)
-add_curtain!(fig3, [10 38; 10 51.95]; image=grdimage(S10, cmap=cpt, A=true),   zrange=(-1001000, -1000))
-add_curtain!(fig3, [1 39; 18 50];     image=grdimage(Sdiag, cmap=cpt, A=true), zrange=(-1001000, -1000))
+curtain!(fig3, [10 38; 10 51.95]; image=grdimage(S10, cmap=cpt, A=true),   zrange=(-1001000, -1000))
+curtain!(fig3, [1 39; 18 50];     image=grdimage(Sdiag, cmap=cpt, A=true), zrange=(-1001000, -1000))
 setvisible!(fig3, "Surface", false)
 ```
 
@@ -175,10 +175,10 @@ topS = grdmath("? 0 MUL -1000 ADD", Stop)
 
 fig4 = viz(Topo; cmap=:oleron)
 add!(fig4, topS; name="Subset top", drape=grdimage(Stop, cmap=cpt, A=true), samezscale=true)
-add_curtain!(fig4, [5.1 40.1; 12 40.1]; image=grdimage(mat2grid(permutedims(Sub.z[1, :, :])),   cmap=cpt, A=true), zrange=(-1001000, -1000))
-add_curtain!(fig4, [5.1 44.9; 12 44.9]; image=grdimage(mat2grid(permutedims(Sub.z[end, :, :])), cmap=cpt, A=true), zrange=(-1001000, -1000))
-add_curtain!(fig4, [5.1 40.1; 5.1 44.9]; image=grdimage(mat2grid(permutedims(Sub.z[:, 1, :])),  cmap=cpt, A=true), zrange=(-1001000, -1000))
-add_curtain!(fig4, [12 40.1; 12 44.9];  image=grdimage(mat2grid(permutedims(Sub.z[:, end, :])), cmap=cpt, A=true), zrange=(-1001000, -1000))
+curtain!(fig4, [5.1 40.1; 12 40.1]; image=grdimage(mat2grid(permutedims(Sub.z[1, :, :])),   cmap=cpt, A=true), zrange=(-1001000, -1000))
+curtain!(fig4, [5.1 44.9; 12 44.9]; image=grdimage(mat2grid(permutedims(Sub.z[end, :, :])), cmap=cpt, A=true), zrange=(-1001000, -1000))
+curtain!(fig4, [5.1 40.1; 5.1 44.9]; image=grdimage(mat2grid(permutedims(Sub.z[:, 1, :])),  cmap=cpt, A=true), zrange=(-1001000, -1000))
+curtain!(fig4, [12 40.1; 12 44.9];  image=grdimage(mat2grid(permutedims(Sub.z[:, end, :])), cmap=cpt, A=true), zrange=(-1001000, -1000))
 setvisible!(fig4, "Surface", false)
 ```
 

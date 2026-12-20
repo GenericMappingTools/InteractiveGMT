@@ -37,7 +37,7 @@ end
 
 @testitem "movie: public helpers present" tags=[:unit, :fast, :movie] begin
     for s in (:MovieFrame, :movie, :orbit!, :replace_grid!, :set_layer!, :nlayers,
-              :add_label!, :add_progress!, :remove_annotation!, :movie_annotations)
+              :label!, :progress!, :remove_annotation!, :movie_annotations)
         @test isdefined(InteractiveGMT, s)
     end
 end

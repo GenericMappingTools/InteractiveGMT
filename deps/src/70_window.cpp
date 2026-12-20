@@ -34787,6 +34787,11 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	// Save Screenshot GeoTIFF: greyed out unless the window has a grid/image with a known reference
 	// system (s->hasCRS()) — refreshed on every menu open, same gating rule as aSaveGrid/aSaveImage below.
 	QAction *aShotGeoTiff = mFile->addAction("Save Screenshot &GeoTIFF…", actShotGeoTiff);
+	// Export the window as GMT.jl code — an EDITABLE script in a dialog with Save and Run, not a
+	// bare file dialog (showScriptEditor, below). Built from the same provenance the session save
+	// reads (gmtscript.jl), so the two can never disagree about what this window is made of.
+	mFile->addAction("Plot &Vector graphics…", [win, s]() { showScriptEditor(s, win); });
+	mFile->addSeparator();
 	// Save Grid / Save Image: each opens the format-picker dialog (saveObjectDialog) for the grid / image
 	// ON DISPLAY — the same resolvers every Grid and Image tool opens on (activeGridName,
 	// displayedImageName). An empty name meant "the first registered", so with three bands loaded File >
@@ -34920,10 +34925,6 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 			rememberStartDir(f);
 			loadSessionIntoWindow(s, win, f);
 		});
-		// Export the window as GMT.jl code — an EDITABLE script in a dialog with Save and Run, not a
-		// bare file dialog (showScriptEditor, below). Built from the same provenance the session save
-		// reads (gmtscript.jl), so the two can never disagree about what this window is made of.
-		mFile->addAction("&Plot with GMT.jl…", [win, s]() { showScriptEditor(s, win); });
 		mFile->addSeparator();
 		// Ctrl+V: paste the clipboard INTO this window — an image becomes a new image object, a
 		// numeric table a line/polygon overlay (or X,Y series), a copied FILE opens as if dropped.

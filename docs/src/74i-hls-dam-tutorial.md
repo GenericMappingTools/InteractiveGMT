@@ -141,7 +141,7 @@ holding the mask cube (`fig`):
 
 ```julia
 using Dates
-add_label!(fig; kind = :word, column = 1, justify = "TR", fontsize = 14, fill = :white)
+label!(fig; kind = :word, column = 1, justify = "TR", fontsize = 14, fill = :white)
 movie(fig; frames = [(k, string(Date(S.time[k])), S.product[k]) for k in eachindex(S.time)],
       name = "roxo_masks", format = :webm, frame_rate = 3, clean = true) do fg, f
     set_layer!(fg, f.value[1])

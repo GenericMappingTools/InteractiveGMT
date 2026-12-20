@@ -54,7 +54,7 @@ function _densify_xy(px, py, n::Int)
 end
 
 """
-	add_curtain!(fig::QtFigure, path; image, zrange, spacing=:distance, flipv=false,
+	curtain!(fig::QtFigure, path; image, zrange, spacing=:distance, flipv=false,
 				 clip=false, clip_n=300)
 
 Hang a Fledermaus-style vertical image **curtain** on the wall that follows the XY `path`
@@ -74,7 +74,7 @@ through `fig`'s scene (a seismic / midwater profile). Returns `fig`.
 The curtain shares the surface's vertical scale, so it rises/falls with the relief when the
 vertical exaggeration changes, and it appears in the **Scene Objects** panel (hideable).
 """
-function add_curtain!(fig::QtFigure, path; image, zrange, spacing::Symbol=:distance,
+function curtain!(fig::QtFigure, path; image, zrange, spacing::Symbol=:distance,
 					  flipv::Bool=false, clip::Union{Bool,GMTgrid}=false, clip_n::Int=300, record::Bool=true)
 	isalive(fig) || (@warn "figure window is closed; curtain not added"; return fig)
 	px, py = _curtain_xy(path)
@@ -135,7 +135,7 @@ function _add_curtain_spec!(fig::QtFigure, spec::NamedTuple)
 	hasproperty(spec, :image)  || error("vcurtain spec needs an `image` (GMTimage or file path)")
 	hasproperty(spec, :path)   || error("vcurtain spec needs a `path` (N×2 matrix or GMTdataset)")
 	hasproperty(spec, :zrange) || error("vcurtain spec needs `zrange=(zmin, zmax)`")
-	add_curtain!(fig, spec.path; image=spec.image, zrange=spec.zrange,
+	curtain!(fig, spec.path; image=spec.image, zrange=spec.zrange,
 				 spacing = get(spec, :spacing, :distance),
 				 flipv   = get(spec, :flipv,   false),
 				 clip    = get(spec, :clip,    false),

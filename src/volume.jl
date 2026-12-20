@@ -98,6 +98,8 @@ _emc_coord(root, name::String)::Vector{Float64} = _ge_nc_read_raw(root, name)
 # afterwards. `missing_value`/`_FillValue` become NaN, `scale_factor`/`add_offset` are applied.
 # Returns the buffer, or nothing when GDAL refused the read.
 function _vol_mdread(arr, dims::Vector{Tuple{String,Int}}, ax::Vector{Int}, fl::NTuple{3,Bool})::Union{Vector{Float32},Nothing}
+	flr = fl                                           # a backwards read (step -1) is ~1000x slower in GDAL:
+	fl  = (false, false, false)                        # read in the file's own order, reverse in memory below
 	n = zeros(Int, 3)
 	for (k, d) in enumerate(dims)
 		n[ax[k]] = d[2]
@@ -128,6 +130,9 @@ function _vol_mdread(arr, dims::Vector{Tuple{String,Int}}, ax::Vector{Int}, fl::
 	          arr, start, count, step, stride, edt, v, C_NULL, 0)
 	_shnc_release_edt(edt)
 	r == 0 && return nothing
+	for a in 1:3
+		flr[a] && reverse!(reshape(v, nx, ny, nz); dims = a)
+	end
 	@inbounds for i in eachindex(v)
 		x = v[i]
 		((miss !== nothing && x == Float32(miss)) || (fill !== nothing && x == Float32(fill))) && (v[i] = NaN32)
@@ -202,35 +207,37 @@ function _volume_z(depth::Vector{Float64}, units::AbstractString)::Vector{Float6
 	return -f .* depth
 end
 
-# The volume's colour nodes. An ANOMALY (a "%" unit, or a variable named d…: dvs, dvp, dlnvs) gets a
-# palette symmetric about 0 with slow = red, the convention of every tomography figure; an absolute
-# quantity (vs in km/s, …) gets "seis" over its own range, slow = red too.
+# The volume's colour nodes, in the viewer's default palette ("turbo", as every grid), EXCEPT a seismic
+# velocity (_volume_slow_red): there the palette runs the other way, red = slow, the convention of every
+# tomography figure. An ANOMALY (a "%" unit, or a variable named d…: dvs, dvp, dlnvs) gets a range
+# symmetric about 0; an absolute quantity (vs in km/s, …) gets its own range.
 # The range is the 1st..99th percentile, not min..max: a handful of extreme nodes at a model's edge
 # (NA07 reaches -18.8 % where almost all of it lies within +-3 %) would otherwise wash every slice out
 # to the palette's middle colour.
+_volume_slow_red(units::AbstractString, texts::AbstractString...) =
+	occursin(r"k?m[./ ]?s-?1|k?m/s", lowercase(units)) ||
+	occursin(r"\bd?(ln)?v[ps]\b|velocit|wave ?speed", lowercase(join(texts, " ")))
+
 function _volume_cpt(M)
 	finite = filter(isfinite, M.v)
 	isempty(finite) && return (Float64[], Float64[], 0)
 	pct(x, p) = Float64(partialsort!(x, clamp(round(Int, p * length(x)), 1, length(x))))
 	lo, hi = pct(finite, 0.01), pct(finite, 0.99)
-	anomaly = _volume_is_anomaly(M)
-	if anomaly
+	if _volume_is_anomaly(M)
 		a = pct(abs.(finite), 0.99)
 		a > 0 || (a = 1.0)
-		cz, crgb, n = _cpt_nodes_range(-a, a, :polar)
-		# polar runs blue -> white -> red, low -> high; slow (negative) must be red: flip the colours.
-		if n > 0
-			c3 = reshape(crgb, 3, n)
-			crgb = vec(c3[:, end:-1:1])
-		end
-		return (cz, crgb, n)
+		lo, hi = -a, a
 	end
 	hi > lo || (hi = lo + 1)
-	return _cpt_nodes_range(lo, hi, :seis)
+	cz, crgb, n = _cpt_nodes_range(lo, hi, :turbo)
+	if n > 0 && _volume_slow_red(M.units, M.var, M.long_name)
+		crgb = vec(reshape(crgb, 3, n)[:, end:-1:1])      # red = slow: the same colours, run the other way
+	end
+	return (cz, crgb, n)
 end
 
 """
-	add_volume!(fig, path::AbstractString; var::AbstractString="", name::AbstractString="")
+	volume!(fig, path::AbstractString; var::AbstractString="", name::AbstractString="")
 
 Add the 3-D Earth model in `path` (an EarthScope EMC netCDF, see [`emcread`](@ref)) to the window `fig`
 (any viewer window, an empty `viz()` one included) as a volume layer: three slice planes (longitude,
@@ -238,9 +245,11 @@ latitude, depth) coloured by the model, moved with the "Volume slices" dialog th
 Depth is drawn downwards, in km. Opening such a file (File > Open, drag and drop) does the same.
 Returns `fig`.
 """
-function add_volume!(fig::Union{QtFigure,QtFV,QtImage,QtEmpty}, path::AbstractString; var::AbstractString="",
+function volume!(fig::Union{QtFigure,QtFV,QtImage,QtEmpty}, path::AbstractString; var::AbstractString="",
                      name::AbstractString="")
-	_add_volume(getfield(fig, :h), String(path), String(var), String(name))
+	h  = getfield(fig, :h)
+	nm = _add_volume(h, String(path), String(var), String(name))
+	ccall(_fn(:gmtvtk_volume_slices_h), Cint, (Ptr{Cvoid}, Cstring), h, nm)   # the dialog opens parked: a call to volume! shows it
 	return fig
 end
 
@@ -260,7 +269,7 @@ end
 function _push_volume(scene::Ptr{Cvoid}, M, name::String; src::Union{GMTgrid,Nothing}=nothing, vunit::String="km",
                       zaxis::Union{Nothing,Tuple{String,String,Bool}}=nothing)
 	nx, ny, nz = length(M.x), length(M.y), length(M.depth)
-	(nx >= 2 && ny >= 2 && nz >= 2) || error("add_volume!: the model is $(nx)x$(ny)x$(nz); a volume needs 2 nodes per axis")
+	(nx >= 2 && ny >= 2 && nz >= 2) || error("volume!: the model is $(nx)x$(ny)x$(nz); a volume needs 2 nodes per axis")
 	zc = _volume_z(M.depth, M.depth_units)              # buffer order, increasing up
 	cz, crgb, nc = _volume_cpt(M)
 	nm = isempty(name) ? (isempty(M.title) ? M.var : "$(M.title) $(M.var)") : name
@@ -272,7 +281,7 @@ function _push_volume(scene::Ptr{Cvoid}, M, name::String; src::Union{GMTgrid,Not
 		 Ptr{Cdouble}, Ptr{Cdouble}, Cint, Cint, Cstring, Cstring),
 		scene, v, Cint(nx), Cint(ny), Cint(nz), M.x, M.y, zc,
 		nc > 0 ? cz : C_NULL, nc > 0 ? crgb : C_NULL, Cint(nc), Cint(geog), nm, lbl)
-	ok == 0 && error("add_volume!: the volume was not added (window closed?)")
+	ok == 0 && error("volume!: the volume was not added (window closed?)")
 	bb = GMT.mat2ds([M.x[1] M.y[1] minimum(zc); M.x[end] M.y[end] maximum(zc)])
 	# An Earth model is on longitude/latitude (the reader takes no other axes), so it is REFERENCED: lon/lat
 	# WGS84, like any plain geographic grid (crs_from geographic=true). A cube's volume is referenced as
@@ -315,6 +324,14 @@ end
 # (`_cube_layer_view` reads any layout by its label). The one case it cannot be is a third axis read
 # backwards (the volume wants it increasing): the slider's layer k would then be the file's layer n-k+1.
 
+# A TOMOGRAPHY model (velocity / slowness perturbations, or any cube whose third axis is in km) has its vertical axis as
+# a depth that grows DOWNWARDS: that is how its files are written, so it opens with "z positive down" ticked. Anything
+# else (a time, a level, a band) opens positive up. The slices dialog's tick turns it either way.
+function _vol_is_tomography(texts::AbstractString...; unit3::AbstractString="")::Bool
+	lowercase(strip(unit3)) in ("km", "kilometer", "kilometers", "kilometre", "kilometres") && return true
+	occursin(r"tomograph|velocit|slowness|\bd?v[ps]\b|\bd?v[ps]_|p-?wave|s-?wave|wave ?speed|seismic", lowercase(join(texts, " ")))
+end
+
 # Role of a dimension by name: 1 x, 2 y, 0 neither.
 function _vol_xy_role(name::AbstractString)::Int
 	n = lowercase(String(name))
@@ -333,6 +350,25 @@ function _cube_volume_read(c::_CubeState, G1::GMTgrid)
 	h  = G1.registration == 1 ? 0.5 : 0.0
 	xs = [G1.range[1] + (i - 1 + h) * G1.inc[1] for i in 1:nx]
 	ys = [G1.range[3] + (j - 1 + h) * G1.inc[2] for j in 1:ny]
+	if isempty(info.path) && c.ram isa GMTgrid         # a cube that lives only in memory (viz(C)): no file to reopen
+		C  = c.ram
+		nz = size(C.z, 3)
+		c3 = length(C.v) == nz ? Float64.(C.v) : collect(1.0:nz)
+		u3 = String(strip(C.v_unit));  u3 == "v" && (u3 = "")     # "v" is GMT.jl's placeholder for a vertical unit nobody set
+		depth = _vol_is_tomography(String(C.title), String(C.z_unit), String(c.info.name); unit3 = u3)   # z_unit names WHAT the nodes are ("Shear wave velocity [km.s-1]")
+		depth && isempty(u3) && _isgeographic(G1) && (u3 = "km")  # an Earth-scale depth with no unit: km, as every such model is
+		f3 = nz > 1 && (depth ? c3[end] > c3[1] : c3[end] < c3[1])   # the volume wants z = -depth (or z) increasing
+		v  = Vector{Float32}(undef, nx * ny * nz)
+		for k in 1:nz
+			M = _zmat(_cube_layer_view(C, k))          # (ny,nx), south first, whatever the cube's layout
+			copyto!(reshape(view(v, (k - 1) * nx * ny + 1:k * nx * ny), nx, ny), PermutedDimsArray(M, (2, 1)))
+		end
+		f3 && (v = vec(reverse(reshape(v, nx * ny, nz), dims = 2)))
+		z3 = f3 ? reverse(c3) : copy(c3)
+		return (M = (x = xs, y = ys, depth = depth ? z3 : -z3, v = v, var = "layer", long_name = "", units = "",
+		             depth_units = depth ? u3 : "", title = info.name),
+		        inorder = false, coords = c3, name3 = depth ? "depth" : "layer", unit3 = u3, depth = depth)
+	end
 	if _cube_is_netcdf(info.path)
 		parts = split(info.path, '?')
 		base  = String(parts[1])
@@ -380,11 +416,13 @@ function _cube_volume_read(c::_CubeState, G1::GMTgrid)
 				a == C_NULL || _shnc_release_array(a)
 				r
 			end
-			depth = _emc_axis_of(d3) == 3 || lowercase(strip(pos)) == "down"
-			# z increasing: a depth is read deepest first (z = -depth), anything else smallest first.
-			f3 = length(c3) > 1 && (depth ? c3[end] > c3[1] : c3[end] < c3[1])
 			lname = _ge_nc_attr_str(arr, "long_name")
 			units = _ge_nc_attr_str(arr, "units")
+			depth = _emc_axis_of(d3) == 3 || lowercase(strip(pos)) == "down" ||
+			        _vol_is_tomography(vn, lname, String(info.name); unit3 = u3)
+			depth && isempty(strip(u3)) && _isgeographic(G1) && (u3 = "km")   # an Earth-scale depth with no unit: km
+			# z increasing: a depth is read deepest first (z = -depth), anything else smallest first.
+			f3 = length(c3) > 1 && (depth ? c3[end] > c3[1] : c3[end] < c3[1])
 			v = _vol_mdread(arr, dims, ax, (fx, fy, f3))
 			_shnc_release_array(arr)
 			v === nothing && error("GDAL could not read \"$vn\" from \"$base\"")
@@ -669,8 +707,9 @@ function _volume_section_script(scene::Ptr{Cvoid}, name::AbstractString, axis::I
 	println(io, "const REG     = (S.range[1], S.range[2], S.range[3], S.range[4])    # xmin, xmax, ymin, ymax")
 	println(io, "const FIGSIZE = 15                                   # width in cm")
 	println(io, "const RANGE   = ", (r4(lo), r4(hi)), "    # colour range")
-	println(io, sym ? "C = makecpt(cmap = :polar, range = RANGE, inverse = :c, D = true)    # blue = fast, red = slow" :
-	                   "C = makecpt(cmap = :seis, range = RANGE, D = true)")
+	slow_red = _volume_slow_red(String(G.z_unit), String(G.rem), String(G.title))
+	println(io, slow_red ? "C = makecpt(cmap = :turbo, range = RANGE, inverse = :c, D = true)    # red = slow (seismic velocity)" :
+	                       "C = makecpt(cmap = :turbo, range = RANGE, D = true)    # the viewer's default palette")
 	println(io)
 	if earth
 		dtop = max(0.0, -maximum(G.v));  dbot = -minimum(G.v)

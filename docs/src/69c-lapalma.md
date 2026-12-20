@@ -110,9 +110,9 @@ fig = viz(TopoCut; cmap=:oleron)
 scatter!(fig, EQ[:, 1], EQ[:, 2]; z=EQ[:, 3], marker=:sphere, ms=(2 .+ EQ[:, 4]) .* (2.54 / 96),
          mc=:orange, legend="Earthquakes 2021")
 add!(fig, Crust; name="Lower crust", drape=beige, samezscale=true)
-add_curtain!(fig, [-18.2 28.4; -17.875 28.4; -17.875 28.605; -17.5 28.605; -17.5 29.0; -18.2 29.0; -18.2 28.4];
+curtain!(fig, [-18.2 28.4; -17.875 28.4; -17.875 28.605; -17.5 28.605; -17.5 29.0; -18.2 29.0; -18.2 28.4];
              image=grey, zrange=(-50000, -15000))
-add_isosurface!(fig, Count; level=40, color=:red, name="Magma")
+isosurface!(fig, Count; level=40, color=:red, name="Magma")
 setvisible!(fig, "Surface")
 setvisible!(fig, "Lower crust")
 setopacity!(fig, 0.5)

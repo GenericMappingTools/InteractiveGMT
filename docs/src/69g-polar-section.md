@@ -17,14 +17,14 @@ one.
 ## 1. Open the model
 
 An Earth model opens as a **volume**: three slice planes (a longitude, a latitude and a depth) coloured by
-the model, in a window of their own. `add_volume!` adds one to any viewer window; opening the file with
+the model, in a window of their own. `volume!` adds one to any viewer window; opening the file with
 **File > Open**, or dropping it on a window, does the same:
 
 ```julia
 using InteractiveGMT
 
 fig = iview()
-add_volume!(fig, "3DLGL-TPESv-depth.v2022-11.r0.0-n4c.nc"; var="dvs", name="3DLGL dvs")
+volume!(fig, "3DLGL-TPESv-depth.v2022-11.r0.0-n4c.nc"; var="dvs", name="3DLGL dvs")
 ```
 
 `var` picks the variable when the file holds several. The model is read straight from the netCDF file, in
@@ -176,7 +176,7 @@ grdimage!(IM, region = REG2, proj = PROJ, cmap = CIM, Q = true, n = "n")
 
 | To do this | Do this |
 |---|---|
-| Open a model | `add_volume!(fig, path; var="dvs")`, File > Open, or drop the file |
+| Open a model | `volume!(fig, path; var="dvs")`, File > Open, or drop the file |
 | See the model in 3-D, or on the planet | Cartesian is the default; toolbar 2D/3D arrow > **Globe (orthographic)** |
 | Show a section as a wedge | The wedge button on the Longitude or Latitude row |
 | Move the section | Its own slider; the other slider does not move it |

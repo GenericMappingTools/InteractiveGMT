@@ -154,7 +154,7 @@ static void volumeGlobeZ(const VolumeSlices &v, bool onSurface, vtkPolyData *sp,
 		p->GetPoint(i, q);
 		if (xs != 1.0) q[0] = xo + (q[0] - xa) * xs;
 		if (ys != 1.0) q[1] = yo + (q[1] - ya) * ys;
-		if (!horiz) q[2] *= v.hk;                          // the cube's height, never the horizontal slice's
+		if (!horiz) q[2] *= v.hk;                          // the cube's height: every plane, and the horizontal slice's position too (not on the globe: see the call below)
 		if (v.onGlobe) q[2] = onSurface ? 0.0 : q[2] * v.globeZ;
 		p->SetPoint(i, q);
 	}
@@ -370,7 +370,7 @@ static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v) {
 		volumeSliceNormals(v, a, sp, ext);
 		volumeAttachShade(v, a, ext, sp);
 		if (a == 2 && !v.cube) volumeRelief(v, sp);
-		volumeGlobeZ(v, false, sp, a == 2 && !v.cube);   // real depth: the Depth slider moves the layer radially
+		volumeGlobeZ(v, false, sp, v.onGlobe && a == 2 && !v.cube);   // real depth: the Depth slider moves the layer radially (the flat views stretch it with the cube)
 		app->AddInputData(sp);
 		added++;
 	}
@@ -534,12 +534,12 @@ static bool volumeReadout(Scene *s, ExtraObj &ex, double lon, double lat, double
 		const double sc = ex.actor->GetScale()[2];
 		z = (sc != 0.0) ? wz / sc : zc->GetTuple1(std::clamp(v.at[2], 0, v.n[2] - 1));
 	}
-	// The vertical planes were drawn at the cube's height factor (hk); the horizontal slice was not. A hit that is
-	// the horizontal slice (its own depth) is read as it is, every other hit is divided by hk.
+	// Every plane is drawn at the cube's height factor (hk), the horizontal slice too in the flat views: undo it for every hit.
+	// On the globe the horizontal slice stands at its own depth: a hit that is that slice is read as it is.
 	if (v.hk != 1.0 && v.hk > 0.0) {
 		const double zslice = zc->GetTuple1(std::clamp(v.at[2], 0, v.n[2] - 1));
 		const double span = std::fabs(zc->GetTuple1(v.n[2] - 1) - zc->GetTuple1(0));
-		const bool horizHit = v.on[2] && !v.cube && std::fabs(z - zslice) <= 0.01 * span;
+		const bool horizHit = v.onGlobe && v.on[2] && !v.cube && std::fabs(z - zslice) <= 0.01 * span;
 		if (!horizHit) z /= v.hk;
 	}
 	auto nearest = [](vtkDataArray *c, int n, double x) {              // the node nearest x, on an increasing or decreasing axis
@@ -619,6 +619,7 @@ public:
 	QSlider *sl[3] = {};
 	QLabel *val[3] = {};
 	QCheckBox *beg[3] = {}, *fin[3] = {};   // cube mode: "begin" / "end", mutually exclusive per row
+	QCheckBox *zdownChk = nullptr;          // upper-left corner: the vertical axis is positive DOWN (a depth) / UP
 	QToolButton *cubeBtn = nullptr;         // upper-right corner: cube mode on/off
 	QToolButton *cutBtn = nullptr;          // ...and its neighbour: the cut-away on/off
 	QToolButton *earthBtn = nullptr;        // ...and the Earth-surface sphere
@@ -670,6 +671,11 @@ public:
 		setWindowTitle(QString("Volume slices — %1").arg(QString::fromStdString(ex.name)));
 		head->setText(QString::fromStdString(v.label));
 		head->setToolTip(QString::fromStdString(v.label));
+		if (zdownChk) {                                                       // the vertical axis's sense, as the volume has it now
+			QSignalBlocker bz(zdownChk);
+			zdownChk->setChecked(v.zdown);
+			zdownChk->setEnabled(!v.onGlobe && !v.ds);                         // the globe has no up or down to turn; a cut dataset has no node lattice
+		}
 		const QString names[3] = { geog ? "Longitude" : "X", geog ? "Latitude" : "Y", QString::fromStdString(v.zname) };
 		for (int a = 0; a < 3; a++) {
 			QSignalBlocker b1(chk[a]), b2(sl[a]);
@@ -694,8 +700,8 @@ protected:
 
 // ── THE CUBE'S HEIGHT HANDLE ────────────────────────────────────────────────────────────────────────
 // A cone standing on the TOP of the cube's Z axis (the box edge the Z numbers are drawn on) that sets the
-// active volume's HEIGHT (VolumeSlices::hk: the vertical sections and the block; the horizontal slice is
-// not scaled by it). It replaces the "Height x" box the slices dialog used to carry: dragging the cone up
+// active volume's HEIGHT (VolumeSlices::hk: the vertical sections, the block and the height the horizontal slice stands at;
+// the slice stays flat). It replaces the "Height x" box the slices dialog used to carry: dragging the cone up
 // makes the cube taller, down makes it shorter, and the cone rides the top of the axis as it moves.
 // (On the globe there is no axes box: the cone stands on the visible disk, left of the view's gizmo.)
 // It is a NEW object with its own actors and its own mouse observer --
@@ -1985,6 +1991,40 @@ static void volumeLimitDialogSync(Scene *s, ExtraObj &ex) {
 	if (QPointer<VolumeSlicesDlg> d = volumeDlgs().value(s)) if (d->tag == ex.tag) d->retarget(ex);
 }
 
+// THE VERTICAL AXIS TURNED OVER (the slices dialog's "Z positive down"): the nodes' z change sign, so what was drawn up is
+// drawn down and the other way round, and `zdown` follows so the dialog and the readout keep showing the SAME numbers. The
+// values are never touched (they may be the host's own buffer), nor are the sliders: each stays on its node. Then the frame,
+// the planes and the axes are re-made exactly as a drag of the height cone does.
+static void volumeFlipZ(Scene *s, ExtraObj &ex) {
+	VolumeSlices &v = *ex.vol;
+	if (!v.rg || v.ds || v.onGlobe) return;
+	double bz0[6] = { 0, 0, 0, 0, 0, 0 };
+	if (ex.actor) ex.actor->GetBounds(bz0);                                   // where the cube stands now, for the camera to follow it
+	vtkDataArray *az = v.rg->GetZCoordinates();
+	for (vtkIdType k = 0; k < az->GetNumberOfTuples(); k++) az->SetTuple1(k, -az->GetTuple1(k));
+	az->Modified();
+	v.rg->Modified();
+	v.zdown = !v.zdown;
+	ex.ax.zNeg = v.zdown;                                                     // ...and its Z numbers: a depth grows downwards
+	const double z0 = ex.zmin;
+	ex.zmin = -ex.zmax;  ex.zmax = -z0;
+	axesSetFrame(ex.ax, ex.ax.x0, ex.ax.x1, ex.ax.y0, ex.ax.y1, ex.zmin, ex.zmax, ex.ax.geog);   // the layer's OWN axes box: it turns over with its cube
+	if (ex.ax.zLock) { const double l0 = ex.ax.zLo;  ex.ax.zLo = -ex.ax.zHi;  ex.ax.zHi = -l0; }
+	volumeRefresh(s, ex);
+	applyVE(s);
+	double bz1[6] = { 0, 0, 0, 0, 0, 0 };
+	if (ex.actor) ex.actor->GetBounds(bz1);
+	if (s->ren && ex.actor && bz0[5] > bz0[4]) {                              // the cube jumped by the move of its centre: the camera goes with it, view and zoom as they were
+		const double dz = 0.5 * ((bz1[4] + bz1[5]) - (bz0[4] + bz0[5]));
+		vtkCamera *cam = s->ren->GetActiveCamera();
+		double pos[3], foc[3];
+		cam->GetPosition(pos);  cam->GetFocalPoint(foc);
+		cam->SetPosition(pos[0], pos[1], pos[2] + dz);  cam->SetFocalPoint(foc[0], foc[1], foc[2] + dz);
+		s->ren->ResetCameraClippingRange();
+	}
+	if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+}
+
 static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 	if (!s || !ex.vol || !s->win) return;
 	if (QPointer<VolumeSlicesDlg> d = volumeDlgs().value(s)) {   // the window's dialog: aim it, show it
@@ -2001,6 +2041,20 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 	const int W = VolumeSlicesDlg::kW, rowH = 26, pitch = VolumeSlicesDlg::kPitch, m = VolumeSlicesDlg::kM;
 	dlg->head = new QLabel(dlg);
 	dlg->head->setGeometry(m, m, VolumeSlicesDlg::kHeadW, rowH);
+	// Z POSITIVE DOWN, upper-left corner: tomography and most geology put depth as a number that grows downwards; a cube's own
+	// layers (time, level) grow upwards. The box turns over with the tick (volumeFlipZ).
+	dlg->zdownChk = new QCheckBox("z positive down", dlg);
+	dlg->zdownChk->setObjectName("volumeZDown");
+	dlg->zdownChk->setGeometry(m, m, 150, rowH);
+	dlg->zdownChk->setToolTip(wrappedTooltip(QString("Ticked: the vertical axis is a depth, its numbers grow DOWNWARDS (tomography models "
+	                                                 "and most geology). Unticked: they grow upwards. The cube, its Z axis and the "
+	                                                 "readout follow.")));
+	QObject::connect(dlg->zdownChk, &QCheckBox::toggled, dlg, [dlg](bool down) {
+		ExtraObj *e = volumeDlgTarget(dlg);
+		if (!e || !e->vol || e->vol->zdown == down) return;
+		volumeFlipZ(dlg->s, *e);
+		dlg->retarget(*e);
+	});
 	// CUBE MODE switch, upper-right corner: a small checkable button with a cube on it.
 	dlg->cubeBtn = new QToolButton(dlg);
 	dlg->cubeBtn->setObjectName("volumeCubeMode");
@@ -2281,4 +2335,20 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 	volumeDlgs().insert(s, dlg);
 	dlg->move(s->win->mapToGlobal(QPoint(40, 60)));
 	dlg->show();
+	{                                                                         // the 3-D view of a volume looks from azimuth 200 (a bearing: the camera stands at 200 deg from north)
+		vtkCamera *cam = s->ren ? s->ren->GetActiveCamera() : nullptr;
+		double p3[3], f3[3];
+		if (cam) {
+			cam->GetPosition(p3);  cam->GetFocalPoint(f3);
+			const double dx = p3[0] - f3[0], dy = p3[1] - f3[1], dz = p3[2] - f3[2], hr = std::sqrt(dx * dx + dy * dy), r = std::sqrt(hr * hr + dz * dz);
+			if (hr > 1e-9 * r && std::atan2(dz, hr) < 85.0 * vtkMath::Pi() / 180.0) {      // a top-down map has no azimuth to turn
+				const double a = 200.0 * vtkMath::Pi() / 180.0;
+				cam->SetPosition(f3[0] + hr * std::sin(a), f3[1] - hr * std::cos(a), p3[2]);
+				cam->SetViewUp(0.0, 0.0, 1.0);
+				s->ren->ResetCameraClippingRange();
+				if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+			}
+		}
+	}
+	dlg->park();                                                              // the dialog opens parked at the top bar, as the "^" button leaves it
 }

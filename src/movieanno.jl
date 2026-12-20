@@ -266,7 +266,7 @@ function _anno_common!(o::_AnnoOpts; justify = nothing, offset = nothing, font =
 end
 
 """
-	add_label!(fig; kind=:frame, …) -> Int
+	label!(fig; kind=:frame, …) -> Int
 
 Add a movie frame label (GMT `movie -L`) to a live window and return its id. The label is a real
 scene element: it gets its own row under "Movie annotations" in Scene Objects, with a checkbox, a
@@ -290,16 +290,16 @@ number or a pair), `font` (a GMT font spec, `+f`), `fontsize`/`color` (the same 
 (`+g`), `pen`/`penwidth` (`+p`), `clearance` (`+c`), `rounded` (`+r`), and `name` for the Scene
 Objects row.
 
-A raw GMT spec works too and parses to exactly the same element: `add_label!(fig, "f+jTL+gwhite")`.
+A raw GMT spec works too and parses to exactly the same element: `label!(fig, "f+jTL+gwhite")`.
 """
-function add_label!(fig::_MovieFigure; kind = :frame, text = "", column::Integer = 0,
+function label!(fig::_MovieFigure; kind = :frame, text = "", column::Integer = 0,
                     format = nothing, scale = nothing, justify = nothing, offset = nothing,
                     font = nothing, fontsize = nothing, color = nothing,
                     fill = nothing, pen = nothing, penwidth = nothing,
                     clearance = nothing, rounded::Bool = false, name = nothing)
 	k = Symbol(kind)
 	haskey(_ANNO_SRC, k) ||
-		throw(ArgumentError("add_label!: `kind` must be one of :elapsed, :frame, :percent, :string, :column, :word — got :$k"))
+		throw(ArgumentError("label!: `kind` must be one of :elapsed, :frame, :percent, :string, :column, :word — got :$k"))
 	o = _AnnoOpts(progress = false, source = _ANNO_SRC[k], fixed = String(text), col = Int(column),
 	              rounded = rounded)
 	_anno_common!(o; justify = justify, offset = offset, font = font, fontsize = fontsize,
@@ -316,13 +316,13 @@ function add_label!(fig::_MovieFigure; kind = :frame, text = "", column::Integer
 	return _anno_push!(fig, o)
 end
 
-add_label!(fig::_MovieFigure, spec::String; name = nothing) =
+label!(fig::_MovieFigure, spec::String; name = nothing) =
 	_anno_push!(fig, _anno_parse_label(spec, name))
 
 """
-	add_progress!(fig; style=:a, …) -> Int
+	progress!(fig; style=:a, …) -> Int
 
-Add a movie progress indicator (GMT `movie -P`) to a live window and return its id. Like `add_label!`
+Add a movie progress indicator (GMT `movie -P`) to a live window and return its id. Like `label!`
 it is a real scene element with its own Scene Objects row, properties and Remove.
 
 `style` selects one of GMT's six indicators; `a`–`c` are circular, `d`–`f` are axis-like:
@@ -341,13 +341,13 @@ default to `justify=:TR` at 5 % of the larger window dimension; linear ones to `
 of the window width — pass `justify` and `width` (pixels, GMT `+w`) to override.
 
 Set `annot=true` (GMT `+a`) to give the indicator a label of its own, driven by the same `kind` /
-`column` / `format` / `scale` keywords `add_label!` takes. Style `a` has no label in GMT and gets none
+`column` / `format` / `scale` keywords `label!` takes. Style `a` has no label in GMT and gets none
 here. `moving`/`static` set the two colours (`+g`/`+G` or `+p`/`+P`), `movingwidth`/`staticwidth`
 their pen widths.
 
-A raw GMT spec works too: `add_progress!(fig, "b+w200+jBL")`.
+A raw GMT spec works too: `progress!(fig, "b+w200+jBL")`.
 """
-function add_progress!(fig::_MovieFigure; style = :a, annot::Bool = false, kind = :percent,
+function progress!(fig::_MovieFigure; style = :a, annot::Bool = false, kind = :percent,
                        column::Integer = 0, format = nothing, scale = nothing,
                        justify = nothing, offset = nothing, width = nothing,
                        moving = nothing, static = nothing,
@@ -356,7 +356,7 @@ function add_progress!(fig::_MovieFigure; style = :a, annot::Bool = false, kind 
 	st = _anno_style(style)
 	k = Symbol(kind)
 	haskey(_ANNO_SRC, k) ||
-		throw(ArgumentError("add_progress!: `kind` must be one of :elapsed, :frame, :percent, :column, :word — got :$k"))
+		throw(ArgumentError("progress!: `kind` must be one of :elapsed, :frame, :percent, :column, :word — got :$k"))
 	o = _AnnoOpts(progress = true, style = st, annot = annot, source = _ANNO_SRC[k], col = Int(column))
 	# GMT's own default reference points: circles top-right, axes bottom-centre.
 	o.just = st <= 2 ? _ANNO_JUST["TR"] : _ANNO_JUST["BC"]
@@ -374,7 +374,7 @@ function add_progress!(fig::_MovieFigure; style = :a, annot::Bool = false, kind 
 	return _anno_push!(fig, o)
 end
 
-add_progress!(fig::_MovieFigure, spec::String; name = nothing) =
+progress!(fig::_MovieFigure, spec::String; name = nothing) =
 	_anno_push!(fig, _anno_parse_progress(spec, name))
 
 function _anno_style(style)::Int

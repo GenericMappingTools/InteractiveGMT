@@ -103,7 +103,7 @@ Hang a vertical seismic profile:
 
 ```julia
 # path: the track (N×2, the grid's XY), image: a GMTimage or file, zrange: its vertical extent
-add_curtain!(fig, [x0 y0; x1 y1]; image="seismic.png", zrange=(-4000, 0))
+curtain!(fig, [x0 y0; x1 y1]; image="seismic.png", zrange=(-4000, 0))
 ```
 
 ## Saving

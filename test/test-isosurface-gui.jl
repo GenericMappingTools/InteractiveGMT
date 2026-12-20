@@ -1,4 +1,4 @@
-# add_isosurface!: the surface where a 3-D cube crosses a value, added as a MESH layer (it goes
+# isosurface!: the surface where a 3-D cube crosses a value, added as a MESH layer (it goes
 # through gmtvtk_add_mesh_h, the one mesh door) — asserted from the window's own scene state.
 
 @testitem "iso-surface: a cube's level surface becomes a mesh layer on display" tags=[:gui, :isosurface] begin
@@ -14,16 +14,16 @@
 	fig = IG.viz(G); ve_pump()
 	h = getfield(fig, :h)
 	try
-		IG.add_isosurface!(fig, C; level = 0.6, color = :red, name = "Ball")
+		IG.isosurface!(fig, C; level = 0.6, color = :red, name = "Ball")
 		ve_pump()
 		st = ve_state(h)
 		k = findfirst(==(("mesh", "Ball")), st["extras"])
 		@test k !== nothing
 		@test k !== nothing && get(st, "extravis$(k - 1)", 0) == 1
 		# a level the cube never reaches is an error, not a silent empty layer
-		@test_throws ErrorException IG.add_isosurface!(fig, C; level = 50.0)
+		@test_throws ErrorException IG.isosurface!(fig, C; level = 50.0)
 		# a 2-D grid is not a cube
-		@test_throws ErrorException IG.add_isosurface!(fig, G; level = 0.6)
+		@test_throws ErrorException IG.isosurface!(fig, G; level = 0.6)
 	finally
 		ve_close(h)
 	end
@@ -45,7 +45,7 @@ end
 	fig = IG.viz(G); ve_pump()
 	h = getfield(fig, :h)
 	try
-		IG.add_isosurface!(fig, C; level = 0.6, name = "Deep ball")
+		IG.isosurface!(fig, C; level = 0.6, name = "Deep ball")
 		ve_pump()
 		s1 = ve_state(h)
 		z1 = s1["sb_z0"]

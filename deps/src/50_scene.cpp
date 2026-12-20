@@ -792,7 +792,7 @@ static void textLabelMenu(Scene *s, vtkProp3D *act, const QPoint &globalPos) {
 // colourbar / profile). Drawn into a 16x16 transparent pixmap (matches the small checkbox).
 enum ObjIcon { IC_Surface, IC_Image, IC_Line, IC_Points, IC_Curtain,
                IC_Polygon, IC_Polyline, IC_Rect, IC_Circle, IC_Text, IC_ColorBar, IC_Profile, IC_NestRect,
-               IC_Axes, IC_StraightLine, IC_Beachball, IC_LineArea, IC_Cloud, IC_Arrow, IC_Mask };
+               IC_Axes, IC_StraightLine, IC_Beachball, IC_LineArea, IC_Cloud, IC_Arrow, IC_Mask, IC_Iso };
 
 static QPixmap makeObjectIcon(int kind) {
 	// Drawn in a 16-unit coordinate space but rasterised at high DPI (supersampled) so the glyph
@@ -879,6 +879,19 @@ static QPixmap makeObjectIcon(int kind) {
 			p.setBrush(QColor::fromHsvF(0.66 * (1.0 - t), 0.85, 0.9));
 			p.drawEllipse(QPointF(q[0], q[1]), 1.0, 1.0);
 		}
+		break;
+	}
+	case IC_Iso: {                                             // iso-surface: a lumpy shaded blob with contour rings
+		QPainterPath blob;
+		blob.moveTo(3.0, 8.5);
+		blob.cubicTo(2.0, 4.0, 7.0, 1.5, 10.5, 3.0);
+		blob.cubicTo(14.5, 4.5, 15.0, 9.5, 12.0, 12.5);
+		blob.cubicTo(9.5, 15.0, 4.0, 14.0, 3.0, 8.5);
+		p.setPen(QPen(QColor(20, 90, 100), 1.0)); p.setBrush(QColor(60, 190, 200));
+		p.drawPath(blob);
+		p.setBrush(Qt::NoBrush); p.setPen(QPen(QColor(20, 90, 100), 0.8));
+		p.drawEllipse(QPointF(8.5, 8.5), 3.6, 3.0);
+		p.drawEllipse(QPointF(8.5, 8.5), 1.5, 1.2);
 		break;
 	}
 	case IC_Curtain: {                                         // hanging panel with a wavy bottom
@@ -4126,7 +4139,7 @@ static void rebuildSceneObjects(Scene *s) {
 				aquaWaterColorbarRow();
 				aquaLandColorbarRow();
 			} else {
-				colorbarRow(&s->surfShowBar, -1);    // base relief grid
+				if (!s->fvTrueScale) colorbarRow(&s->surfShowBar, -1);    // base relief grid (a base MESH has none, like an extra mesh)
 			}
 			axesRow(&s->baseAxes);               // the BASE raster's OWN set
 			sourceFileRows(s->surfName);
@@ -4215,13 +4228,14 @@ static void rebuildSceneObjects(Scene *s) {
 		} else {                                           // dropped grid group — header mirrors the surface handle
 			vtkProp3D *a = ex.actor.Get();
 			const bool gvis = a && a->GetVisibility() != 0;
-			beginGroupHandle(nm, IC_Surface, extraGrpOn(ex),
+			const int gic = ex.isIso ? IC_Iso : IC_Surface;
+			beginGroupHandle(nm, gic, extraGrpOn(ex),
 			        nullptr,                                               // container does NOT fold the Shading dock (the Surface leaf does)
 			        [s, a, mesh = ex.isMesh](const QPoint &g) { if (mesh) extraMeshObjectMenu(s, a, g); else gridObjectMenu(s, a, g); },  // right-click: save / delete
 			        "Checkbox toggles the whole group · right-click to save / delete · double-click to rename",
 			        /*startFolded=*/true,                                  // just the grid row until opened
 			        [s, en = ex.name]() { rasterRenamePrompt(s, en, false); });
-			makeRow("Surface", IC_Surface, gvis,                          // Surface leaf handle kept as a child
+			makeRow("Surface", gic, gvis,                                 // Surface leaf handle kept as a child
 			        [s, a](bool on) { if (a) a->SetVisibility(on ? 1 : 0); refreshGridColorbar(s); },
 			        [s](const QPoint&) { toggleShadingFold(s); },
 			        "Left-click for Shading · right-click to save / delete",

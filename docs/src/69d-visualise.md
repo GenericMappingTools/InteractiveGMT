@@ -94,8 +94,8 @@ setvisible!(fig, "Axes", false; layer="dVp at 511 km")
 The two vertical slices hang as **curtains** along their lines, from 1001 km to 1 km deep:
 
 ```julia
-add_curtain!(fig, [8.85 38; 8.85 51.95]; image=imglon, zrange=(-1001000, -1000))
-add_curtain!(fig, [0 44.9; 18 44.9]; image=imglat, zrange=(-1001000, -1000))
+curtain!(fig, [8.85 38; 8.85 51.95]; image=imglon, zrange=(-1001000, -1000))
+curtain!(fig, [0 44.9; 18 44.9]; image=imglat, zrange=(-1001000, -1000))
 ```
 
 The model is 1000 km deep under an 18° wide map, so it needs a small vertical exaggeration.
@@ -119,11 +119,11 @@ Cube = xyzw2cube("Zhao_etal_JGR_2016_Pwave_Alps_3D_k60.txt")
 Cube.v .*= 1000
 ```
 
-`add_isosurface!` adds the surface as its own layer, on the topography's vertical scale. Like every
+`isosurface!` adds the surface as its own layer, on the topography's vertical scale. Like every
 added layer it becomes the layer on display; tick the others back on:
 
 ```julia
-add_isosurface!(fig, Cube; level=1.7, color=:cyan, name="dVp = 1.7 %")
+isosurface!(fig, Cube; level=1.7, color=:cyan, name="dVp = 1.7 %")
 setvisible!(fig, "Surface")
 setvisible!(fig, "dVp at 511 km")
 ```

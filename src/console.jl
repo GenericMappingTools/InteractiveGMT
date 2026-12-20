@@ -239,6 +239,9 @@ function _console_eval_run(scene::Ptr{Cvoid}, cmd::Cstring, buf::Ptr{UInt8}, cap
 		# REPL never has). Only on success: a failed command leaves the previous `ans` alone, as
 		# there. QuoteNode so a Symbol or Expr result is stored, not evaluated.
 		typed && Core.eval(Main, Expr(:(=), :ans, QuoteNode(val)))
+		# GMT.jl's own types (a grid or cube IS an AbstractArray) show through GMT.jl's `show` -- the metadata,
+		# never every node -- and it writes to stdout, so it must run here, inside the capture.
+		parentmodule(typeof(val)) === GMT && (show(val); val = nothing)
 	catch e
 		err = e
 	finally

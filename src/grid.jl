@@ -94,7 +94,7 @@ red points). `data_size` sets the line width or point size in px (`0` = default)
 `vcurtain` hangs a Fledermaus-style vertical image **curtain** (seismic / midwater profile)
 along an XY track through the scene — one spec NamedTuple, or a vector of them:
 `(; image, path, zrange, spacing=:distance, flipv=false, clip=false, clip_n=300)` (same
-fields as [`add_curtain!`](@ref)). E.g.
+fields as [`curtain!`](@ref)). E.g.
 `_view_grid(G; vcurtain=(; image="sect.jpg", path=track, zrange=(-10000,0), clip=true))`.
 
 `geographic` is auto-detected (override with `true`/`false`). For geographic grids

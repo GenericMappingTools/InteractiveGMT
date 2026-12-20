@@ -352,7 +352,7 @@ function movie(frame!::Function, fig::_MovieFigure;
 	frame_size = _movie_render_size(fig)
 	created = String[]
 	# Annotations asked for by THIS call are created here and removed again in the finally; ones the
-	# user placed themselves (add_label! / add_progress!, or a Scene Objects row) are left alone and
+	# user placed themselves (label! / progress!, or a Scene Objects row) are left alone and
 	# simply driven. Either way the per-frame update is the same call over the same registry, so a
 	# movie cannot end up with two ways of filling in a label.
 	owned = _movie_make_annos!(fig, label, progress)

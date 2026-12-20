@@ -4,7 +4,7 @@
 # need a live display + the built gmtvtk.dll, so they are exercised from examples/, not here.
 
 @testitem "exports present" tags=[:unit, :fast] begin
-    for s in (:viz, :iview, :plot, :plot!, :feather, :scatter!, :orbits!, :add!, :add_curtain!,
+    for s in (:viz, :iview, :plot, :plot!, :feather, :scatter!, :orbits!, :add!, :curtain!,
               :show_table, :selection, :isalive, :poly2fv, :save_png, :wait_windows, :stereo!,
               :QtFigure, :QtPoints, :QtFV, :QtImage, :QtEmpty)
         @test isdefined(InteractiveGMT, s)

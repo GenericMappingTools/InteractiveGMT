@@ -7,7 +7,7 @@ const _FIGREG = Dict{Ptr{Cvoid},Any}()
 _register_fig!(fig) = (_FIGREG[getfield(fig, :h)] = fig; fig)
 
 # A live grid viewer window. `h` is the opaque C handle (a Scene*); `G` is the grid it shows,
-# kept so add!/add_curtain! can drape (x,y)-only data on the same surface.
+# kept so add!/curtain! can drape (x,y)-only data on the same surface.
 struct QtFigure
 	h::Ptr{Cvoid}
 	G::GMTgrid

@@ -80,7 +80,7 @@ The cross-section hangs as a vertical **curtain** between its two ends, from 2 k
 2 km above:
 
 ```julia
-add_curtain!(fig, [5.92507 47.31300; 6.25845 46.99550]; image=Section, zrange=(-2000, 2000))
+curtain!(fig, [5.92507 47.31300; 6.25845 46.99550]; image=Section, zrange=(-2000, 2000))
 ```
 
 Switch to **3D** on the toolbar and turn the view with the gizmo:
@@ -157,10 +157,10 @@ add!(fig, BaseR; name="Basement", cmap=:batlow, samezscale=true)
 setvisible!(fig, "Surface")
 setvisible!(fig, "Axes", false; layer="Basement")
 
-add_curtain!(fig, [42.4 -49.9; 57.8 69.9]; image="wall_cut.png", zrange=(-8000, 2000), clip=true)
-add_curtain!(fig, [42.4 -49.9; 119.9 -49.9]; image="wall_south.png", zrange=(-8000, 2000), clip=true)
-add_curtain!(fig, [-99.9 69.9; -99.9 -49.9; 42.2 -49.9]; image=slab, zrange=(-8000, 2000), clip=BaseR)
-add_curtain!(fig, [51.8 26.9; 57.3 69.97]; image=Section, zrange=(-2000, 2000))
+curtain!(fig, [42.4 -49.9; 57.8 69.9]; image="wall_cut.png", zrange=(-8000, 2000), clip=true)
+curtain!(fig, [42.4 -49.9; 119.9 -49.9]; image="wall_south.png", zrange=(-8000, 2000), clip=true)
+curtain!(fig, [-99.9 69.9; -99.9 -49.9; 42.2 -49.9]; image=slab, zrange=(-8000, 2000), clip=BaseR)
+curtain!(fig, [51.8 26.9; 57.3 69.97]; image=Section, zrange=(-2000, 2000))
 ```
 
 GMG shows the block at twice its true height. Here x and y are in km and z in metres, and that is

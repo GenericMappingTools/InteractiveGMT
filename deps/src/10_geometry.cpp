@@ -772,6 +772,7 @@ struct AxesSet {
 	// (scaled by zfac*ve on use); set through gmtvtk_set_cube_axes_zrange, by name.
 	bool   zLock = false;
 	double zLo = 0, zHi = 0;
+	bool   zNeg = false;     // number the Z axis as -z: a volume whose vertical axis is a DEPTH, positive down (VolumeSlices::zdown)
 	bool   shown = true;     // the owning handle's "Axes" checkbox (its OWN intent)
 	bool   built = false;    // actors created + added to the renderers
 	// THE LAYER THIS SET BELONGS TO: the ExtraObj::tag of the raster that owns it, or kAxesOwnerBase
@@ -1086,7 +1087,7 @@ struct VolumeSlices {
 	// the layer's own VE) and the horizontal slice stands ON the surface -- it is the map. 0 = flat view.
 	bool onGlobe = false;
 	double globeZ = 0.0;
-	double hk = 1.0;                  // the CUBE's own height factor (dialog): scales the vertical sections / block, not the horizontal slice
+	double hk = 1.0;                  // the CUBE's own height factor (the cone): scales the vertical sections, the block and, in the flat views, the height of the horizontal slice
 	double rve = 1.0;                 // the layer's VE (gizmo) as last drawn: the relief of the horizontal layer's values (1 = flat)
 	// DISPLAY LIMITS on the two horizontal axes (x, y): only the nodes limLo..limHi are drawn (planes, block, cut-away).
 	// limHi < 0 = the whole axis. Dragged with the markers at the ends of the axes (88_volume.cpp VolLimit).
@@ -1120,6 +1121,7 @@ struct ExtraObj {
 	                                         // grid and its Scene Objects group has no Color Bar row —
 	                                         // otherwise an ordinary non-image extra in every respect
 	                                         // (own checkbox, own stacking rank, own axes on adoption).
+	bool   isIso   = false;                  // the mesh is an ISO-SURFACE of a cube (own Scene Objects icon)
 	bool   draped  = false;                  // image currently draped on the host grid (else a flat plane)
 	bool   drapeApplied = false;             // the drape's automatic side effects (this image's own Axes
 	                                         // off; the HOST GRID unchecked, above all its axes) have
@@ -6145,6 +6147,7 @@ static void rebuildAxesFor(Scene *s, AxesSet &A, bool visible) {
 		// of one cube is numbered alike — base-mounted or extra-mounted, no difference.
 		double zlo = A.z0, zhi = A.z1;
 		if (A.zLock) { zlo = A.zLo; zhi = A.zHi; }
+		if (A.zNeg) { zlo = -zlo; zhi = -zhi; }          // a depth: the numbers grow DOWNWARDS (the placer takes a decreasing range)
 		placeTickBillboards(s, A.zlab, zlo, zhi, b[4], b[5], 2, zx, zy, ctr, tp, tl, tickLen);
 	}
 	if (s->flat2d) {

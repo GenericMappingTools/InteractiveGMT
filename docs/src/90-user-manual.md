@@ -174,7 +174,7 @@ fig = viz(G; drape=I)         # the drape is given when the grid is opened
 Hang a seismic profile vertically:
 
 ```julia
-add_curtain!(fig, [x0 y0; x1 y1];   # Track, in the grid's XY
+curtain!(fig, [x0 y0; x1 y1];   # Track, in the grid's XY
     image="seismic.png",            # GMTimage or image file
     zrange=(-4000, 0)               # Vertical extent, in grid z units
 )
@@ -580,7 +580,7 @@ back), so a movie's settings survive while you go and adjust the scene. It never
 
 Everything the dialog does is one `movie(...)` call, so the same movie can be made from the console
 — with a callback when a frame has to do more than the dialog offers. `movie` and the frame
-mutations (`orbit!`, `set_layer!`, `replace_grid!`) and annotations (`add_label!`, `add_progress!`)
+mutations (`orbit!`, `set_layer!`, `replace_grid!`) and annotations (`label!`, `progress!`)
 are documented under **[Movies](95-reference.md#Movies)** in the API reference, and in the REPL with
 `?movie`.
 

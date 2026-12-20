@@ -1263,7 +1263,7 @@ function _session_is_mask(r::ElementRecipe, data)
 	return true
 end
 
-# Rebuild a curtain into `fig`'s grid window from its recipe + texture path. add_curtain! is called
+# Rebuild a curtain into `fig`'s grid window from its recipe + texture path. curtain! is called
 # with record=false (it would otherwise re-log the temp texture path as a :file curtain); provenance
 # is re-recorded here with the ORIGINAL recipe params, re-stashing the texture bytes for a re-save.
 function _session_replay_curtain!(fig::QtFigure, r::ElementRecipe, imgpath::String)
@@ -1276,7 +1276,7 @@ function _session_replay_curtain!(fig::QtFigure, r::ElementRecipe, imgpath::Stri
 		P[i, 1] = parse(Float64, c[1]); P[i, 2] = parse(Float64, c[2])
 	end
 	zr = (parse(Float64, r.params["zmin"]), parse(Float64, r.params["zmax"]))
-	add_curtain!(fig, P; image=imgpath, zrange=zr, spacing=Symbol(get(r.params, "spacing", "distance")),
+	curtain!(fig, P; image=imgpath, zrange=zr, spacing=Symbol(get(r.params, "spacing", "distance")),
 	             flipv=parse(Bool, get(r.params, "flipv", "false")), clip=parse(Bool, get(r.params, "clip", "false")),
 	             clip_n=parse(Int, get(r.params, "clip_n", "300")), record=false)
 	h = getfield(fig, :h)

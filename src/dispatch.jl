@@ -80,13 +80,30 @@ E.g. `viz("torus")`, `viz(GMT.peaks())`, `viz(poly_dataset)`, `viz(torus(R=6))`,
 Line geometry has no standalone window here — overlay it on a grid with [`add!`](@ref) instead.
 """
 function viz(G::GMTgrid; kwargs...)
+	ndims(G.z) == 3 && return _view_cube(G; kwargs...)     # a cube: its own door, the one a computed (RAM) cube uses
 	f = _into_console_window(G, kwargs)                    # typed in a window's console: that window
 	f === nothing || return f
 	_kwcheck(:viz, _view_grid, Tuple{GMTgrid}, kwargs)
 	return _view_grid(G; kwargs...)
 end
 
-viz(fv::GMTfv; kwargs...) = (_kwcheck(:viz, _view_fv, Tuple{GMTfv}, kwargs); _view_fv(fv; kwargs...))   # color=true -> faceted z + matching bar
+# A 3-D cube held in memory (a GMTgrid with ndims(z) == 3): the SAME door a computed cube goes through
+# (`_open_ram_cube!`, as the HLS tool does) -- one layer per z-level and the layer slider. It becomes the
+# base of an empty window: the console's own when it is empty, else a new one. `title` names it.
+function _view_cube(G::GMTgrid; title::AbstractString="", kwargs...)
+	isempty(kwargs) || error("viz: a 3-D cube takes only `title` (got $(join(keys(kwargs), ", ")))")
+	size(G.z, 3) > 1 || error("viz: the cube has a single layer; give a 2-D grid")
+	scene = _CONSOLE_SCENE[]
+	(scene != C_NULL && ccall(_fn(:gmtvtk_is_alive), Cint, (Ptr{Cvoid},), scene) != 0 && _rs_empty(scene)) ||
+		(scene = getfield(viz(), :h))                      # no empty console window: a new launcher
+	t = strip(first(split(!isempty(title) ? String(title) : String(G.title), '\0'; keepempty=true)))   # header title = fixed buffer, NUL-padded
+	name = _unique_object_name(scene, isempty(t) ? "Cube" : t)
+	_open_ram_cube!(scene, G, name, true)
+	_unshade_grid!(scene, "")                              # "" = the window's base: the cube just opened
+	return something(get(_FIGREG, scene, nothing), QtEmpty(scene))
+end
+
+viz(fv::GMTfv; kwargs...) =(_kwcheck(:viz, _view_fv, Tuple{GMTfv}, kwargs); _view_fv(fv; kwargs...))   # color=true -> faceted z + matching bar
 
 function viz(I::GMTimage; kwargs...)                     # bare image -> flat top-down map
 	f = _into_console_window(I, kwargs)                    # typed in a window's console: that window

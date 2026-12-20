@@ -7,7 +7,7 @@ driven through a tiny C API; this package is the Julia bridge. Calls are NON-BLO
 return a live handle immediately and a Julia `Timer` pumps the Qt loop so the REPL stays usable.
 
 Public API: [`viz`](@ref) (alias `iview`), [`plot`](@ref), [`plot!`](@ref), [`feather`](@ref),
-[`add!`](@ref), [`add_curtain!`](@ref), [`show_table`](@ref), [`selection`](@ref),
+[`add!`](@ref), [`curtain!`](@ref), [`show_table`](@ref), [`selection`](@ref),
 [`poly2fv`](@ref), [`isalive`](@ref), [`save_png`](@ref), [`view_demo`](@ref).
 
 Windows-only (the viewer DLL is a Windows binary).
@@ -238,9 +238,9 @@ include("gmtsyntax.jl")   # ONE NAME PER JOB: plot/plot!/feather/viz/scatter!/or
 
 export gmtscript, gmtreplay,
        plot, plot!, feather, biplot, viz, view_demo, iview, iview_recipe,
-       add!, setvisible!, setopacity!, add_curtain!, add_isosurface!, add_volume!, emcread, show_table, selection, selection_ids, isalive,
+       add!, setvisible!, setopacity!, curtain!, isosurface, isosurface!, volume!, emcread, show_table, selection, selection_ids, isalive,
        poly2fv, colorize_by_z!, save_png, wait_windows, stereo!, movie, MovieFrame, orbit!, replace_grid!,
-       set_layer!, nlayers, add_label!, add_progress!, remove_annotation!, movie_annotations,
+       set_layer!, nlayers, label!, progress!, remove_annotation!, movie_annotations,
        clear!, profile_to_xyplot, xtime!, logscale!, xyinfo!, xynowcross!,
        QtFigure, QtPoints, QtFV, QtImage, QtEmpty, QtXYPlot, QtGsView, rtp3d, shapenc, isoc2shapenc, shapenc2isoc,
        gmtedit, gsview, mbgrid, cubegrid, cubegrid_all, tsushade, tsupbr, aqua_shade_image,

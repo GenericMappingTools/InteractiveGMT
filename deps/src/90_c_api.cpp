@@ -16164,6 +16164,7 @@ GMTVTK_API int gmtvtk_wrong_thread_trace_test(void (*jl_bt)(void)) {
 // production DLL opened is reached from here) and reports the first volume's drawn geometry.
 // action: 1 = cube button click, 2 = axis checkbox `arg` click, 3 = begin (arg 0) / end (arg 1) click on the
 // live axis, 4 = slider: arg = axis * 100000 + value, 5 = just report.
+// action 11 = click the "z positive down" tick (out[22] reports it: 1 ticked, 0 not, -1 none); out[23] = the Surface row enabled.
 // out[0..18] = cube, axis, points, polys, xmin, xmax, ymin, ymax, zmin, zmax, enabled-slider mask,
 // begin/end visible, end checked, axis-checkbox mask.
 GMTVTK_API int gmtvtk_volume_cube_test(void *handle, int action, int arg, double *out) {
@@ -16196,6 +16197,7 @@ GMTVTK_API int gmtvtk_volume_cube_test(void *handle, int action, int arg, double
 	else if (action == 2) chk[std::clamp(arg, 0, 2)]->click();
 	else if (action == 3) (arg ? fin[axis] : beg[axis])->click();
 	else if (action == 4) sl[std::clamp(arg / 100000, 0, 2)]->setValue(arg % 100000);
+	else if (action == 11) { if (auto *zc = dlg->findChild<QCheckBox *>("volumeZDown")) zc->click(); }   // the "z positive down" tick
 	else if (action == 10) dlg->grab().save(QDir::tempPath() + "/igmt_dlg_volume.png");   // the dialog's own picture, in the temp folder (docs figures)
 	else if (action == 9) {                                    // the Longitude (arg 0) / Latitude (arg 1) row's POLAR button, as a click
 		if (auto *pb = dlg->findChild<QToolButton *>(QString("volumePolar%1").arg(std::clamp(arg, 0, 1)))) pb->click();
@@ -16231,7 +16233,43 @@ GMTVTK_API int gmtvtk_volume_cube_test(void *handle, int action, int arg, double
 	out[20] = (s->earthShell && s->earthShell->GetVisibility()) ? 1.0 : 0.0;           // out[20]: the Earth shell is drawn
 	out[21] = s->earthShell ? s->earthShell->GetProperty()->GetOpacity() : -1.0;       // out[21]: its opacity
 	out[15] = ni ? std::sqrt(std::max(0.0, sq / ni - (sm / ni) * (sm / ni))) : 0.0;
+	{ auto *zc = dlg->findChild<QCheckBox *>("volumeZDown");  out[22] = zc ? (zc->isChecked() ? 1.0 : 0.0) : -1.0; }   // the z-positive-down tick: -1 = none
+	{ auto *mc = dlg->findChild<QCheckBox *>("volumeSurfaceMap");  out[23] = mc ? (mc->isEnabled() ? 1.0 : 0.0) : -1.0; }   // the Surface row: enabled for an Earth model only
 	return 1;
+}
+// The cube-height handle's drag, in one call: the first volume's height factor set to `hk`, the planes re-cut and the frame re-fitted
+// exactly as the cone's MouseMove does (88_volume.cpp).
+GMTVTK_API int gmtvtk_volume_height_test(void *handle, double hk) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win) return 0;
+	for (auto &e : s->extras) if (e.vol) { e.vol->hk = hk; volumeRefresh(s, e); applyVE(s); return 1; }
+	return 0;
+}
+// The frame of the first volume, to be compared: out[0..5] = the axes box's bounds, out[6..11] = the volume actor's world bounds,
+// out[12], out[13] = the layer's own zmin / zmax (ExtraObj), out[14] = its height factor, out[15], out[16] = the smallest / largest
+// Z number drawn, out[17], out[18] = the world z each of those two stands at, out[19] = the number of Volume slices
+// dialogs parked in Scene Objects.
+GMTVTK_API int gmtvtk_volume_frame_test(void *handle, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win || !out) return 0;
+	for (auto &e : s->extras)
+		if (e.vol && e.actor && e.ax.cube) {
+			if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();      // the number billboards are made per render
+			e.ax.cube->GetBounds(out);  e.actor->GetBounds(out + 6);
+			out[12] = e.zmin;  out[13] = e.zmax;  out[14] = e.vol->hk;
+			double nlo = 1e300, nhi = -1e300, zlo = 0.0, zhi = 0.0;                              // the Z numbers on screen: smallest / largest, and the world z each stands at
+			for (auto &l : e.ax.zlab)
+				if (l && l->GetVisibility()) {
+					const double v = std::atof(l->GetInput());
+					double *p = l->GetPosition();
+					if (v < nlo) { nlo = v;  zlo = p[2]; }
+					if (v > nhi) { nhi = v;  zhi = p[2]; }
+				}
+			out[15] = nlo;  out[16] = nhi;  out[17] = zlo;  out[18] = zhi;
+			{ int np = 0;  for (auto &pt : s->parkedTools) if (pt.label == "Volume slices") np++;  out[19] = np; }   // out[19]: how many Volume slices dialogs stand PARKED in Scene Objects (read off the Scene: the dialog itself lives in the other DLL)
+			return 1;
+		}
+	return 0;
 }
 // Illumination dialog, X and reopen. action: 1 = open it (the toolbar button's own opener), 2 = type `text` in
 // its Azimuth box, 3 = close it (the X), 4 = just report. out[0] = a dialog exists for the window, out[1] =
@@ -17897,12 +17935,11 @@ GMTVTK_API int gmtvtk_add_mesh_h(void *handle, const double *xyz, int nv, const 
 // nz values), so an irregular z (tomography layers) is taken as it is: the cube is a rectilinear grid,
 // not an image. `rgb` is the surface colour (3 bytes), `opacity` 0..1, `geog` != 0 names its axes lon/lat.
 // Returns 1; 0 on a dead window or bad input; -1 when the cube never crosses `level`.
-GMTVTK_API int gmtvtk_add_isosurface_h(void *handle, const float *cube, int nx, int ny, int nz, int zlayout,
-                                       const double *xc, const double *yc, const double *zc,
-                                       double level, const unsigned char *rgb, double opacity, int geog,
-                                       const char *name) {
-	Scene *s = static_cast<Scene*>(handle);
-	if (!sceneAlive(s) || !cube || !xc || !yc || !zc || !rgb || nx < 2 || ny < 2 || nz < 2) return 0;
+// The ONE extraction (VTK's contour filter on the rectilinear cube): the viewer layer below and the
+// host's standalone mesh (gmtvtk_isosurface_count/take) both read it. Null when nothing is crossed.
+static vtkSmartPointer<vtkPolyData> isoContour(const float *cube, int nx, int ny, int nz, int zlayout,
+                                               const double *xc, const double *yc, const double *zc,
+                                               double level) {
 	vtkNew<vtkRectilinearGrid> rg;
 	rg->SetDimensions(nx, ny, nz);
 	vtkNew<vtkDoubleArray> ax, ay, az;
@@ -17929,10 +17966,54 @@ GMTVTK_API int gmtvtk_add_isosurface_h(void *handle, const float *cube, int nx, 
 	cf->ComputeNormalsOff();
 	cf->ComputeScalarsOff();
 	cf->Update();
-	vtkPolyData *pd = cf->GetOutput();
-	vtkCellArray *polys = pd ? pd->GetPolys() : nullptr;
-	const vtkIdType nv = pd ? pd->GetNumberOfPoints() : 0;
-	if (nv == 0 || !polys || polys->GetNumberOfCells() == 0) return -1;
+	vtkSmartPointer<vtkPolyData> out = cf->GetOutput();
+	if (!out || out->GetNumberOfPoints() == 0 || out->GetPolys()->GetNumberOfCells() == 0) return nullptr;
+	return out;
+}
+
+// Standalone iso-surface for the host (GMT.jl's GMTfv): count, then take. The mesh waits in g_isoMesh
+// between the two calls (one UI thread). Returns 1, or -1 when the cube never crosses `level`.
+static vtkSmartPointer<vtkPolyData> g_isoMesh;
+GMTVTK_API int gmtvtk_isosurface_count(const float *cube, int nx, int ny, int nz, int zlayout,
+                                       const double *xc, const double *yc, const double *zc,
+                                       double level, int *nv, int *nf) {
+	g_isoMesh = nullptr;
+	if (!cube || !xc || !yc || !zc || !nv || !nf || nx < 2 || ny < 2 || nz < 2) return 0;
+	g_isoMesh = isoContour(cube, nx, ny, nz, zlayout, xc, yc, zc, level);
+	if (!g_isoMesh) return -1;
+	*nv = (int)g_isoMesh->GetNumberOfPoints();
+	*nf = (int)g_isoMesh->GetNumberOfPolys();
+	return 1;
+}
+
+// Fills the mesh gmtvtk_isosurface_count made: V is nv x 3 and F nf x 3 (1-based), both column-major.
+GMTVTK_API int gmtvtk_isosurface_take(double *V, int *F) {
+	if (!g_isoMesh || !V || !F) return 0;
+	const vtkIdType nv = g_isoMesh->GetNumberOfPoints(), nf = g_isoMesh->GetNumberOfPolys();
+	for (vtkIdType i = 0; i < nv; i++) {
+		double p[3];
+		g_isoMesh->GetPoint(i, p);
+		for (int c = 0; c < 3; c++) V[i + nv * c] = p[c];
+	}
+	vtkIdType npts, f = 0;
+	const vtkIdType *ids;
+	vtkCellArray *polys = g_isoMesh->GetPolys();
+	for (polys->InitTraversal(); polys->GetNextCell(npts, ids) && f < nf; f++)
+		for (int c = 0; c < 3; c++) F[f + nf * c] = (int)ids[c] + 1;
+	g_isoMesh = nullptr;
+	return 1;
+}
+
+GMTVTK_API int gmtvtk_add_isosurface_h(void *handle, const float *cube, int nx, int ny, int nz, int zlayout,
+                                       const double *xc, const double *yc, const double *zc,
+                                       double level, const unsigned char *rgb, double opacity, int geog,
+                                       const char *name) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !cube || !xc || !yc || !zc || !rgb || nx < 2 || ny < 2 || nz < 2) return 0;
+	vtkSmartPointer<vtkPolyData> pd = isoContour(cube, nx, ny, nz, zlayout, xc, yc, zc, level);
+	if (!pd) return -1;
+	vtkCellArray *polys = pd->GetPolys();
+	const vtkIdType nv = pd->GetNumberOfPoints();
 	std::vector<double> xyz((size_t)nv * 3);
 	for (vtkIdType i = 0; i < nv; i++) pd->GetPoint(i, &xyz[(size_t)i * 3]);
 	std::vector<int> sides, idx;
@@ -17950,6 +18031,7 @@ GMTVTK_API int gmtvtk_add_isosurface_h(void *handle, const float *cube, int nx, 
 	}
 	const int ok = gmtvtk_add_mesh_h(handle, xyz.data(), (int)nv, sides.data(), (int)sides.size(), idx.data(),
 	                                 frgb.data(), nullptr, nullptr, nullptr, 0, geog, 1.0, name);
+	if (ok && !s->extras.empty()) s->extras.back().isIso = true;
 	if (ok && !s->extras.empty() && s->extras.back().actor)
 		s->extras.back().actor->GetProperty()->SetOpacity(std::clamp(opacity, 0.0, 1.0));
 	return ok;
@@ -17995,7 +18077,7 @@ GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny,
 	vol->rg->GetPointData()->SetScalars(val);
 	vol->n[0] = nx;  vol->n[1] = ny;  vol->n[2] = nz;
 	// All three through the middle: a depth slice at the top would lid the box and hide the other two.
-	vol->at[0] = nx / 2;  vol->at[1] = ny / 2;  vol->at[2] = nz / 2;
+	vol->at[0] = nx / 2;  vol->at[1] = ny / 2;  vol->at[2] = nz - 1;   // the depth slice starts at the top (z increases upwards)
 	vol->label = label ? label : "";
 	return volumeAddLayer(s, vol, val, cz, crgb, ncolor, geog, name);
 }
@@ -18083,6 +18165,7 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 	{
 		ExtraObj &ne = s->extras.back();                   // its OWN axes: the model's node box
 		axesSetFrame(ne.ax, fb[0], fb[1], fb[2], fb[3], fb[4], fb[5], ne.geog);
+		ne.ax.zNeg = vol->zdown;                           // a depth axis is numbered as one
 		axesBuild(s, ne.ax, true);
 	}
 	// AN EMPTY LAUNCHER has no 3-D view to go back to: the one it keeps (sav_*) was primed for its 1x1
@@ -18364,6 +18447,7 @@ GMTVTK_API int gmtvtk_volume_zaxis_h(void *handle, const char *name, const char 
 			e.vol->zname = (zname && zname[0]) ? zname : "Z";
 			e.vol->zunit = zunit ? zunit : "";
 			e.vol->zdown = zdown != 0;
+			e.ax.zNeg = e.vol->zdown;
 			return 1;
 		}
 	return 0;

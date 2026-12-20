@@ -24,9 +24,9 @@ fig = viz(G; cmap=:geo, title="i'GMT  —  vertical curtain",
                         zrange = (-10000.0, 0.0),
                         clip   = true))
 
-# Form 2 — equivalently, add it after the window is up with add_curtain!:
+# Form 2 — equivalently, add it after the window is up with curtain!:
 #   fig = viz(G; cmap=:geo)
-#   add_curtain!(fig, [-11.045 36.077; -6.9846 36.1846];
+#   curtain!(fig, [-11.045 36.077; -6.9846 36.1846];
 #                image=SEISMIC_IMG, zrange=(-10000.0, 0.0), clip=true)
 
 # Script mode has no REPL: keep the process alive until the window closes.

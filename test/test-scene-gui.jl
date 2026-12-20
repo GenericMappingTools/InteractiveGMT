@@ -636,7 +636,7 @@ end
 			f.h, [1.0, 1.0, 0.0, 6.0, 2.0, 0.0], Cint(2)) == 1
 		@test ccall(IG._fn(:gmtvtk_add_nested_rect), Cint, (Ptr{Cvoid}, Ptr{Cdouble}, Cint, Cdouble, Cdouble, Cint, Cstring),
 			f.h, [2.0, 2.0, 5.0, 2.0, 5.0, 5.0, 2.0, 5.0], Cint(4), 0.5, 0.5, Cint(0), "Nest A") >= 0
-		IG.add_curtain!(f, [1.0 8.0; 8.0 1.0]; image=GMT.mat2img(rand(UInt8, 20, 30, 3); x=[0.0, 1.0], y=[0.0, 1.0]),
+		IG.curtain!(f, [1.0 8.0; 8.0 1.0]; image=GMT.mat2img(rand(UInt8, 20, 30, 3); x=[0.0, 1.0], y=[0.0, 1.0]),
 		                zrange=(0.0, 18.0))
 		IG._pump_once()
 		t = tree()
@@ -682,7 +682,7 @@ end
 	end
 end
 
-@testitem "add_curtain! hangs a vertical curtain" tags=[:gui] begin
+@testitem "curtain! hangs a vertical curtain" tags=[:gui] begin
 	IG = InteractiveGMT; GMT = IG.GMT
 	if !isfile(IG._etopo4_logo())
 		@test_skip "data/etopo4_logo.jpg not present"
@@ -690,7 +690,7 @@ end
 		G = GMT.mat2grid(Float32[ix + iy for iy in 0:9, ix in 0:9]; x=[0.0, 9.0], y=[0.0, 9.0])
 		f = viz(G)
 		try
-			add_curtain!(f, [0.0 0.0; 9.0 9.0]; image=IG._etopo4_logo(), zrange=(-100.0, 0.0))
+			curtain!(f, [0.0 0.0; 9.0 9.0]; image=IG._etopo4_logo(), zrange=(-100.0, 0.0))
 			IG._pump_once()
 			st = IG._scene_state(f.h)
 			@test st["n_curtains"] == 1
