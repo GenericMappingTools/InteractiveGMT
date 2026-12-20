@@ -775,7 +775,15 @@ end
 	GmtvtkTest._register_console_eval_test(true)
 	nseg(h, nm) = ccall(_test_fn(:gmtvtk_overlay_nseg_test), Cint, (Ptr{Cvoid}, Cstring), h, nm)
 	setseg(h, k) = ccall(_test_fn(:gmtvtk_set_menu_seg_test), Cvoid, (Ptr{Cvoid}, Cint), h, k)
-	click(h, nm, item) = ccall(_test_fn(:gmtvtk_line_menu_click_test), Cint, (Ptr{Cvoid}, Cstring, Cstring), h, nm, item)
+	click(h, nm, item) = begin
+		r = ccall(_test_fn(:gmtvtk_line_menu_click_test), Cint, (Ptr{Cvoid}, Cstring, Cstring), h, nm, item)
+		if r != 1                                                 # say WHY the menu was not clicked
+			buf = zeros(UInt8, 4096)
+			ccall(_test_fn(:gmtvtk_line_menu_trace_test), Cint, (Ptr{UInt8}, Cint), buf, Cint(length(buf)))
+			println("line menu trace:\n", unsafe_string(pointer(buf)))
+		end
+		r
+	end
 	n = 120
 	G = IG.GMT.mat2grid(zeros(Float32, n, n), x = [0.0, 3600.0], y = [0.0, 3600.0], reg = 1)
 	m = [(12 <= hypot(ix - 40.5, iy - 40.5) <= 28) || (hypot(ix - 95.5, iy - 90.5) <= 15) for iy in 1:n, ix in 1:n]

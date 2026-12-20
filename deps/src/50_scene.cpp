@@ -513,6 +513,8 @@ static bool colorbarRelease(Scene *s) {
 // surface, and needs its own Julia entry point + a slice re-render (g_aquamotoSetCmap).
 // Defined in 70_window.cpp (needs the dialog class); declared here so a Color Bar row can offer it.
 static void showColorPalettes(Scene *s, int gridSel, double zmin, double zmax);
+static void showCptGallery(Scene *s, int pinSel = INT_MIN, double pinMin = 0.0, double pinMax = 0.0,
+                           std::function<void(const QString &)> custom = nullptr);   // 70_window.cpp — the GMT palette gallery. pinSel != INT_MIN aims it at that grid layer; `custom` applies a picked NAME itself (a layer that is not a plain grid: an image ramp, an Aquamoto side)
 // …and the same editor aimed at ONE SIDE of an Aquamoto layer (0 water, 1 land): same window, same
 // palettes, same z boxes — its Apply reaches the host that composites the layer instead of a LUT.
 static void showColorPalettesAquaSide(Scene *s, int side, double zmin, double zmax);
@@ -570,7 +572,7 @@ static std::string aquaSideCptName(Scene *s, int side) {
 // with no layer behind it (the group recolour), which has no single palette to name.
 static void chooseColormap(Scene *s, const QPoint &gp, std::function<void(const QString&)> apply,
                            std::function<void()> more = nullptr, std::function<void()> labels = nullptr,
-                           const QString *current = nullptr) {
+                           const QString *current = nullptr, std::function<void()> gallery = nullptr) {
 	if (!s || !apply) return;
 	static const char *kMaps[] = {
 		"viridis", "turbo", "jet", "hot", "haxby", "geo", "relief", "rainbow",
@@ -595,12 +597,19 @@ static void chooseColormap(Scene *s, const QPoint &gp, std::function<void(const 
 		}
 	}
 	m.addSeparator();
-	m.addAction("Custom…", [s, apply]() {
-		bool ok = false;
-		const QString nm = QInputDialog::getText(s->win, "Colormap", "GMT CPT name:",
-		                                         QLineEdit::Normal, "", &ok);
-		if (ok) apply(nm.trimmed());
-	});
+	// A caller that hands over the CPT gallery gets it IN PLACE of "Custom…": the gallery's Custom tab takes
+	// a typed name or a .cpt file, so the same thing is not offered twice.
+	if (gallery) {
+		m.addAction("Color palettes collection…", [gallery]() { gallery(); });
+	}
+	else {
+		m.addAction("Custom…", [s, apply]() {
+			bool ok = false;
+			const QString nm = QInputDialog::getText(s->win, "Colormap", "GMT CPT name:",
+			                                         QLineEdit::Normal, "", &ok);
+			if (ok) apply(nm.trimmed());
+		});
+	}
 	if (more) {
 		m.addSeparator();
 		m.addAction("Color Palettes…", [more]() { more(); });
@@ -2061,11 +2070,18 @@ static bool colorbarFontsAtCursor(Scene *s, double nx, double ny) {
 	const ActiveGrid vis = resolveActiveGrid(s);
 	const ActiveGrid ag  = vis.valid ? vis : resolveActiveGrid(s, /*requireVisible=*/false);
 	const int gtag = ag.valid ? ag.tag : -1;
-	colorbarLabelsDialog(s, [s, gtag]() -> BarLabels* {
-		if (gtag < 0) return &s->surfBarLab;
-		for (auto &ex : s->extras) if (!ex.isImage && ex.tag == gtag) return &ex.barLab;
-		return nullptr;
-	}, [s]() { refreshGridColorbar(s); });
+	// A grid's bar offers two things: its labels and fonts (what a right-click always did) and the CPT
+	// gallery, which colours that same active grid.
+	QMenu m(s->win);
+	m.addAction("Labels and fonts", [s, gtag]() {
+		colorbarLabelsDialog(s, [s, gtag]() -> BarLabels* {
+			if (gtag < 0) return &s->surfBarLab;
+			for (auto &ex : s->extras) if (!ex.isImage && ex.tag == gtag) return &ex.barLab;
+			return nullptr;
+		}, [s]() { refreshGridColorbar(s); });
+	});
+	m.addAction("Color palettes collection", [s]() { showCptGallery(s); });
+	m.exec(QCursor::pos());
 	return true;
 }
 
@@ -3806,7 +3822,9 @@ static void rebuildSceneObjects(Scene *s) {
 		                                       if (!ex.isImage && ex.tag == gridSel) return &ex.barLab;
 		                                   return nullptr;
 		                               }, [s]() { refreshGridColorbar(s); });
-		                           }, &inUse);
+		                           }, &inUse,
+		                           // the gallery (its Custom tab replaces "Custom…"), aimed at THIS row's grid
+		                           [s, gridSel, zmn, zmx]() { showCptGallery(s, gridSel, zmn, zmx); });
 		        },
 		        "Show / hide this grid's colorbar · left-click the label to choose a colormap or set its labels");
 	};
@@ -3825,7 +3843,7 @@ static void rebuildSceneObjects(Scene *s) {
 		            };
 		            if (pl->ramp) {
 		                const QString inUse = cptNameShown(pl->cptName);
-		                chooseColormap(s, g, [s, imgName](const QString &cm) {
+		                const std::function<void(const QString &)> applyImg = [s, imgName](const QString &cm) {
 		                    if (!g_juliaEval || cm.isEmpty()) return;
 		                    QString en = QString::fromStdString(imgName);
 		                    en.replace("\\", "\\\\").replace("\"", "\\\"");
@@ -3837,7 +3855,9 @@ static void rebuildSceneObjects(Scene *s) {
 		                    std::vector<char> buf(1 << 12);
 		                    const int n = g_juliaEval(s, cmd.c_str(), buf.data(), (int)buf.size());
 		                    if (n < 0) sceneLogError(s, QString::fromUtf8(buf.data(), -n));
-		                }, nullptr, dlg, &inUse);
+		                };
+		                chooseColormap(s, g, applyImg, nullptr, dlg, &inUse,
+		                               [s, applyImg]() { showCptGallery(s, INT_MIN, 0.0, 0.0, applyImg); });
 		                return;
 		            }
 		            QMenu m(s->win);
@@ -3886,7 +3906,9 @@ static void rebuildSceneObjects(Scene *s) {
 		            // the water bar is the base layer's: its labels are the base's
 		            [s]() { colorbarLabelsDialog(s, [s]() { return &s->surfBarLab; },
 		                                         [s]() { refreshGridColorbar(s); }); },
-		            &inUse);
+		            &inUse,
+		            [s]() { showCptGallery(s, INT_MIN, 0.0, 0.0, [s](const QString &nm) {
+		                        if (g_aquamotoSetCmap) g_aquamotoSetCmap(s, 0, nm.toUtf8().constData()); }); });
 		        },
 		        "Show / hide the Water colorbar · checking it switches to Shade Water · left-click the label to choose a colormap");
 	};
@@ -3909,7 +3931,9 @@ static void rebuildSceneObjects(Scene *s) {
 		                        buildAquaLandColorbar(s, lut, s->aquaLandBarLo, s->aquaLandBarHi);
 		                        refreshGridColorbar(s);
 		                    }); },
-		            &inUse);
+		            &inUse,
+		            [s]() { showCptGallery(s, INT_MIN, 0.0, 0.0, [s](const QString &nm) {
+		                        if (g_aquamotoSetCmap) g_aquamotoSetCmap(s, 1, nm.toUtf8().constData()); }); });
 		        },
 		        "Show / hide the Land colorbar · checking it switches to Shade Land · left-click the label to choose a colormap");
 	};

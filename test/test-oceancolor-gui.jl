@@ -38,6 +38,8 @@
 	ccall(_test_fn(:gmtvtk_oc_state_test), Cint, (Ptr{UInt8}, Cint), buf, Cint(1024))
 	@test split(unsafe_string(pointer(buf)), '\n')[2] == "1/1/2"
 	ccall(_test_fn(:gmtvtk_oc_delete_dialog_test), Cvoid, ())
+	ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)		# a window left open slows every later pump
+	for _ in 1:10; IG._pump_once(); sleep(0.02); end
 end
 
 @testitem "Ocean Color browser: the X parks it, it does not kill it" tags=[:gui] setup=[GmtvtkTest] begin
@@ -69,4 +71,6 @@ end
 	# Only the parked row's Delete really closes it.
 	ccall(_test_fn(:gmtvtk_oc_delete_dialog_test), Cvoid, ())
 	@test ccall(_test_fn(:gmtvtk_oc_parked_test), Cint, (Ptr{Cvoid},), f.h) == -1
+	ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
+	for _ in 1:10; IG._pump_once(); sleep(0.02); end
 end

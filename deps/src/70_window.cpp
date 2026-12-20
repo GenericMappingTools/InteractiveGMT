@@ -17913,6 +17913,285 @@ public:
 };
 
 // ============================================================================================
+// CPT gallery (GMT menu) — every GMT master palette as a clickable strip, after the GMT docs'
+// "Color palette tables" page. A click colours the window's ACTIVE grid with that palette (the same
+// per-layer recolour road the Color Bar's chooser takes: Julia _cptgal_apply -> _recolor_grid); the
+// Reverse box flips the colours, in the strips and in what is applied. Julia hands over the strips
+// once ("name;rrggbb,rrggbb,..." per line); the filter box narrows the list by name.
+// ============================================================================================
+static void showCptGallery(Scene *s, int pinSel, double pinMin, double pinMax,
+                           std::function<void(const QString &)> custom) {
+	if (!s || !g_juliaEval || !s->win) return;
+	struct Pal { QString name, group, shortName, range; QVector<QRgb> cols; bool discrete = false, boxes = false; QChar hinge; double hfrac = 0.5; };   // name = "folder/short"
+	auto pals = std::make_shared<std::vector<Pal>>();
+	{
+		showBusyDialog("Reading the GMT palettes…");
+		std::vector<char> buf(1 << 19);
+		const int n = g_juliaEval(s, "InteractiveGMT._cptgal_list()", buf.data(), (int)buf.size());
+		closeBusyDialog();
+		if (n > 0) {
+			const QString txt = QString::fromUtf8(buf.data(), std::min(n, (int)buf.size()));
+			for (const QString &ln : txt.split('\n', Qt::SkipEmptyParts)) {
+					const QStringList f3 = ln.split(';');             // tab;folder/name;rrggbb,rrggbb,...
+					if (f3.size() < 3 || f3[0].isEmpty()) continue;
+					Pal p;
+					p.group = f3[0];  p.name = f3[1];
+					p.shortName = p.name.mid(p.name.indexOf('/') + 1);
+					const QString hg = f3.value(3).trimmed();          // "h:0.5" hard hinge, "s:0.5" soft, "" none
+					if (hg.size() > 2 && (hg[0] == 'h' || hg[0] == 's')) { p.hinge = hg[0];  p.hfrac = hg.mid(2).toDouble(); }
+					p.range = f3.value(4).trimmed();                   // the default z range of the master, if it has one
+					p.boxes = (f3.value(5).trimmed() == "k");           // categorical: separate boxes, as in GMT's reference
+					for (const QString &h : f3[2].trimmed().split(',', Qt::SkipEmptyParts))
+						p.cols.push_back(QColor(QString("#") + h).rgb());
+				if (p.cols.size() >= 2) pals->push_back(std::move(p));
+			}
+		}
+		if (pals->empty()) {
+			QMessageBox::warning(s->win, "CPT gallery", n < 0
+				? QString::fromUtf8(buf.data(), std::min(-n, (int)buf.size()))
+				: QString("GMT returned no palettes."));
+			return;
+		}
+	}
+
+	QDialog *d = new QDialog(s->win);
+	d->setAttribute(Qt::WA_DeleteOnClose);
+	d->setWindowFlags(Qt::Window | Qt::WindowCloseButtonHint | Qt::WindowMinimizeButtonHint);   // minimise = park
+	d->setWindowTitle("CPT gallery");
+	// A row is the strip + the LONGEST name in full (never elided), so two of them side by side set the width.
+	int nameW = 0;
+	for (const Pal &p : *pals) nameW = std::max(nameW, d->fontMetrics().horizontalAdvance(p.shortName));
+	const int gridW = 192 + 12 + nameW + 24;
+	const int rowH = std::max(23, d->fontMetrics().height()) + 6;     // the NAME must fit its row, whatever the DPI
+	d->resize(2 * gridW + 50, 640);
+	QVBoxLayout *lay = new QVBoxLayout(d);
+	QHBoxLayout *top = new QHBoxLayout;
+	QLineEdit *filter = new QLineEdit(d);
+	filter->setPlaceholderText("Filter by name");
+	filter->setClearButtonEnabled(true);
+	QPushButton *bCopy = new QPushButton("Copy name", d);
+	bCopy->setAutoDefault(false);
+	QCheckBox *rev = new QCheckBox("Reverse", d);
+	rev->setToolTip("Flip the colours, in the strips and in what is applied to the grid.");
+	if (custom) {                                       // that layer's own door takes a name, not a flipped palette
+		rev->setEnabled(false);
+		rev->setToolTip("Not available for this layer: its colour door takes a palette name.");
+	}
+	top->addWidget(filter, 1);
+	top->addWidget(rev);
+	top->addWidget(bCopy);
+	lay->addLayout(top);
+	// One tab per sub-folder of GMT's share/cpt, in the order Julia sent them (a folder this GMT
+	// lacks never arrives, so it has no tab).
+	QTabWidget *tabs = new QTabWidget(d);
+	std::vector<QListWidget *> lists;
+	std::vector<int> listOf;                     // pals index -> its list
+	for (const Pal &p : *pals) {
+		int k = -1;
+		for (int i = 0; i < (int)lists.size(); ++i)
+			if (tabs->tabText(i) == p.group) { k = i; break; }
+		if (k < 0) {
+			QListWidget *l = new QListWidget(tabs);
+			l->setIconSize(QSize(192, 23));
+			l->setFlow(QListView::LeftToRight);
+			l->setWrapping(true);
+			l->setResizeMode(QListView::Adjust);
+			l->setGridSize(QSize(gridW, rowH));
+			l->setTextElideMode(Qt::ElideNone);
+			l->setUniformItemSizes(true);
+			l->setSpacing(1);
+			l->setToolTip("Click a palette to colour this window's grid with it.");
+			tabs->addTab(l, p.group);
+			lists.push_back(l);
+			k = (int)lists.size() - 1;
+		}
+		listOf.push_back(k);
+	}
+	lay->addWidget(tabs, 1);
+	// The LAST tab, "Custom", is not a list: a palette typed by name or picked as a .cpt file.
+	QWidget *customPage = new QWidget(tabs);
+	QVBoxLayout *cl = new QVBoxLayout(customPage);
+	QLabel *cLab = new QLabel("The name of any GMT palette (e.g. viridis, SCM/roma), or a .cpt file:", customPage);
+	cLab->setWordWrap(true);
+	QLineEdit *cEdit = new QLineEdit(customPage);
+	cEdit->setPlaceholderText("palette name or path to a .cpt file");
+	QPushButton *cBrowse = new QPushButton("Browse…", customPage);
+	QPushButton *cApply = new QPushButton("Apply", customPage);
+	cBrowse->setAutoDefault(false);  cApply->setAutoDefault(false);
+	QHBoxLayout *cr = new QHBoxLayout;
+	cr->addWidget(cEdit, 1);  cr->addWidget(cBrowse);  cr->addWidget(cApply);
+	cl->addWidget(cLab);
+	cl->addLayout(cr);
+	cl->addStretch(1);
+	tabs->addTab(customPage, "Custom");
+	auto curList = [=]() -> QListWidget * {
+		const int i = tabs->currentIndex();
+		return (i >= 0 && i < (int)lists.size()) ? lists[i] : nullptr;
+	};
+	QLabel *status = new QLabel(d);
+	status->setWordWrap(true);
+	lay->addWidget(status);
+
+	// Rendered at the screen's own pixel density and with NO smoothing, so a one-pixel colour class stays a
+	// crisp block instead of being blended into its neighbours by an upscaled icon.
+	const qreal dpr = d->devicePixelRatioF();
+	// One palette strip, with GMT's own hinge marker as in its CPT reference page: a BLACK triangle under the
+	// bar for a hard hinge, a WHITE one for a soft hinge, at the hinge position.
+	const int stripH = 18, markH = 5;
+	auto strip = [dpr, stripH, markH](const Pal &p, bool r) {
+		const QVector<QRgb> &c = p.cols;
+		QImage im(c.size(), 1, QImage::Format_RGB32);
+		for (int i = 0; i < c.size(); ++i) im.setPixel(i, 0, c[r ? c.size() - 1 - i : i]);
+		const int W = qRound(192 * dpr), H = qRound((stripH + markH) * dpr);
+		QPixmap pm(W, H);
+		pm.fill(Qt::transparent);
+		QPainter pt(&pm);
+		if (p.boxes) {
+			// A categorical palette, as GMT's reference draws it: its first colours as separate outlined boxes.
+			const int n = c.size();
+			const double gap = 3.0 * dpr, bw = (W - 1.0 - gap * (n - 1)) / n, bh = stripH * dpr - 1.0;
+			pt.setPen(QPen(Qt::black, std::max(1.0, dpr * 0.8)));
+			for (int i = 0; i < n; ++i) {
+				pt.setBrush(QColor(c[r ? n - 1 - i : i]));
+				pt.drawRect(QRectF(0.5 + i * (bw + gap), 0.5, bw, bh));
+			}
+		}
+		else
+			pt.drawImage(0, 0, im.scaled(W, qRound(stripH * dpr), Qt::IgnoreAspectRatio, Qt::FastTransformation));
+		if (!p.hinge.isNull()) {
+			const double f = r ? 1.0 - p.hfrac : p.hfrac;
+			const double x = f * W, y0 = stripH * dpr, hw = 2.5 * dpr, y1 = H - 0.5 * dpr;
+			const QPointF tri[3] = { QPointF(x, y0), QPointF(x - hw, y1), QPointF(x + hw, y1) };
+			pt.setRenderHint(QPainter::Antialiasing, true);
+			pt.setPen(QPen(Qt::black, std::max(1.0, dpr * 0.8), Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));   // the OUTLINE is what shows a white triangle
+			pt.setBrush(p.hinge == QChar('h') ? QBrush(Qt::black) : QBrush(Qt::white));
+			pt.drawPolygon(tri, 3);
+		}
+		pt.end();
+		pm.setDevicePixelRatio(dpr);
+		return pm;
+	};
+	for (int i = 0; i < (int)pals->size(); ++i) {
+		const Pal &p = (*pals)[i];
+		QListWidgetItem *it = new QListWidgetItem(QIcon(strip(p, false)), p.shortName, lists[listOf[i]]);
+		it->setData(Qt::UserRole, p.name);          // the full "folder/name" GMT is asked for
+		it->setData(Qt::UserRole + 1, i);
+		QString tip = p.name;
+		if (!p.range.isEmpty()) tip += "\nDefault z range: " + p.range;
+		if (!p.hinge.isNull()) tip += QString("\n%1 hinge at z = 0").arg(p.hinge == QChar('h') ? "Hard" : "Soft");
+		it->setToolTip(tip);
+	}
+	auto refill = [=]() {                       // the strips follow the Reverse box; the filter hides rows
+		const QString f = filter->text().trimmed();
+		for (QListWidget *l : lists)
+			for (int i = 0; i < l->count(); ++i) {
+				QListWidgetItem *it = l->item(i);
+				{ const Pal &q = (*pals)[it->data(Qt::UserRole + 1).toInt()]; it->setIcon(QIcon(strip(q, rev->isChecked()))); }
+				it->setHidden(!f.isEmpty() && !it->text().contains(f, Qt::CaseInsensitive));
+			}
+	};
+	// THE apply, for a palette NAME (a gallery entry, or whatever the Custom tab holds): the layer the
+	// gallery was opened for when the Color Bar row pinned one, else the window's active grid, resolved at
+	// the moment of the click.
+	auto applyName = [=](const QString &nm) {
+		if (nm.isEmpty()) return;
+		if (!sceneAlive(s)) { status->setText("This window is gone."); return; }
+		if (custom) {                                   // a layer with its own way of taking a palette name
+			custom(nm);
+			status->setText(nm + " — applied");
+			return;
+		}
+		ActiveGrid ag;
+		if (pinSel != INT_MIN) { ag.valid = true;  ag.tag = pinSel;  ag.zmin = pinMin;  ag.zmax = pinMax;  ag.name = "this grid"; }
+		else                     ag = resolveActiveGrid(s);
+		if (!ag.valid) {
+			status->setText(nm + " — this window shows no grid to colour.");
+			return;
+		}
+		QString esc = nm;
+		esc.replace('\\', '/').replace('"', ' ');           // a Windows path is spelled with / for Julia
+		const std::string cmd = "InteractiveGMT._cptgal_apply(Ptr{Cvoid}(UInt(" +
+			std::to_string((unsigned long long)reinterpret_cast<uintptr_t>(s)) + ")), \"" + esc.toStdString() +
+			"\", " + (rev->isChecked() ? "true" : "false") + QString(", %1, %2, %3)")
+			.arg(ag.zmin, 0, 'g', 17).arg(ag.zmax, 0, 'g', 17).arg(ag.tag).toStdString();
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		std::vector<char> buf(1 << 12);
+		const int n = g_juliaEval(s, cmd.c_str(), buf.data(), (int)buf.size());
+		QApplication::restoreOverrideCursor();
+		if (n < 0) {
+			const QString msg = QString::fromUtf8(buf.data(), std::min(-n, (int)buf.size()));
+			sceneLogError(s, msg);
+			status->setText(nm + " — failed: " + msg.left(200));
+		}
+		else
+			status->setText(nm + (rev->isChecked() ? " (reversed)" : "") + " — applied to " +
+			                QString::fromStdString(ag.name));
+	};
+	auto apply = [=](QListWidgetItem *it) { if (it) applyName(it->data(Qt::UserRole).toString()); };
+	// The palette the open tab is pointing at: the selected row of a folder tab, the typed name on Custom.
+	auto currentName = [=]() -> QString {
+		QListWidget *l = curList();
+		if (!l) return cEdit->text().trimmed();
+		QListWidgetItem *it = l->currentItem();
+		return it ? it->data(Qt::UserRole).toString() : QString();
+	};
+	QObject::connect(filter, &QLineEdit::textChanged, d, [=](const QString &) { refill(); });
+	QObject::connect(rev, &QCheckBox::toggled, d, [=](bool) { refill(); applyName(currentName()); });
+	for (QListWidget *l : lists) {
+		QObject::connect(l, &QListWidget::itemClicked, d, [=](QListWidgetItem *it) { apply(it); });
+		QObject::connect(l, &QListWidget::itemActivated, d, [=](QListWidgetItem *it) { apply(it); });
+	}
+	// Custom: any name GMT's makecpt takes, or a .cpt file (typed or picked).
+	QObject::connect(cApply, &QPushButton::clicked, d, [=]() { applyName(cEdit->text().trimmed()); });
+	QObject::connect(cEdit, &QLineEdit::returnPressed, d, [=]() { applyName(cEdit->text().trimmed()); });
+	QObject::connect(cBrowse, &QPushButton::clicked, d, [=]() {
+		const QString p = QFileDialog::getOpenFileName(d, "Select a CPT file", prefStartDir(),
+			"CPT files (*.cpt);;All files (*)");
+		if (p.isEmpty()) return;
+		rememberStartDir(p);
+		cEdit->setText(p);
+		applyName(p);
+	});
+	QObject::connect(bCopy, &QPushButton::clicked, d, [=]() {
+		const QString nm = currentName();
+		if (nm.isEmpty()) return;
+		QApplication::clipboard()->setText(nm);
+		status->setText("Copied the name " + nm + ".");
+	});
+	status->setText(QString("%1 GMT palettes. Click one to colour this window's grid.").arg((int)pals->size()));
+	// MINIMISE PARKS the gallery as a Scene Objects handle, like every parkable tool (the shared
+	// parkOnMinimise / parkTool / unparkTool): double-click the handle to bring it back with its tab,
+	// filter and Reverse box as they were.
+	auto unpark = [s, d]() {
+		if (!sceneAlive(s)) return;
+		unparkTool(s, d);
+		d->setWindowState(d->windowState() & ~Qt::WindowMinimized);
+		d->showNormal();
+		d->raise();
+		d->activateWindow();
+	};
+	auto parkedMenu = [s, d, unpark](const QPoint &g) {
+		QMenu m;
+		QAction *aShow = m.addAction("Show");
+		m.addSeparator();
+		QAction *aDel = m.addAction("Delete");
+		QAction *pick = m.exec(g);
+		if (pick == aShow) unpark();
+		else if (pick == aDel) { unparkTool(s, d); d->close(); }
+	};
+	parkOnMinimise(d, [s, d, unpark, parkedMenu]() {
+		if (!sceneAlive(s)) return;
+		d->setWindowState(d->windowState() & ~Qt::WindowMinimized);
+		d->hide();
+		parkTool(s, d, "CPT gallery", IC_ColorBar,
+		         "Minimised CPT gallery — double-click to bring it back, click for Show / Delete",
+		         unpark, parkedMenu);
+	});
+	QObject::connect(d, &QObject::destroyed, [s, d]() { if (sceneAlive(s)) unparkTool(s, d); });
+	d->show();
+}
+
+// ============================================================================================
 // grdhisteq (GMT menu) — histogram equalization of the window's grid. Loaded at RUNTIME via
 // QUiLoader from deps/ui/grdhisteq_dialog.ui.
 //
@@ -36472,6 +36751,7 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 	});
 	// Make CPT drives makecpt AND grd2cpt. makecpt needs no grid (a master + a typed range is a
 	// palette), so the dialog opens either way and says so when a grid is what is missing.
+	mGMT->addAction("CPT gallery", [s]() { showCptGallery(s); });
 	mGMT->addAction("Make CPT (makecpt / grd2cpt)", [win, s]() {
 		auto *w = new CptBuildDialog(win, s);
 		if (w->dlg) w->dlg->show();

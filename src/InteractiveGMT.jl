@@ -160,6 +160,7 @@ include("xyz2grd.jl")    # GMT menu > xyz2grd: an x,y,z table whose points sit o
 include("grdfill.jl")    # GMT menu > grdfill: fill the holes in the window's grid, or just find them
 include("trend2d.jl")    # GMT menu > trend2d: polynomial z = f(x,y) fitted to an x,y,z table
 include("cptbuild.jl")   # GMT menu > Make CPT: one dialog over makecpt and grd2cpt
+include("cptgallery.jl") # GMT menu > CPT gallery: every GMT master palette as a clickable strip
 include("gravfft.jl")    # GMT menu > gravfft: spectral geopotential, isostasy, admittance & coherence
 include("grdrotater.jl") # GMT menu > grdrotater: reconstruct the window's grid by an Euler rotation
 include("talwani2d.jl")  # GMT menu > talwani2d: anomalies over 2-D bodies given as cross-sections

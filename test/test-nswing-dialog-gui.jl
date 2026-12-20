@@ -25,7 +25,7 @@
 	GMT.gmtwrite(bathy, deepcopy(G))
 
 	f = IG.iview()                                       # the empty launcher: no grid of its own
-	g = nothing
+	g = Ref{Any}(nothing)		# a Ref: a bare `g = ...` inside the try made a new local, and its window leaked
 	try
 		r = dlg(f.h, "")
 		@test r["level"] == "0"
@@ -46,16 +46,16 @@
 		@test base isa GMT.GMTgrid && size(IG._zmat(base)) == (length(y), length(x))
 		@test isempty(nests)                             # level 0 is never a nest
 
-		g = IG.viz(GMT.peaks())                          # a window WITH a grid: level 0 is that grid
-		r = dlg(g.h, "")
+		g[] = IG.viz(GMT.peaks())                        # a window WITH a grid: level 0 is that grid
+		r = dlg(g[].h, "")
 		@test r["level"] == "1"
 		# ...and level 0 NAMES it: the window's base grid, before "In memory grid"
-		nm = IG._scene_state(g)["surf_name"]
+		nm = IG._scene_state(g[])["surf_name"]
 		@test !isempty(nm) && r["level0text"] == "$nm — In memory grid"
 	finally
 		GmtvtkTest._register_console_eval_test(false)
 		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
-		g === nothing || ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), g.h)
+		g[] === nothing || ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), g[].h)
 	end
 	for _ in 1:10; IG._pump_once(); sleep(0.02); end
 end

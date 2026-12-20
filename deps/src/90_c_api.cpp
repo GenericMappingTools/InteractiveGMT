@@ -4516,7 +4516,7 @@ GMTVTK_API int gmtvtk_notebook_test(void *handle, int action, const char *text, 
 	case 7: {
 		if (!okK) return 0;
 		QKeyEvent ev(QEvent::KeyPress, Qt::Key_Return, Qt::ShiftModifier);
-		QApplication::sendEvent(nb->cells[k]->ed, &ev);
+		nb->cellKey(nb->cells[k], &ev);   // the editor's own Shift+Return handler, asked directly: dispatching the event leaves Qt's global modifier on Shift for every later test in the process
 		QApplication::processEvents();
 		return nb->cur + 1;
 	}
@@ -10303,7 +10303,16 @@ GMTVTK_API int gmtvtk_colorbar_fonts_set_test(void *handle, int route, int land,
 		const double dpr = s->widget->devicePixelRatioF();
 		const int H = s->widget->renderWindow()->GetSize()[1];
 		const QPoint at(int(0.5 * (bb[0] + bb[1]) / dpr), int((H - 0.5 * (bb[2] + bb[3])) / dpr));
-		armDialog();
+		QTimer::singleShot(50, [&result, armDialog]() {           // inside the right-click menu's exec
+			auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+			QAction *pick = nullptr;
+			if (m) for (QAction *a : m->actions()) if (a->text() == "Labels and fonts") pick = a;
+			if (!pick) { if (m) m->close(); return; }
+			result = -3;
+			armDialog();
+			m->close();
+			pick->trigger();
+		});
 		QContextMenuEvent ce(QContextMenuEvent::Mouse, at, s->widget->mapToGlobal(at));
 		QApplication::sendEvent(s->widget, &ce);
 		QApplication::processEvents();
