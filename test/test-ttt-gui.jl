@@ -36,7 +36,8 @@ end
 			IG._clear_tool_errors!()
 			ok_ = GC.@preserve req IG._on_ttt(f.h, Base.unsafe_convert(Cstring, req))   # the string must outlive the call: a bare cconvert temporary is freed under GC pressure
 			# a 0 is a refusal the tool logged in words: print them, or the run log only says "0 == 1"
-			@test ok_ == 1 context = join(IG._tool_errors(), " | ")
+			ok_ == 1 || @info "travel times refused" join(IG._tool_errors(), " | ")   # `@test ... context=` needs Julia 1.11
+			@test ok_ == 1
 			R = IG._find_object_exact(f.h, :grid, "Travel time (h)")
 			@test R !== nothing
 			R === nothing && continue

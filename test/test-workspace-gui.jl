@@ -15,7 +15,7 @@
 	fold() = ccall(_test_fn(:gmtvtk_workspace_fold_test), Cint, (Ptr{Cvoid},), fig.h)
 	pump()
 	# the test runner is a script host: its globals (made before the first window) are hidden...
-	@test IG._ws_listing(fig.h, true) isa String && !isempty(PROGRAM_FILE)
+	@test IG._ws_listing(fig.h, true) isa String    # (Pkg.test runs through -e: PROGRAM_FILE is empty on CI)
 	push!(IG._WS_BASE, :ws_hostglobal)
 	Core.eval(Main, :(ws_hostglobal = 1))
 	@test !occursin("ws_hostglobal\t", IG._ws_listing(fig.h, true))
