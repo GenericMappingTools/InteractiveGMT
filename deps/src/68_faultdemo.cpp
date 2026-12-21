@@ -27,6 +27,10 @@ static void faultDemoTrace(const char *line);   // gesture probe sink (defined b
 class FaultDemoView : public GLView {
 public:
 	FaultDemoView(QWidget *parent = nullptr) : GLView() { setParent(parent); }
+	// The gizmo comes off HERE, while this view and its interactor still exist: the dialog's destroyed()
+	// fires after ~QWidget has already deleted its children, too late for disableGizmo.
+	std::function<void()> teardown;
+	~FaultDemoView() override { if (teardown) teardown(); }
 	// THE WORLD POINT THE HANDLE STANDS ON. `Gizmo::panOff` is an offset from the camera's focal point,
 	// and in this window something zeroes it once per mouse-move: VTK's own interactor adapter forwards
 	// the drag to the trackball style, whose InteractionEvent runs the gizmo's ResetViewCB. Banking a
@@ -1243,12 +1247,10 @@ static QDialog *faultDemoOpen(QWidget *parent, Scene *scene) {
 			});
 		}
 	}
-	QObject::connect(f->dialog, &QObject::destroyed, [f] {
-		// Same teardown order as a window's: the gizmo's props/light/observers come off the renderer
-		// and the interactor FIRST (disableGizmo), then its Scene goes.
-		if (f->gizScene) { disableGizmo(f->gizScene); delete f->gizScene; f->gizScene = nullptr; }
-		delete f;
-	});
+	// Same teardown order as a window's: the gizmo's props/light/observers come off the renderer
+	// and the interactor FIRST (disableGizmo), then its Scene goes.
+	f->view->teardown = [f] { if (f->gizScene) { disableGizmo(f->gizScene); delete f->gizScene; f->gizScene = nullptr; } };
+	QObject::connect(f->dialog, &QObject::destroyed, [f] { delete f; });
 	// Already SHOWN (above, before the mesh build) — raised and activated once more now that it is fully
 	// furnished. An unparented window is no longer OWNED by the viewer, which is what stopped it covering
 	// the main iGMT window, and that also stopped it being placed in front on its own: independent

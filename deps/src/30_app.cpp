@@ -404,8 +404,9 @@ struct ReplConsole : QPlainTextEdit {
 			if (m != MJulia) {                       // a Julia string literal of the command
 				QString lit = cmd.trimmed();
 				lit.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$");
-				code = m == MPkg ? "begin import Pkg; Pkg.REPLMode.pkgstr(\"" + lit + "\"); nothing end"
-				                 : "begin import REPL; Core.eval(Main, REPL.helpmode(\"" + lit + "\")) end";
+				// stdlibs by UUID: an environment without @stdlib on LOAD_PATH (Pkg.test) refuses `import REPL`
+				code = m == MPkg ? "begin local P = Base.require(Base.PkgId(Base.UUID(\"44cfe95a-1eb2-52ea-b672-e2afdf69b78f\"), \"Pkg\")); Base.invokelatest(() -> P.REPLMode.pkgstr(\"" + lit + "\")); nothing end"
+				                 : "begin local R = Base.require(Base.PkgId(Base.UUID(\"3fa0cd96-eef1-5676-8a61-b3b8758bbffb\"), \"REPL\")); Core.eval(Main, Base.invokelatest(() -> R.helpmode(\"" + lit + "\"))) end";
 			}
 			const std::string s = code.toStdString();
 			busy = true;

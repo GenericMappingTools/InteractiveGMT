@@ -1,4 +1,5 @@
 [deps]
+GMT = "5752ebe1-31b9-557e-87aa-f909b540aa54"
 InteractiveGMT = "3c546f1b-5575-514c-865e-7c2fc24caa84"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 TestItems = "1c621080-faea-4a02-84b6-bbd5e436b8fe"

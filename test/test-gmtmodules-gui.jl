@@ -932,7 +932,9 @@ end
 		pump()
 		over = hover(f.h, 5.0, 5.0)
 		@test occursin("rgb", over) && !occursin("z =", over)           # the image answers, with its colour
-		zs = match(r"z = (-?[0-9.]+)", hover(f.h, 15.0, 5.0))            # beside it, the grid's own z (≈ 515)
+		beside = hover(f.h, 15.0, 5.0)
+		zs = match(r"z = (-?[0-9.]+)", beside)                           # beside it, the grid's own z (≈ 515)
+		zs === nothing && @warn "readout beside the image has no z" beside
 		@test zs !== nothing && abs(parse(Float64, zs[1]) - 515) < 2
 		@test IG._displayed_image_at(f.h, 5.0, 5.0)[1] == "ZZpic"
 		@test IG._displayed_image_at(f.h, 15.0, 5.0)[2] === nothing      # a grid is displayed there

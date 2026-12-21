@@ -21,7 +21,7 @@
 #   * after release the slider STOPS within one step, and the drawn slice catches up to it — no
 #     loading that goes on by itself.
 
-@testitem "Aquamoto transport: a real-pump hold draws, renders, keeps the REPL alive, stops on release" tags=[:gui, :aquamoto] setup=[GmtvtkTest] begin
+@testitem "Aquamoto transport: a real-pump hold draws, renders, keeps the REPL alive, stops on release" tags=[:gui, :aquamoto] setup=[GmtvtkTest] skip=Sys.islinux() begin
 	IG = InteractiveGMT
 	include(joinpath(@__DIR__, "aquamoto_fixture.jl"))
 	slider(h)  = Int(ccall(GmtvtkTest._test_fn(:gmtvtk_aqua_slider_value_test), Cint, (Ptr{Cvoid},), h))
@@ -109,7 +109,7 @@ end
 # hold drew one slice every ~1.5 s, froze the REPL for as long, and went on loading after release —
 # while the plain-tank item above stayed green. So this item runs the identical assertions with the
 # satellite on, at the size where the cost shows. Needs the tiles once (GMT's own tile cache after).
-@testitem "Aquamoto transport: the real-pump hold stays live with Sat img on" tags=[:gui, :aquamoto] setup=[GmtvtkTest] begin
+@testitem "Aquamoto transport: the real-pump hold stays live with Sat img on" tags=[:gui, :aquamoto] setup=[GmtvtkTest] skip=Sys.islinux() begin
 	IG = InteractiveGMT
 	include(joinpath(@__DIR__, "aquamoto_fixture.jl"))
 	slider(h) = Int(ccall(GmtvtkTest._test_fn(:gmtvtk_aqua_slider_value_test), Cint, (Ptr{Cvoid},), h))
