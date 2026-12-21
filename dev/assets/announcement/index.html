@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>i'GMT — the Generic Mapping Tools, now with a window</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: one reading column like a forum post, figures allowed to run wider; a thin "post chrome" header. */
+:root {
+  --bg: #eef1f4;          /* page around the post: cool grey leaning to the viewer's ocean blue */
+  --card: #ffffff;        /* the post itself */
+  --fg: #18202a;
+  --muted: #5b6776;
+  --line: #d6dce3;
+  --accent: #1f6fb2;      /* bathymetry blue */
+  --warn-bg: #fff2cc;     /* placeholder chips */
+  --warn-fg: #6b4e00;
+  --code-bg: #f3f5f8;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f141a; --card: #161d25; --fg: #e3e8ee; --muted: #93a0ae; --line: #2a3440;
+  --accent: #6fb3ec; --warn-bg: #3d3210; --warn-fg: #f3d27a; --code-bg: #1d2630; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f141a; --card: #161d25; --fg: #e3e8ee; --muted: #93a0ae; --line: #2a3440;
+  --accent: #6fb3ec; --warn-bg: #3d3210; --warn-fg: #f3d27a; --code-bg: #1d2630; color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font: 16px/1.62 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 56px; }
+.note { max-width: 860px; margin: 0 auto 14px; color: var(--muted); font-size: 13.5px; }
+.note b { color: var(--fg); font-weight: 600; }
+article { max-width: 860px; margin: 0 auto; background: var(--card); border: 1px solid var(--line);
+  border-radius: 10px; padding: clamp(18px, 4vw, 40px); }
+.meta { display: flex; gap: 10px; align-items: center; color: var(--muted); font-size: 13px; margin-bottom: 18px; flex-wrap: wrap; }
+.meta .cat { font-family: var(--mono); font-size: 12px; border: 1px solid var(--line); border-radius: 4px; padding: 1px 7px; }
+h1, h2 { font-family: var(--display); text-wrap: balance; line-height: 1.2; }
+h1 { font-size: clamp(26px, 4.4vw, 38px); margin: 0 0 22px; letter-spacing: -0.01em; }
+h2 { font-size: 22px; margin: 40px 0 10px; }
+p, ul { max-width: 68ch; }
+p { margin: 12px 0; }
+ul { padding-left: 20px; } li { margin: 6px 0; }
+a { color: var(--accent); }
+b, strong { font-weight: 600; }
+code { font-family: var(--mono); font-size: 0.9em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+pre { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto;
+  font: 14px/1.55 var(--mono); }
+pre code { background: none; padding: 0; }
+figure { margin: 20px 0; }
+figure img, figure video { width: 100%; height: auto; display: block; border-radius: 6px; border: 1px solid var(--line); background: #1b2633; }
+figure > img { width: 60%; margin: 0 auto; }                 /* a single figure: 60 % of the column, centred */
+.grid figure > img { width: 100%; }                          /* side-by-side pairs keep their cell width */
+figcaption { color: var(--muted); font-size: 13.5px; margin-top: 6px; }
+.grid { display: grid; gap: 12px; margin: 20px 0; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); align-items: start; }
+.grid figure { margin: 0; min-width: 0; }
+.ph { background: var(--warn-bg); color: var(--warn-fg); font-family: var(--mono); font-size: 13px; padding: 1px 6px; border-radius: 4px; }
+details { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 14px; color: var(--muted); font-size: 14px; }
+summary { cursor: pointer; color: var(--fg); font-weight: 500; }
+summary:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sec-title { font-weight: 600; }
+</style>
+</head>
+<body>
+
+<article>
+  <h1>i'GMT: the Generic Mapping Tools, now with a window</h1>
+
+  <figure>
+    <img src="web/01_hero_canaries.jpg" alt="The Canary Islands in 3-D, lit with physically based rendering" width="1600" height="576">
+  </figure>
+
+  <p>GMT has drawn the maps of the Earth sciences for over thirty years, from the command line, in PostScript. <strong>i'GMT</strong> (InteractiveGMT.jl) gives it a window.</p>
+  <p>It is a native Qt 6 + VTK application built on <a href="https://github.com/GenericMappingTools/GMT.jl">GMT.jl</a>. Open a grid and it stands up in 3-D, lit and coloured. Drop a table on it and it lands on the surface. Run a tsunami over it, compute the gravity anomaly of a body under it, grid the multibeam swaths that measured it, or hang the seismic profile that crossed it. A Julia console docked in the same window puts all of GMT.jl on the data you are looking at.</p>
+
+  <h2>What it is</h2>
+  <ul>
+    <li><strong>A real GUI for GMT, without leaving the command line.</strong> Most dialogs are a thin skin over a real GMT.jl call. The Julia console lives in the window, with <code>fig</code> already bound to it.</li>
+    <li><strong>3-D first.</strong> Grids, point clouds, solids, polygon meshes, volumes, cubes and whole globes.</li>
+    <li><strong>Non-blocking.</strong> <code>viz(G)</code> returns a live handle at once; the REPL stays yours.</li>
+    <li><strong>Big grids.</strong> Level-of-detail drawing on the map and on the globe: a 21 600 × 9 600 grid on the globe zooms in with under 3 GB of memory.</li>
+    <li><strong>Cross-platform.</strong> Windows, macOS and Linux. A one-shot Windows installer ships Julia, GMT.jl and the GMT CLI together.</li>
+  </ul>
+<pre><code>using InteractiveGMT             # re-exports GMT.jl
+fig = viz(GMT.peaks())           # a window, and a handle to it
+add!(fig, [x y z]; mode=:points) # anything else goes on top</code></pre>
+
+  <figure>
+    <img src="web/02_console.jpg" alt="One line in the docked Julia console adds 1000 m contours to the scene" width="1600" height="1164">
+    <figcaption>One line in the docked Julia console adds 1000 m contours to the scene.</figcaption>
+  </figure>
+
+  <h2>From the window to a GMT.jl script</h2>
+  <p><strong>File → Plot Vector graphics…</strong> writes the GMT.jl script that redraws the window as a GMT figure: region, projection, palette, every layer in order, the colour bar. Run it, save it, or edit it. It works for the globe view too.</p>
+  <figure>
+    <img src="web/20_script_editor.jpg" alt="The GMT.jl script iGMT writes for a window" width="1600" height="1171">
+    <figcaption>The GMT.jl script iGMT writes for the Canary Islands window.</figcaption>
+  </figure>
+  <p><strong>Graph…</strong> shows the same script as a visual script: one box per step, joined by wires, each with the figure as it stands after that step. Click a value to change it, add a step from the palette (grids as images or 3-D surfaces, contours, lines, symbols, coastlines, borders, grid lines, map scale, text, colour bar) or remove one, and Run.</p>
+  <figure>
+    <img src="web/21_script_graph.jpg" alt="The same script as a visual script: boxes, wires and the figure after each step" width="1600" height="905">
+    <figcaption>The same script as a visual script: boxes, wires and the figure after each step.</figcaption>
+  </figure>
+
+  <h2>Finish the figure like a designer: VectorCraft and PhotoCraft</h2>
+  <p><strong>The figure does not stop at the script.</strong> In the Plot Vector graphics… editor, <strong>Run and Edit in VectorCraft</strong> runs the script and opens the figure in <strong>VectorCraft, an Illustrator-style vector editor</strong>: the map arrives as vectors (EPS), to retouch and save as SVG, PDF, AI or PNG. <strong>Run and Edit in PhotoCraft</strong> opens it as a 300 dpi PNG in <strong>PhotoCraft, a Photoshop-style image editor</strong> (PNG, JPEG, PSD).</p>
+  <p><strong>Images go there and come back.</strong> Right-click an image, or a grid, in Scene Objects → <strong>Edit in PhotoCraft</strong>; edit it; <strong>Get back from PhotoCraft</strong> puts the edited picture in place of the original — on a grid, draped over its relief. Both editors are downloaded from their GitHub releases and installed from the same dialog (Install VectorCraft… / Install PhotoCraft…).</p>
+  <figure>
+    <img src="web/27_vectorcraft.jpg" alt="The window's map opened as vectors in VectorCraft, an Illustrator-style editor" width="1600" height="950">
+    <figcaption>The window's map opened as vectors in VectorCraft, an Illustrator-style editor.</figcaption>
+  </figure>
+  <figure>
+    <img src="web/28_photocraft.jpg" alt="The same map as a 300 dpi picture in PhotoCraft, a Photoshop-style editor" width="1600" height="950">
+    <figcaption>The same map as a 300 dpi picture in PhotoCraft, a Photoshop-style editor.</figcaption>
+  </figure>
+
+  <h2>Notebooks</h2>
+  <p><strong>Tools → Notebook → Jupyter</strong> opens a Jupyter-style notebook inside i'GMT: Julia code cells and markdown text cells, each cell's output right under it — what it printed, its value or its error, and every GMT.jl figure it made, as a picture. <code>fig</code> is the window the notebook was opened from, so a cell drives that window as the console does. Notebooks open and save as <code>.ipynb</code> (outputs kept, so they open in Jupyter too) or as plain <code>.jl</code> files in the <code># %%</code> cell format, which stay valid Julia. Shift+Enter runs a cell, as in Jupyter; no Jupyter or Python install is needed.</p>
+
+  <h2>One window, many sciences</h2>
+  <p><span class="sec-title">Topography and bathymetry.</span> Hillshade, PBR materials and lights, image drapes, vertical exaggeration, swipe and link between layers, web tiles and base maps, EMODNET, Earth regions, profiles and vertical curtains. GMT → CPT gallery shows every GMT colour palette as a strip, to filter by name, reverse or copy.</p>
+  <figure>
+    <img src="web/03_curtain_cadiz.jpg" alt="A seismic profile hung as a wall under the Gulf of Cádiz seafloor" width="1600" height="516">
+    <figcaption>A seismic profile hung as a wall under the Gulf of Cádiz seafloor.</figcaption>
+  </figure>
+  <p><span class="sec-title">Mosaics.</span> Web-tile mosaics of satellite imagery, street or terrain maps (Bing, Google, OpenStreetMap, Esri) at any zoom, through GMT.jl's <code>mosaic</code>: pick the tiles in the Tiles Tool, or ask for a grid's own region and drape the mosaic over its relief. EMODNET bathymetry comes back as one grid mosaicked from its pieces, and <code>grdblend</code> blends overlapping grids into one. Type a place name in the Geocoder and its region comes back, drawn on the map or opened in the Tiles Tool. <strong>Streaming Earth</strong> (Tools menu) streams Google, Esri, Bing or OpenStreetMap imagery into the window as its own layer, with the capture dates of the pictures on the layer slider.</p>
+  <figure>
+    <img src="web/19_mosaic_tenerife.jpg" alt="A Bing satellite mosaic draped over the relief of Tenerife" width="1600" height="865">
+    <figcaption>A Bing satellite mosaic draped over the relief of Tenerife.</figcaption>
+  </figure>
+
+  <p><span class="sec-title">Drainage analysis.</span> From a DEM alone, where the water goes: drainage basins, the river network and its Strahler order, flow accumulation, the topographic wetness index, the distance to the outlet along the flow, and drain directions in the form LISFLOOD reads. GMT.jl's hydrology functions do the work, and the console can call them too.</p>
+  <figure style="max-width: 560px">
+    <img src="web/25_drainage_order.jpg" alt="The rivers of western Iberia worked out from a DEM, coloured by Strahler order" width="540" height="626">
+    <figcaption>The rivers of western Iberia worked out from a DEM, coloured by Strahler order.</figcaption>
+  </figure>
+
+  <p><span class="sec-title">Multibeam (MB-System inside).</span> Read MB-System formats directly; <code>mbgrid</code>, the CUBE estimator, <code>mbprocess</code>, MBnavadjust, MBedit / MBeditviz / MBnavedit / MBvelocitytool, in the same window the grid opens in. <code>mbmesh</code> turns the soundings into a 3-D mesh, shown in the window. (Windows: MB-System comes with GMT; Linux and macOS: one-click plugin install.)</p>
+  <div class="grid">
+    <figure><img src="web/04_mb_soundings.jpg" alt="1.5 million soundings of a 12-file EM122 survey" width="1511" height="1003"><figcaption>1.5 million soundings of a 12-file EM122 survey; flagged beams in red, ship track in black.</figcaption></figure>
+    <figure><img src="web/05_mb_grid.jpg" alt="The same soundings gridded with mbgrid" width="1600" height="912"><figcaption>The same soundings gridded with <code>mbgrid</code>.</figcaption></figure>
+  </div>
+
+  <p><span class="sec-title">Tsunamis.</span> The NSWING tsunami model with nested grids, Okada elastic deformation from a fault you draw on the map, virtual tide gauges, travel-time maps, the NOAA historical catalogue, and Aquamoto to play the result back as a lit, animated sea over its own bathymetry.</p>
+  <div class="grid">
+    <figure><img src="web/06_tsunami_3d.jpg" alt="An NSWING tsunami spreading towards Iberia and Morocco, in 3-D" width="1600" height="1080"><figcaption>An NSWING tsunami spreading towards Iberia and Morocco, in 3-D.</figcaption></figure>
+    <figure><img src="web/07_tsunami_map.jpg" alt="The same time step as a map" width="1600" height="1174"><figcaption>The same time step as a map.</figcaption></figure>
+  </div>
+
+  <p><span class="sec-title">Fault plane demo.</span> A 3-D block model of a fault: dip, azimuth and rake on sliders, footwall and hanging wall in their own colours, a Play button that slides the hanging wall along the rake, a beachball that follows the mechanism, and an Okada uplift preview in a corner inset. Opened from a fault trace drawn on the map, it starts from that trace.</p>
+  <figure>
+    <img src="web/16_fault_demo.jpg" alt="The Fault plane demo: block model, rake arrow, beachball and Okada inset" width="1600" height="1057">
+    <figcaption>The Fault plane demo: block model, rake arrow, beachball and Okada inset.</figcaption>
+  </figure>
+
+  <p><span class="sec-title">Potential fields and geodynamics.</span> Reduction to the pole, IGRF, total field to components, <code>grdgravmag3d</code>, <code>gravprisms</code>, Talwani 2-D / 3-D, <code>gravfft</code>, flexure, Euler poles and plate rotations, the plate calculator, magnetic isochrons, the geomagnetic bar code, fracture zones.</p>
+  <p><span class="sec-title">Magnetic field lines (3-D).</span> The IGRF field lines for a date you choose, traced around the globe and coloured by field strength, with the magnetic poles marked. The poles' wander from 1900 to now plays as an animation, saves as MP4, or draws as a 2-D track plot.</p>
+  <figure>
+    <img src="web/15_magfield.jpg" alt="IGRF magnetic field lines around the Earth, coloured by field strength" width="1600" height="1126">
+    <figcaption>IGRF 2025 field lines around the Earth, coloured by field strength.</figcaption>
+  </figure>
+  <p><span class="sec-title">Geomagnetic Bar Code.</span> The magnetic polarity time scale of Cande &amp; Kent (1995): normal and reversed chrons as black and white bars, beside an age ruler and the geological epochs. Hover a chron for its name; click anywhere to read its age.</p>
+  <figure style="max-width: 340px">
+    <img src="web/17_barcode.jpg" alt="The Geomagnetic Bar Code: chrons, age ruler and geological epochs" width="675" height="1350">
+    <figcaption>The Geomagnetic Bar Code, 0 to 13 Ma.</figcaption>
+  </figure>
+  <p><span class="sec-title">The geoid on the globe.</span> Any global grid goes on the globe with its own relief. Exaggerate GMT's geoid grid (<code>@earth_geoid</code>) and the Earth shows its real, lumpy figure: the North Atlantic high, the Indian Ocean low.</p>
+  <figure>
+    <img src="web/18_geoid.jpg" alt="The geoid on the globe, relief exaggerated: the Earth's lumpy figure" width="1521" height="1438">
+    <figcaption>The geoid on the globe, relief exaggerated.</figcaption>
+  </figure>
+
+  <p><span class="sec-title">Seismology.</span> Global and USGS recent seismicity, CMT catalogue download and focal mechanisms (beachballs), tomography models sliced, iso-surfaced and cut from netCDF or ASCII. Volume slices: a 3-D Earth model opens as longitude, latitude and depth planes on sliders — as a cube, cut away, or on the globe, lit and read under the cursor — and a polar cross section draws it as the wedge of the globe tomography papers use, with its map above, written out as GMT.jl code. A Jupyter notebook tutorial runs it all. Seismic stations &amp; waveforms: stations and channels from any FDSN data centre (EarthScope, and the European, Japanese and Californian centres) plotted on the map, and the waveforms of the channels you pick fetched into the X,Y plot.</p>
+  <div class="grid">
+    <figure><img src="web/08_focal_iberia.jpg" alt="Focal mechanisms on the SW Iberia relief" width="1600" height="790"><figcaption>Focal mechanisms on the SW Iberia relief (demonstration events).</figcaption></figure>
+    <figure><img src="web/09_lapalma.jpg" alt="The 2021 La Palma earthquakes and the magma body they outline" width="1600" height="791"><figcaption>The 2021 La Palma earthquakes and the magma body they outline, above the cut lower crust.</figcaption></figure>
+  </div>
+  <figure style="max-width: 520px">
+    <img src="web/26_seis_waveform.jpg" alt="The M8.8 Kamchatka earthquake of 29 July 2025, recorded at Albuquerque" width="520" height="230">
+    <figcaption>The M8.8 Kamchatka earthquake of 29 July 2025, recorded at Albuquerque (IU.ANMO), fetched from EarthScope.</figcaption>
+  </figure>
+
+  <p><span class="sec-title">The Satellite menu.</span> From orbit to pixels, in one menu:</p>
+  <ul>
+    <li><strong>Satellite orbits.</strong> Any satellite from a two-line element set (CelesTrak lists, a file or a URL), propagated with SGP4/SDP4: ground tracks or 3-D orbits at their real altitude, the spacecraft where it is now, its imaging swath, a one-day animation, the night side darkened.</li>
+    <li><strong>Copernicus.</strong> Sentinel Hub: Sentinel-1, Sentinel-2 and the Copernicus DEM as pictures or grids for a region. Sentinel-1 SAR product files (<code>.SAFE</code>) found and downloaded, a GRD shown as a grid. Sentinel-2 MSI scenes found by region, date and cloud cover, each with its quicklook: the whole product, or only the bands you tick, cut to your region. ERA5 and the Essential Climate Variables.</li>
+    <li><strong>Landsat.</strong> Landsat 4–9 scenes (USGS Collection 2) from Microsoft Planetary Computer, no account needed, or from USGS EarthExplorer: browse pictures, whole scenes, or bands cut to your region. Cutting reads only that window of the cloud files, never the whole scene. For Landsat and Sentinel-2 alike, Quicklooks 3-D stacks every scene's picture on the ground, one level per pass.</li>
+    <li><strong>NASA.</strong> MODIS scene footprints for any date and the scenes over a point, with their OB.DAAC download links; MODIS L2 swaths to grids; ocean colour; SWOT sea surface and water heights, found, downloaded and shown; HLS time series: a spectral index over Landsat 8/9 and Sentinel-2 merged into one series, a clear look every 2 to 3 days, over a region or inside a field polygon (<code>.kmz</code> too); NIR, SWIR and temperature as well; the series kept as one cube on the layer slider.</li>
+    <li><strong>Remote sensing.</strong> Band stacks from a scene's own files, spectral indices (top-of-atmosphere and surface reflectance), true and false colour, Landsat calibration, a band cube you can cut, K-means and supervised classification. The grid calculator turns a logical expression on a cube into a cube of masks.</li>
+  </ul>
+  <div class="grid">
+    <figure><img src="web/11_sentinel2_globe.jpg" alt="Sentinel-2A: three revolutions and its imaging swath" width="1579" height="1454"><figcaption>Sentinel-2A: three revolutions and its imaging swath.</figcaption></figure>
+    <figure><img src="web/22_swot_ssha.jpg" alt="SWOT sea surface height anomaly along its two swaths" width="520" height="349"><figcaption>SWOT sea surface height anomaly along its two swaths.</figcaption></figure>
+  </div>
+  <div class="grid">
+    <figure><img src="web/23_hls_series.jpg" alt="HLS: mean NDVI of a region from Sentinel-2 and Landsat in one series" width="520" height="244"><figcaption>HLS: mean NDVI of a region, Sentinel-2 and Landsat in one series.</figcaption></figure>
+    <figure><img src="web/24_ndvi_scene.jpg" alt="NDVI of a Landsat scene over Lisbon" width="520" height="438"><figcaption>NDVI of a Landsat scene over Lisbon.</figcaption></figure>
+  </div>
+  <p><span class="sec-title">InSAR.</span> GMTSAR's InSAR programs (73 GMT modules) as a GMT plugin, installed from the menu on Windows, Linux and macOS. Sentinel-1 orbit files fetched per scene from ESA's archive: the job of GMTSAR's <code>download_sentinel_orbits.csh</code>, without <code>csh</code>, on any system.</p>
+  <p><span class="sec-title">The sky.</span> The Earth-Moon system at true scale from 100 AD to 2999 AD, with every solar and lunar eclipse from 1900 to 2100 computed by its own ephemeris. Sun and terminators, day length, the solar system, a sky viewer.</p>
+  <figure style="max-width: 420px">
+    <img src="web/12_eclipse.jpg" alt="Total solar eclipse of 8 April 2024, the Earth seen from the Sun" width="520" height="520">
+    <figcaption>Total solar eclipse of 8 April 2024: the Earth seen from the Sun, with the Moon's shadow.</figcaption>
+  </figure>
+
+  <p><span class="sec-title">Climate and the Earth's pulse.</span> Keeling curve, ENSO, NAO, SOI, Köppen-Geiger, Earth tides, tide stations.</p>
+  <p><span class="sec-title">Charts.</span> An X,Y plot tool with more than thirty chart kinds, plus FFT, spectra, autocorrelation and spline smoothing.</p>
+  <figure>
+    <img src="web/13_xy_charts.jpg" alt="Nine of the X,Y plot tool's chart kinds" width="1588" height="1600">
+    <figcaption>Nine of the X,Y plot tool's chart kinds.</figcaption>
+  </figure>
+  <p><span class="sec-title">Images.</span> Colour editing (indexed and RGB), RGB exploration, binarise, K-means classification, shape detection, CIE76 colour differences, resize and flip, georeferenced GeoTIFF screenshots, Send to Google Earth.</p>
+
+  <h2>Recipes for package authors</h2>
+  <p><code>viz</code> shows GMT's own types. One method teaches it any other type: the recipe only says what the object is in GMT terms, and the window, axes, colour bar, Scene Objects rows and tools come with it.</p>
+<pre><code>InteractiveGMT.iview_recipe(A::Raster) = (mat2grid(A), (; cmap=:batlow))
+viz(my_raster)</code></pre>
+  <p>Rasters.jl's Plots recipes are about 300 lines; this is the same job in one. The manual's <a href="https://www.generic-mapping-tools.org/InteractiveGMT/dev/96-recipes">Recipes</a> page has it with Rasters.jl and Shapefile.jl. (Experimental: the name and signature may still change.)</p>
+
+  <h2>Rescuing two decades of science</h2>
+  <p>Much of this comes from <a href="https://github.com/joa-quim/Mirone">Mirone</a>, a MATLAB geoscience toolbox built over twenty years. Many of its tools have no equivalent anywhere, free or commercial. They were locked inside an ageing, licence-gated runtime. i'GMT is porting them, one dialog and one Julia module at a time, into a modern and open home.</p>
+
+  <h2>Try it</h2>
+  <p>Windows, no Julia yet: <a href="https://github.com/GenericMappingTools/InteractiveGMT/releases/download/installer-latest/iGMT-setup-win64.exe">iGMT-setup-win64.exe</a> installs Julia, GMT.jl and the GMT CLI in one go.</p>
+  <p>Already have Julia:</p>
+<pre><code>using GMT
+iGMTinstall()      # then use the i'GMT icon on your desktop</code></pre>
+  <p>
+  Documentation: <a href="https://www.generic-mapping-tools.org/InteractiveGMT/dev">generic-mapping-tools.org/InteractiveGMT/dev</a>. The manual follows the window's menus; each dialog's green <strong>?</strong> opens its page, and many tools have a step-by-step tutorial (one in Portuguese).<br>
+  Source: <a href="https://github.com/GenericMappingTools/InteractiveGMT">github.com/GenericMappingTools/InteractiveGMT</a>. Issues and ideas welcome.</p>
+  <p>There are no version numbers: i'GMT is a rolling release, and the date shows which build is the latest. Help → Check for Updates brings new code into an installed i'GMT, the Windows installer's bundle included.</p>
+
+  <figure>
+    <img src="web/14_globe.jpg" alt="The whole Earth on i'GMT's globe view" width="1579" height="1439">
+  </figure>
+
+  <details>
+    <summary>Credits</summary>
+    <p><strong>Built on</strong></p>
+    <ul>
+      <li>GMT (Wessel et al., 2019)</li>
+      <li>GMT.jl</li>
+      <li>VTK</li>
+      <li>Qt 6</li>
+      <li>Julia</li>
+      <li>MB-System (Caress &amp; Chayes)</li>
+      <li>CUBE (Calder &amp; Mayer, CCOM/JHC, UNH; engine ported from NOAA OCS <code>bathycube</code>)</li>
+      <li>GMTSAR</li>
+      <li><code>sat_code</code> by Bill Gray (SGP4/SDP4)</li>
+      <li>MATLAB Tools for EarthScope (MathWorks), ported as GMT.jl's FDSN client</li>
+      <li>VectorCraft and PhotoCraft (storytold)</li>
+    </ul>
+    <p><strong>Data services</strong></p>
+    <ul>
+      <li>Copernicus Data Space Ecosystem</li>
+      <li>Copernicus Climate Change Service / ECMWF</li>
+      <li>NASA Earthdata</li>
+      <li>NASA PO.DAAC</li>
+      <li>NASA OB.DAAC</li>
+      <li>NSIDC</li>
+      <li>AVISO / ODATIS</li>
+      <li>Element 84</li>
+      <li>EMODnet</li>
+      <li>NOAA</li>
+      <li>USGS</li>
+      <li>Microsoft Planetary Computer</li>
+      <li>ESA Sentinel-1 orbit archive</li>
+      <li>FDSN data centres (EarthScope and others)</li>
+      <li>OpenStreetMap Nominatim</li>
+      <li>CelesTrak</li>
+      <li>Space-Track</li>
+      <li>IPMA</li>
+      <li>DGT</li>
+      <li>Index DataBase</li>
+    </ul>
+  </details>
+</article>
+
+</body>
+</html>
