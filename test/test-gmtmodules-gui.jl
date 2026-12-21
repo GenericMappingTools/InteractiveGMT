@@ -933,9 +933,10 @@ end
 		over = hover(f.h, 5.0, 5.0)
 		@test occursin("rgb", over) && !occursin("z =", over)           # the image answers, with its colour
 		beside = hover(f.h, 15.0, 5.0)
-		zs = match(r"z = (-?[0-9.]+)", beside)                           # beside it, the grid's own z (≈ 515)
-		(zs === nothing || abs(parse(Float64, zs[1]) - 515) >= 2) && @warn "readout beside the image is not the grid's z" beside
-		@test zs !== nothing && abs(parse(Float64, zs[1]) - 515) < 2
+		# beside it, the grid's own z = 100y + x AT THE POINT THE READOUT NAMES (the pick can land a pixel off (15,5))
+		m = match(r"x = (-?[0-9.]+)\s+y = (-?[0-9.]+)\s+z = (-?[0-9.]+)", beside)
+		m === nothing && @warn "readout beside the image has no x/y/z" beside
+		@test m !== nothing && abs(parse(Float64, m[3]) - (100parse(Float64, m[2]) + parse(Float64, m[1]))) < 1
 		@test IG._displayed_image_at(f.h, 5.0, 5.0)[1] == "ZZpic"
 		@test IG._displayed_image_at(f.h, 15.0, 5.0)[2] === nothing      # a grid is displayed there
 		# Crop Image takes the picture on top (a hidden image of the window would have been taken before)

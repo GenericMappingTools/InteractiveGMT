@@ -10635,7 +10635,7 @@ GMTVTK_API int gmtvtk_magfield_test(void *handle, const char *control, double va
 	auto *m = static_cast<MagField *>(d->property("magFieldState").value<void *>());
 	if (!m) return 0;
 	const QString name = control ? QString::fromUtf8(control) : QString();
-	if (name == "close") { d->close(); QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); return 1; }
+	if (name == "close") { d->close(); QApplication::sendPostedEvents(d, QEvent::DeferredDelete); return 1; }   // THIS dialog only: nullptr flushes the whole app's deleteLater backlog (50_scene.cpp)
 	if (name == "date")        m->date->setValue(value);
 	else if (name == "skin")   m->skin->setCurrentIndex(int(value));
 	else if (name == "color")  m->colorByB->setChecked(value != 0.0);
@@ -10683,7 +10683,7 @@ GMTVTK_API int gmtvtk_fault_demo_test(void *handle, const char *control, int val
 	auto *f = static_cast<FaultDemo *>(d->property("faultDemoState").value<void *>());
 	if (!f) return 0;
 	const QString name = control ? QString::fromUtf8(control) : QString();
-	if (name == "close") { d->close(); QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); return 1; }
+	if (name == "close") { d->close(); QApplication::sendPostedEvents(d, QEvent::DeferredDelete); return 1; }   // THIS dialog only: nullptr flushes the whole app's deleteLater backlog (50_scene.cpp)
 	if (name == "keyC") {                  // the gizmo's 'c' = recentre on what is under the pointer
 		// Point at the MODEL, not at the raw geometric centre of the view. faultDemoCamera frames the
 		// blocks deliberately LOW (the controls column beside them is tall), so the middle of the
@@ -15534,6 +15534,8 @@ GMTVTK_API int gmtvtk_table_plot_test(const char *title, int colA, int colB) {
 		QPushButton *btn = nullptr;
 		for (QPushButton *b : w->findChildren<QPushButton*>()) if (b->text() == "Plot X,Y") btn = b;
 		if (!tbl || !btn) return 0;
+		QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);   // a loaded machine may not have laid the header out yet
+		tbl->horizontalHeader()->doItemsLayout();
 		QHeaderView *hh = tbl->horizontalHeader();
 		auto press = [hh](int col, Qt::KeyboardModifiers mod) {
 			const QPointF p(hh->sectionViewportPosition(col) + hh->sectionSize(col) / 2.0, hh->height() / 2.0);

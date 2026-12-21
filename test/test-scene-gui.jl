@@ -314,6 +314,7 @@ end
 
 @testitem "draw tools: X,Y feathers are THE arrow, with its GMT vector attributes" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT
+	IG._XY_CURRENT[] = C_NULL      # a window of its own: an earlier item's plot may be parked (owned), still alive
 	t = collect(0.0:0.5:6.0)
 	f = IG.feather(t, [cos.(t) sin.(t)]; lc=:black)
 	try
@@ -775,6 +776,7 @@ end
 
 @testitem "xyplot opens, adds series, analysis grows it, saves a PNG" tags=[:gui, :xyplot] begin
 	IG = InteractiveGMT
+	IG._XY_CURRENT[] = C_NULL      # a window of its own: an earlier item's plot may be parked (owned), still alive
 	t = collect(range(0, 2π; length=128))
 	p = plot(t, sin.(t); legend="sin", title="xy test", xlabel="x", ylabel="y")
 	path = joinpath(tempdir(), "interactivegmt_xy_$(getpid()).png")

@@ -65,9 +65,10 @@
 
 	aqf_on_screen() do                     # the real mouse needs the window on the screen
 	mktempdir() do dir
-	# ONE tank (user, 2026-10-27): the big one, whose slice takes longer than the arrow's repeat
-	# interval -- where the repeats used to run the slider ahead of the drawing.
-	for (nx, ny) in ((2000, 1500),)
+	# ONE tank (user, 2026-10-27): a big one, whose slice takes longer than the arrow's repeat
+	# interval -- where the repeats used to run the slider ahead of the drawing. 1000x750, not
+	# 2000x1500 (user, 2026-12-21): one 2000x1500 slice kept the UI 0.75-1.15 s, against the 1 s gap.
+	for (nx, ny) in ((1000, 750),)
 		# 40 steps: enough that a working hold cannot run out of slices inside the hold window.
 		nc = aqf_make_tsunami_nc(joinpath(dir, "tsu_transport_$nx.nc"); nx, ny, nt = 40)
 		f = iview()
