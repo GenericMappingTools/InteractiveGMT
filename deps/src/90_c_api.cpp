@@ -16102,6 +16102,8 @@ GMTVTK_API int gmtvtk_remotes_close_test(void *handle, const char *objName) {
 // arrived on, the Qt GUI thread's id, the native stack (module+offset, symbol from the PDBs) and then
 // calls `jl_bt` (the host's own backtrace printer, may be null) ON THAT SAME THREAD, before passing
 // the message on (a fatal one then aborts as before). Call once, from the Qt thread.
+// Win32 only (dbghelp, RtlCaptureStackBackTrace); elsewhere the export stays and returns 0.
+#ifdef _WIN32
 extern "C" {
 	__declspec(dllimport) unsigned short __stdcall RtlCaptureStackBackTrace(unsigned long skip, unsigned long n, void **frames,
 	                                                                        unsigned long *hash);
@@ -16169,6 +16171,12 @@ GMTVTK_API int gmtvtk_wrong_thread_trace_test(void (*jl_bt)(void)) {
 	g_wrongThreadPrev = qInstallMessageHandler(wrong_thread_handler);
 	return 1;
 }
+#else
+GMTVTK_API int gmtvtk_wrong_thread_trace_test(void (*jl_bt)(void)) {
+	(void)jl_bt;
+	return 0;
+}
+#endif
 // Volume slices dialog, CUBE MODE: clicks the dialog's own widgets (found by objectName, so the dialog the
 // production DLL opened is reached from here) and reports the first volume's drawn geometry.
 // action: 1 = cube button click, 2 = axis checkbox `arg` click, 3 = begin (arg 0) / end (arg 1) click on the

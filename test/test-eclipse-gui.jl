@@ -3,7 +3,7 @@
 
 @testitem "eclipses: search against NASA (dates, kinds, gamma, magnitudes, century counts)" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT
-	using Dates
+	using InteractiveGMT.GMT.Dates
 	search(a, b; max = 600) = (out = zeros(5 * max);
 		n = ccall(IG._fn(:gmtvtk_eclipse_search_test), Cint, (Cdouble, Cdouble, Ptr{Cdouble}, Cint),
 		          datetime2julian(a), datetime2julian(b), out, max);
@@ -45,7 +45,7 @@ end
 
 @testitem "Earth-Moon system: menu opens it; day/night on the Moon; both eclipses drawn; list, buttons, panel" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT
-	using Dates
+	using InteractiveGMT.GMT.Dates
 	pump(n = 10) = for _ in 1:n; sleep(0.05); end
 	txt = Vector{UInt8}(undef, 4096)
 	state(fig, action = "") = (out = zeros(12);
@@ -108,7 +108,7 @@ end
 
 @testitem "Earth-Moon system: time slider, the camera stays put, the Moon from a place" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT
-	using Dates
+	using InteractiveGMT.GMT.Dates
 	pump(n = 10) = for _ in 1:n; sleep(0.05); end
 	txt = Vector{UInt8}(undef, 4096)
 	state(fig, action = "") = (out = zeros(12);

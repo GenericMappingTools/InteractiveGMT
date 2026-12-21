@@ -108,13 +108,17 @@ jobs:
       # Every LinuxBinaries run since the workflow was added failed on exactly that. It is not
       # version-specific: 9.6.2 fails identically (checked 2026-09-03). The module is never linked
       # into libgmtvtk.so -- it only has to EXIST for the config to parse.
+      # fast_float<9 (2026-12-21): vtk-base 9.7.2 was built against fast_float 8 and asks
+      # find_package(FastFloat 8.0.0) (same major only), but the solver hands it 9.0.x, which is
+      # rejected -> "VTK::fast_float ... FastFloat::fast_float but the target was not found".
+      # Runs died on it from at least 2026-12-18; the linux asset was left dated 2026-12-10.
       #
       # NO VERSION PIN, deliberately. Take whatever conda-forge resolves; do not tie CI to the VTK
       # that happens to sit on any one developer's machine.
       - name: Install build dependencies
         run: |
           conda install -y -c conda-forge --override-channels \
-            vtk-base vtk-io-ffmpeg qt6-main tbb-devel pugixml patchelf 'cmake>=3.27' ninja
+            vtk-base vtk-io-ffmpeg 'fast_float<9' qt6-main tbb-devel pugixml patchelf 'cmake>=3.27' ninja
 
       # IGMT_CONDA_PREFIX, not the ambient CONDA_PREFIX: deps/build.sh prefers the explicit one
       # precisely so a shell that happens to have another environment activated cannot change which

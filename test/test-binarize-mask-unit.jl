@@ -15,7 +15,7 @@
 		st = IG._bin_mask_state(C_NULL, "m", I)
 		@test eltype(st.mask.image) == UInt8
 		@test count(!=(0), st.mask.image) == count(m)                        # the mask itself, not a threshold
-		IG._bin_setmask!(st, GMT.imfill(st.mask; conn = 4))                  # Fill holes
+		IG._bin_setmask!(st, IG._bin_mask(st.mask, GMT.imfill(st.mask.image .!= 0; conn = 4)))   # Fill holes
 		@test count(!=(0), st.mask.image) == nblock + 1
 		IG._bin_cleandust!(st, 15)                                           # Clean white dust
 		@test count(!=(0), st.mask.image) == nblock

@@ -385,7 +385,7 @@ function __init__()
 			@tool_error "InteractiveGMT: could not install the LIDAR2011 PT background image (rebuild deps/build.bat if the export is missing)." exception=(e,)
 		end
 	catch e
-		@tool_error "InteractiveGMT: the Qt+VTK viewer DLL could not be loaded; build it with deps/build.bat (Windows only). Viewer calls will error until then." exception=(e,)
+		@tool_error "InteractiveGMT: the Qt+VTK viewer library could not be loaded (see the error above). Viewer calls will error until then." exception=(e,)
 	end
 	_dbg("startup", "__init__ exit")
 end

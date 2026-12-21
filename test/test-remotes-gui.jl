@@ -453,7 +453,7 @@ end
 	end
 end
 
-@testitem "HLS true colour: the dates are ONE element stepped by the cube layer slider and by Make movie's set_layer!" tags=[:gui, :remotes] setup=[RemoteSGui] begin
+@testitem "HLS true colour: the dates are ONE element stepped by the cube layer slider and by Make movie's set_layer!" tags=[:gui, :remotes] setup=[RemoteSGui, GmtvtkTest] begin
 	IG = InteractiveGMT
 	GMT = IG.GMT
 	h = RemoteSGui.open_empty("rgb series")
@@ -490,8 +490,8 @@ end
 		@test objs == [name]
 		@test only(o[3] for o in IG._SCENE_OBJS[h] if o[1] === :image) === imgs[3]
 		# Pictures have no palette and no value range: the slider offers neither (nor RAM / netCDF save) ...
-		using Libdl
-		tl = Libdl.dlopen(joinpath(pkgdir(IG), "deps", "build", "gmtvtk_test.dll"))
+		Libdl = IG.Libdl
+		GmtvtkTest._load_test_library(); tl = GmtvtkTest._TEST_DLL[]
 		w(f, nm) = ccall(Libdl.dlsym(tl, f), Cint, (Cstring,), nm)
 		for nm in ("globalScaleCheck", "paletteBtn", "loadRamBtn", "saveCubeBtn")
 			@test w(:gmtvtk_widget_hidden_test, nm) == 1
@@ -505,11 +505,11 @@ end
 	end
 end
 
-@testitem "HLS: RGB dates + an index cube -- the layer slider follows the element turned on in Scene Objects" tags=[:gui, :remotes] setup=[RemoteSGui] begin
+@testitem "HLS: RGB dates + an index cube -- the layer slider follows the element turned on in Scene Objects" tags=[:gui, :remotes] setup=[RemoteSGui, GmtvtkTest] begin
 	IG = InteractiveGMT
 	GMT = IG.GMT
-	using Libdl
-	tl = Libdl.dlopen(joinpath(pkgdir(IG), "deps", "build", "gmtvtk_test.dll"))
+	Libdl = IG.Libdl
+	GmtvtkTest._load_test_library(); tl = GmtvtkTest._TEST_DLL[]
 	w(f, nm) = ccall(Libdl.dlsym(tl, f), Cint, (Cstring,), nm)
 	pump() = for _ in 1:15; IG._pump_once(); sleep(0.02); end
 	# the user's click on a Scene Objects box (QCheckBox::click): returns the box's state after it
@@ -569,11 +569,11 @@ end
 	end
 end
 
-@testitem "Two cubes in one window: EACH CUBE IS ITS OWN -- its slider, layer, palette, colours, RAM, save never touch the other (SACRED_LAW)" tags=[:gui, :remotes] setup=[RemoteSGui] begin
+@testitem "Two cubes in one window: EACH CUBE IS ITS OWN -- its slider, layer, palette, colours, RAM, save never touch the other (SACRED_LAW)" tags=[:gui, :remotes] setup=[RemoteSGui, GmtvtkTest] begin
 	IG = InteractiveGMT
 	GMT = IG.GMT
-	using Libdl
-	tl = Libdl.dlopen(joinpath(pkgdir(IG), "deps", "build", "gmtvtk_test.dll"))
+	Libdl = IG.Libdl
+	GmtvtkTest._load_test_library(); tl = GmtvtkTest._TEST_DLL[]
 	w(f, nm) = ccall(Libdl.dlsym(tl, f), Cint, (Cstring,), nm)
 	pump() = for _ in 1:15; IG._pump_once(); sleep(0.02); end
 	step(k) = (ccall(Libdl.dlsym(tl, :gmtvtk_widget_set_value_test), Cint, (Cstring, Cint), "layerSpin", Cint(k)); pump())

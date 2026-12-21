@@ -37,7 +37,8 @@ end
 	using InteractiveGMT
 	# A Manifest here makes this dir its own environment, resolved against the REGISTERED GMT.jl; the
 	# launcher then loads that one and every fix that lives only in the dev GMT.jl checkout is gone.
-	@test !isfile(joinpath(pkgdir(InteractiveGMT), "Manifest.toml"))
+	# CI's "GMT.jl from master" step writes one on purpose (.github/workflows/CI.yml).
+	get(ENV, "CI", "") == "true" || @test !isfile(joinpath(pkgdir(InteractiveGMT), "Manifest.toml"))
 	# Where a dev checkout of GMT.jl exists, it is the one loaded.
 	devgmt = joinpath(first(DEPOT_PATH), "dev", "GMT")
 	isdir(devgmt) && @test normpath(pkgdir(GMT)) == normpath(devgmt)

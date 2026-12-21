@@ -565,7 +565,7 @@ function _on_binarize(scene::Ptr{Cvoid}, dlg::Ptr{Cvoid}, cparams::Cstring)::Cin
 			ds = something(tryparse(Int, strip(p[2])), 15)
 			_bin_cleandust!(st, max(ds, 1))
 		elseif op == "fill"
-			_bin_setmask!(st, GMT.imfill(st.mask; conn=4))
+			_bin_setmask!(st, _bin_mask(st.mask, GMT.imfill(st.mask.image .!= 0; conn=4)))   # imfill(::GMTimage) hands a TCB mask back transposed
 		elseif op == "label"
 			n = something(tryparse(Int, strip(p[2])), 0)
 			_bin_label!(st, max(n, 0))

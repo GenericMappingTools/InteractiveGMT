@@ -27,7 +27,7 @@ end
 # Tolerances = the fit's own worst error over the span (0.05 / 0.6 / 0.18 deg) with a little margin.
 @testitem "ephemeris: Pluto, Ceres and Eris against JPL Horizons" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT
-	using LinearAlgebra
+	using InteractiveGMT.GMT.LinearAlgebra
 	helio(b, jd) = (out = zeros(3);
 		@test ccall(IG._fn(:gmtvtk_ephem_test), Cint, (Cstring, Cdouble, Ptr{Cdouble}), "helio:" * b, jd, out) == 1; out)
 	sep(a, b) = acosd(clamp(dot(a, b) / (norm(a) * norm(b)), -1, 1))
@@ -53,7 +53,7 @@ end
 # Horizons heliocentric VECTORS (J2000 ecliptic, AU, TDB), including the 2029-04-13 21:46 closest approach.
 @testitem "ephemeris: Apophis against JPL Horizons, through the 2029 Earth pass" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT
-	using LinearAlgebra
+	using InteractiveGMT.GMT.LinearAlgebra
 	helio(jd) = (out = zeros(3);
 		ok = ccall(IG._fn(:gmtvtk_ephem_test), Cint, (Cstring, Cdouble, Ptr{Cdouble}), "helio:apophis", jd, out); (ok, out))
 	ref = [(2451545.0, [-1.037925696095382, -0.1457977684770640, -0.01749114057492798]),
@@ -73,7 +73,7 @@ end
 # 1900-2100. Reference: Horizons heliocentric VECTORS (J2000 ecliptic, AU, TDB), the three perihelia among them.
 @testitem "ephemeris: Halley against JPL Horizons, through its perihelia" tags=[:gui] setup=[GmtvtkTest] begin
 	IG = InteractiveGMT
-	using LinearAlgebra
+	using InteractiveGMT.GMT.LinearAlgebra
 	helio(jd) = (out = zeros(3);
 		ok = ccall(IG._fn(:gmtvtk_ephem_test), Cint, (Cstring, Cdouble, Ptr{Cdouble}), "helio:halley", jd, out); (ok, out))
 	ref = [(2415100.5, [-8.338478172092175, 19.02542503672929, -5.459886838870164]),

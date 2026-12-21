@@ -189,7 +189,7 @@ end
 
 @testitem "gmtscript: region is the PLOTTED data's, never the window's first surface" tags=[:unit, :fast, :gmtscript] begin
 	M = InteractiveGMT
-	using GMT
+	using InteractiveGMT.GMT
 	st = Dict{String,Any}("x0" => -3.0, "x1" => 3.0, "y0" => -3.0, "y1" => 3.0)   # the window's first grid
 	r  = M.ElementRecipe(:grid, :derived; name = "crop")
 	# A plotted crop: the region is the crop's, not the parent's still in the scene state.
