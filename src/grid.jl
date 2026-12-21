@@ -237,7 +237,7 @@ end
 # only the generic "i'GMT". The registry key stays "" — `_find_base_named` resolves the base by this
 # live name, and the transplant path relies on the "" key.
 function _base_name!(h::Ptr{Cvoid}, title::AbstractString, dflt::String)
-	nm = (isempty(strip(title)) || title == "i'GMT") ? dflt : String(title)
+	nm = (isempty(strip(title)) || title == "i'GMT") ? dflt : String(chopprefix(title, "i'GMT -- "))
 	ccall(_fn(:gmtvtk_set_surface_name_h), Cvoid, (Ptr{Cvoid}, Cstring), h, nm)
 	return nm
 end

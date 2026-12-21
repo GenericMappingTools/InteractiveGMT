@@ -617,8 +617,12 @@ replay and the generated script call it, so neither can drift into a broken layo
 """
 function _display_image(scene::Ptr{Cvoid}, w, e, s, n; layer::String="")
 	# THE DISPLAYED pixels: the screen grab, lighting and all — the same source File > Save Screenshot
-	# GeoTIFF writes, except nothing is written; the image is used.
-	I = _capture_rect_image(scene, w, e, s, n; coords=true, prefer_screen=true, layer=layer)
+	# GeoTIFF writes, except nothing is written; the image is used. Scale 1: a magnified grab renders in
+	# 2x2 camera tiles, and each tile re-fits the LOD pyramid to its own quarter, so the later tiles came
+	# out of coarse geometry (blocky quadrants) -- and PBR shades every tile differently. 0 = default back.
+	ccall(_fn(:gmtvtk_set_capture_scale_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(1))
+	I = try _capture_rect_image(scene, w, e, s, n; coords=true, prefer_screen=true, layer=layer)
+	    finally ccall(_fn(:gmtvtk_set_capture_scale_h), Cvoid, (Ptr{Cvoid}, Cint), scene, Cint(0)) end
 	img = I.image
 	# A one-layer grab carries its coverage (alpha). The pixel rect is the bbox snapped to whole screen
 	# pixels, so it overhangs the layer by a row/column or two of BACKGROUND — the white bands GMT drew

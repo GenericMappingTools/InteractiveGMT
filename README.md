@@ -7,47 +7,55 @@
 
 
 Interactive 3-D viewing of [GMT.jl](https://github.com/GenericMappingTools/GMT.jl) data —
-grids, point clouds, and `GMTfv` solids / polygon meshes — in a **self-contained Qt6 + VTK**
-window. Its own Qt window, VTK render pipeline, interaction gizmo, cube
-axes, colour bar, shading, vertical curtains, in-window Julia console and data viewer.
+grids, point clouds, and `GMTfv` solids / polygon meshes — in a **self-contained Qt6 + VTK** window.
+Its own Qt window, VTK render pipeline, interaction gizmo, cube axes, colour bar, shading, vertical curtains,
+in-window Julia console and data viewer. Works on Windows, MacOS and Linux.
+
+<h2 align="center">
+  🌍 <a href="https://www.generic-mapping-tools.org/InteractiveGMT/dev/assets/announcement/">Take the illustrated tour of i'GMT →</a>
+</h2>
+<p align="center">
+  <a href="https://www.generic-mapping-tools.org/InteractiveGMT/dev/assets/announcement/">
+    <img src="docs/src/assets/announcement/web/01_hero_canaries.jpg" alt="The illustrated tour of i'GMT" width="640">
+  </a>
+  <br>
+  <sub>Multibeam, tsunamis, potential fields, seismology, satellites, the sky — one window. Click to see it all.</sub>
+</p>
 
 ## Install
 
-See more extended instructions at [docs for Windows](https://www.generic-mapping-tools.org/GMTjl_doc/documentation/general/install_julia_win.html) but basically, have a GMT.jl updated version and do (works on Windows11, MacOS and Linux)
+- ### For Windows only and no Julia
 
-```julia
-using GMT
+    If you don't have Julia installed (or have but want to use this anyway), use this
+    [installer](https://github.com/GenericMappingTools/InteractiveGMT/releases/download/installer-latest/iGMT-setup-win64.exe).
+    It will install everything for you (Julia 1.14, GMT.jl and GMT CLI), it is faster to load and saves about
+    a 1 GB of disk space (all, but Julia, is build with MSVC and will have a rolling GMT update system).
 
-iGMTinstall()
-```
+- ### From Julia
 
-If you do not have Julia, do this:
+    ```julia
+    using GMT
+    iGMTinstall()
+    ```
 
-1- Install Julia:
- - On Windows download https://julialang-s3.julialang.org/bin/winnt/x64/1.10/julia-1.10.12-win64.exe
-   - IMPORTANT: Follow recomendations. It must be added to path. Install under `c:\programs\julia.10`
- - On Mac or Linux install it via [juliaup](https://github.com/julialang/juliaup)
+- ### If you do not have Julia, do this:
 
-2- Open the Julia console (the three colored dots icon) and type `] add GMT`
+    1- Install Julia:
+    - On Mac or Linux install it via [juliaup](https://github.com/julialang/juliaup). Use version 1.14
+    (a release candidate at the time of this writting) or above.
 
-3- When it finishes (it takes time), hit backscpace and do
-```julia
-  - using GMT
-  - iGMTinstall()
-```
+    2- Open the Julia console (the three colored dots icon) and type `] add GMT`
+
+    3- When it finishes (it takes time), hit backscpace and do
+    ```julia
+      - using GMT
+      - iGMTinstall()
+    ```
 
 At the end of the install process, use `i'GMT` via the desktop icon that was just created
 
-Skip step 1 if you already have Julia installed. Skip points 1 and 2 if you already have [GMT.jl](https://github.com/GenericMappingTools/GMT.jl) installed (but it must be at least the 1.43.2 version)
-
-## EXPERIMENTAL FOR WINDOWS ONLY
-
-If you don't have Julia installed (or have but want to use this anyway), use this
-[installer](https://github.com/GenericMappingTools/InteractiveGMT/releases/download/installer-latest/iGMT-setup-win64.exe).
-It will install everything for you (Julia 1.14, GMT.jl and GMT CLI), it is faster to load and saves about a 1 GB of disk space (all, but Julia,
-is build with MSVC and will have a rolling GMT update system).
-
-## See the [Vision](https://www.generic-mapping-tools.org/InteractiveGMT/dev/00-vision) for where this project is headed.
+Skip points 1 and 2 if you already have [GMT.jl](https://github.com/GenericMappingTools/GMT.jl) installed
+(but it must be at least the 1.43.2 version)
 
 Example of `i'GMT` in action:
 
@@ -67,7 +75,7 @@ The call is **non-blocking**: it returns immediately and a Julia `Timer` pumps t
 (~50 Hz) so the REPL stays usable while the window is open. (In a `julia script.jl` run with no
 REPL, end the script with `wait_windows()` to keep the process alive until the window closes.)
 
-## API
+## API (some functions)
 
 | function | shows |
 |----------|-------|
@@ -76,7 +84,7 @@ REPL, end the script with `wait_windows()` to keep the process alive until the w
 | `viz(fv; …)` / `viz("torus"; …)` | a `GMTfv` solid / named solid / polygon mesh |
 | `viz(x; …)`         | front-door dispatch over all of the above (`iview` is an alias) |
 | `add!(fig, D; …)`   | add line/point overlays to a live grid window |
-| `add_curtain!(fig, path; …)` | hang a vertical image curtain (seismic / midwater profile) |
+| `curtain!(fig, path; …)` | hang a vertical image curtain (seismic / midwater profile) |
 | `show_table(fig, D)` | display tabular data in the window's Data Viewer tab |
 | `selection(fig)`     | read back the rubber-band-selected point rows |
 | `isalive(fig)` · `save_png(path)` · `wait_windows()` | window utilities |
@@ -90,10 +98,3 @@ every element with a show/hide checkbox.
 A **Julia Console** dock runs commands straight in the host session (the viewer is in-process),
 with `fig` pre-bound to that window — so `add!(fig, [x y z]; mode=:points)` works with no handle
 typed. See the docstrings / `QTVTK_PLAN.md` for the C++↔Julia callback mechanism.
-
-## Examples
-
-```julia
-include(joinpath(pkgdir(InteractiveGMT), "examples", "solids.jl"))
-include(joinpath(pkgdir(InteractiveGMT), "examples", "curtain.jl"))   # needs network (grdcut)
-```
