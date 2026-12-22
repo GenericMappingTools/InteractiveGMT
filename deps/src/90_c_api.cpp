@@ -10683,7 +10683,21 @@ GMTVTK_API int gmtvtk_fault_demo_test(void *handle, const char *control, int val
 	auto *f = static_cast<FaultDemo *>(d->property("faultDemoState").value<void *>());
 	if (!f) return 0;
 	const QString name = control ? QString::fromUtf8(control) : QString();
-	if (name == "close") { d->close(); QApplication::sendPostedEvents(d, QEvent::DeferredDelete); return 1; }   // THIS dialog only: nullptr flushes the whole app's deleteLater backlog (50_scene.cpp)
+	if (name == "close") {
+		// TRACE (Linux CI segfault in this close): threads, then every object as it dies, then the end.
+		std::fprintf(stderr, "[faultdemo close] gui thread %p, caller %p, dialog %p\n", (void *)qApp->thread(),
+		             (void *)QThread::currentThread(), (void *)d->thread());
+		for (QObject *o : d->findChildren<QObject *>()) {
+			const QByteArray n = QByteArray(o->metaObject()->className()) + " '" + o->objectName().toUtf8() + "'";
+			QObject::connect(o, &QObject::destroyed, [n] { std::fprintf(stderr, "[faultdemo close] dies %s\n", n.constData()); std::fflush(stderr); });
+		}
+		QObject::connect(d, &QObject::destroyed, [] { std::fprintf(stderr, "[faultdemo close] dialog destroyed()\n"); std::fflush(stderr); });
+		d->close();
+		std::fprintf(stderr, "[faultdemo close] closed, deleting\n"); std::fflush(stderr);
+		QApplication::sendPostedEvents(d, QEvent::DeferredDelete);   // THIS dialog only: nullptr flushes the whole app's deleteLater backlog (50_scene.cpp)
+		std::fprintf(stderr, "[faultdemo close] deleted\n"); std::fflush(stderr);
+		return 1;
+	}
 	if (name == "keyC") {                  // the gizmo's 'c' = recentre on what is under the pointer
 		// Point at the MODEL, not at the raw geometric centre of the view. faultDemoCamera frames the
 		// blocks deliberately LOW (the controls column beside them is tall), so the middle of the
