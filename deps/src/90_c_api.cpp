@@ -10674,6 +10674,27 @@ GMTVTK_API int gmtvtk_magfield_test(void *handle, const char *control, double va
 }
 
 // Drive the actual fault-demo controls, inspect displayed matrices, and capture the whole dialog.
+#if defined(__linux__) && defined(__x86_64__)
+#include <signal.h>
+#include <execinfo.h>
+#include <ucontext.h>
+// Linux CI segfault in the demo's ~QObject: the faulting address, the instruction (library + offset)
+// and glibc's own backtrace, then Julia's handler runs as before (the old action is put back and the
+// instruction faults again).
+static struct sigaction g_fdOldSegv;
+static void fdSegv(int sig, siginfo_t *si, void *uc) {
+	(void)sig;
+	void *pc = reinterpret_cast<void *>(static_cast<ucontext_t *>(uc)->uc_mcontext.gregs[REG_RIP]);
+	Dl_info di{};
+	dladdr(pc, &di);
+	std::fprintf(stderr, "[faultdemo close] SEGV reading %p at pc %p = %s +0x%lx (%s +0x%lx)\n", si->si_addr, pc,
+	             di.dli_fname ? di.dli_fname : "?", (unsigned long)((char *)pc - (char *)di.dli_fbase),
+	             di.dli_sname ? di.dli_sname : "?", (unsigned long)((char *)pc - (char *)di.dli_saddr));
+	void *bt[40];
+	backtrace_symbols_fd(bt, backtrace(bt, 40), 2);
+	sigaction(SIGSEGV, &g_fdOldSegv, nullptr);
+}
+#endif
 GMTVTK_API int gmtvtk_fault_demo_test(void *handle, const char *control, int value,
 	const char *png, double *out) {
 	Scene *s = static_cast<Scene *>(handle);
@@ -10694,7 +10715,17 @@ GMTVTK_API int gmtvtk_fault_demo_test(void *handle, const char *control, int val
 		QObject::connect(d, &QObject::destroyed, [] { std::fprintf(stderr, "[faultdemo close] dialog destroyed()\n"); std::fflush(stderr); });
 		d->close();
 		std::fprintf(stderr, "[faultdemo close] closed, deleting\n"); std::fflush(stderr);
+#if defined(__linux__) && defined(__x86_64__)
+		struct sigaction sa{};
+		sa.sa_sigaction = fdSegv;
+		sa.sa_flags = SA_SIGINFO;
+		sigemptyset(&sa.sa_mask);
+		sigaction(SIGSEGV, &sa, &g_fdOldSegv);
+#endif
 		QApplication::sendPostedEvents(d, QEvent::DeferredDelete);   // THIS dialog only: nullptr flushes the whole app's deleteLater backlog (50_scene.cpp)
+#if defined(__linux__) && defined(__x86_64__)
+		sigaction(SIGSEGV, &g_fdOldSegv, nullptr);
+#endif
 		std::fprintf(stderr, "[faultdemo close] deleted\n"); std::fflush(stderr);
 		return 1;
 	}

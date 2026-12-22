@@ -184,9 +184,9 @@ function _ws_size(v)::String
 		return nb > 1 ? "$(nx)×$(ny)×$(nb)" : "$(nx)×$(ny)"
 	end
 	v isa GMTdataset && return join(size(v.data), '×')
-	GMT.isdataframe(v) && return "$(length(names(v)) == 0 ? 0 : length(v[!, names(v)[1]]))×$(length(names(v)))"
 	v isa AbstractVector{<:GMTdataset} && return "$(length(v)) segment" * (length(v) == 1 ? "" : "s")
-	v isa AbstractArray && return join(size(v), '×')
+	v isa AbstractArray && return join(size(v), '×')   # before isdataframe: it indexes fields(v)[1] (empty String[] -> BoundsError)
+	GMT.isdataframe(v) && return "$(length(names(v)) == 0 ? 0 : length(v[!, names(v)[1]]))×$(length(names(v)))"
 	v isa AbstractString && return "$(length(v)) char" * (length(v) == 1 ? "" : "s")
 	return "1×1"
 end
