@@ -75,11 +75,12 @@ compute path so the warm-up and the real work never run at the same time.
 """
 function warm_wait(tool::String)
 	t = get(_WARM_TASKS, tool, nothing)
-	(t === nothing || istaskdone(t)) && return nothing
-	try
-		wait(t)
-	catch      # the body threw; _warm_run already logged it and the tool copes on its own
-	end
+	# NEVER YIELD: callers run inside a Qt slot, and a yield lets the pump re-enter Qt from another task,
+	# so two signal emissions into the same receiver end out of order and its ~QObject walks a dead
+	# Sender (Linux CI segfault, fault demo close). A warm-up task on THIS thread cannot run meanwhile;
+	# one on another thread is waited for without yielding (safepoints, so its GC is not blocked).
+	(t === nothing || Threads.nthreads() == 1) && return nothing
+	while !istaskdone(t); GC.safepoint(); Libc.systemsleep(0.002); end
 	return nothing
 end
 
