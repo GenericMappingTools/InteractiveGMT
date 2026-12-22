@@ -166,7 +166,7 @@ function _ws_kind(v)::String
 	v isa GMTimage && return "image"
 	v isa GMTfv    && return "fv"
 	(v isa GMTdataset || v isa AbstractVector{<:GMTdataset}) && return "dataset"
-	GMT.isdataframe(v) && return "dataframe"                        # a table (show_table reads it)
+	!(v isa AbstractArray) && GMT.isdataframe(v) && return "dataframe"   # a table; isdataframe throws on an empty String[]
 	v isa AbstractMatrix{<:Real} && return "matrix"
 	v isa AbstractVector{<:Real} && return "vector"
 	return "other"

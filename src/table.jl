@@ -126,7 +126,7 @@ column). `name` labels the tab (defaults to the dataset's header / "matrix" / "v
 "image"). Returns `fig`.
 """
 function show_table(fig, data; name::AbstractString="")
-	GMT.isdataframe(data) && return _show_dataframe(fig, data; name)
+	!(data isa AbstractArray) && GMT.isdataframe(data) && return _show_dataframe(fig, data; name)   # isdataframe throws on an empty String[]
 	M, headers, nm = _table_matrix(data)
 	Mc = Matrix{Float64}(M)                 # contiguous column-major Float64 for the ccall
 	nrows, ncols = size(Mc)

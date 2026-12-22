@@ -6,6 +6,10 @@
 # lifetime, not a bug.
 
 const _PUMP = Ref{Union{Timer,Nothing}}(nothing)
+# > 0 while a Qt->Julia call that YIELDS is on some task's stack (the console door, console.jl). The
+# pump Timer runs on another task: re-entering Qt then would finish two signal emissions into the same
+# receiver out of order and leave it a dead Sender (Linux CI segfault in the fault demo's ~QObject).
+const _QT_CB_DEPTH = Ref(0)
 
 # ---------------------------------------------------------------------------------------------
 # Debug log for C-invoked callbacks (_on_geography / _on_drop / console / basemap …). Their
@@ -190,6 +194,7 @@ function _start_pump()
 	_PUMP[] === nothing || return                    # already pumping
 	_dbg("startup", "first pump tick")
 	_PUMP[] = Timer(0.0; interval=0.02) do t         # ~50 Hz
+		_QT_CB_DEPTH[] > 0 && return                  # a Qt callback is suspended mid-yield: not now
 		n = ccall(_fn(:gmtvtk_process_events), Cint, ())
 		if n <= 0                                     # all windows closed
 			close(t); _PUMP[] = nothing

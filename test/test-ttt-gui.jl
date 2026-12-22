@@ -181,7 +181,9 @@ end
 				ccall(_test_fn(:gmtvtk_dblclick_test), Cint, (Ptr{Cvoid}, Cdouble, Cdouble, Cdouble, Ptr{Cint}),
 				      f.h, P[1][1], P[1][2], 0.0, C_NULL)   # double-click again: leave the armed state
 			end
-			@test ttt(f.h, src) == 1
+			ok_ = ttt(f.h, src)
+			ok_ == 1 || @info "travel times refused" join(IG._tool_errors(), " | ")
+			@test ok_ == 1
 			R = IG._find_object_exact(f.h, :grid, "Travel time (h)")
 			v = filter(!isnan, R.z)
 			@test minimum(v) < 0.05 && maximum(v) > 0.2      # zero at the source, hours away at the corners

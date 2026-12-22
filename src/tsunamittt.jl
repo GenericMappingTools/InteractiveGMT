@@ -29,21 +29,9 @@ const _TTT_NAME = "Travel time (h)"
 const _TTT_BYTES_PER_NODE = (ttt = 26, mirone = 13, deliver = 22, write = 13)
 const _TTT_FIXED_BYTES = 512 * 2^20
 
-# What the process can still allocate, in bytes. Windows refuses an allocation when the COMMIT limit
-# (RAM + page file) is reached, not when free RAM is, so that is the number asked for there
-# (GlobalMemoryStatusEx's ullAvailPageFile); elsewhere the OS's available memory.
-mutable struct _MemStatusEx
-	dwLength::UInt32; dwMemoryLoad::UInt32
-	ullTotalPhys::UInt64; ullAvailPhys::UInt64; ullTotalPageFile::UInt64; ullAvailPageFile::UInt64
-	ullTotalVirtual::UInt64; ullAvailVirtual::UInt64; ullAvailExtendedVirtual::UInt64
-end
-function _mem_available()::Int
-	Sys.iswindows() || return Int(Sys.free_memory())
-	m = _MemStatusEx(UInt32(sizeof(_MemStatusEx)), 0, 0, 0, 0, 0, 0, 0, 0)
-	ccall((:GlobalMemoryStatusEx, "kernel32"), Cint, (Ref{_MemStatusEx},), m) == 0 &&
-		return Int(Sys.free_memory())
-	return Int(m.ullAvailPageFile)
-end
+# The free RAM, in bytes, on every OS. NOT Windows' commit headroom (RAM + page file minus what every
+# program has reserved): that refused work with 28 GB of RAM free (user, 2026-12-22).
+_mem_available()::Int = Int(Sys.free_memory())
 
 # Refuse a step that would not fit, BEFORE it allocates: running out half-way can abort the whole
 # process (a C++ std::bad_alloc, or Julia's own "fatal: out of memory" inside a GC) instead of

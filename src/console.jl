@@ -21,11 +21,14 @@ end
 # descriptor", seen on every headless CI runner: see `_console_capture` below). A failure here is a
 # message in the console like any other, reported through the negative-byte-count convention.
 function _console_eval(scene::Ptr{Cvoid}, cmd::Cstring, buf::Ptr{UInt8}, cap::Cint)::Cint
+	_QT_CB_DEPTH[] += 1          # the capture below yields: the pump Timer must not re-enter Qt meanwhile
 	try
 		return _console_eval_run(scene, cmd, buf, cap)
 	catch e
 		n = _console_write(buf, cap, sprint(showerror, e))
 		return Cint(-n)
+	finally
+		_QT_CB_DEPTH[] -= 1
 	end
 end
 

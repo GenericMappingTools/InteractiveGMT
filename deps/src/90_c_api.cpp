@@ -10694,6 +10694,13 @@ static void fdSegv(int sig, siginfo_t *si, void *uc) {
 	backtrace_symbols_fd(bt, backtrace(bt, 40), 2);
 	sigaction(SIGSEGV, &g_fdOldSegv, nullptr);
 }
+// The receiver's live signal-emission chain (QObjectPrivate::ConnectionData::currentSender), read at the
+// offsets this Qt 6.12.1 build's ~QObject itself uses (d_ptr +8, connections +0x60, currentSender +0x18).
+static void *fdCurrentSender(QObject *o) {
+	char *dp = *reinterpret_cast<char **>(reinterpret_cast<char *>(o) + 8);
+	char *cd = dp ? *reinterpret_cast<char **>(dp + 0x60) : nullptr;
+	return cd ? *reinterpret_cast<void **>(cd + 0x18) : nullptr;
+}
 #endif
 GMTVTK_API int gmtvtk_fault_demo_test(void *handle, const char *control, int value,
 	const char *png, double *out) {
@@ -10704,6 +10711,14 @@ GMTVTK_API int gmtvtk_fault_demo_test(void *handle, const char *control, int val
 	auto *f = static_cast<FaultDemo *>(d->property("faultDemoState").value<void *>());
 	if (!f) return 0;
 	const QString name = control ? QString::fromUtf8(control) : QString();
+#if defined(__linux__) && defined(__x86_64__)
+	if (void *cs = fdCurrentSender(d)) {   // TRACE: an emission into the dialog is (or was left) open
+		int here = 0;
+		std::fprintf(stderr, "[faultdemo] before '%s' %d: currentSender %p (this stack %p)\n", control ? control : "",
+		             value, cs, (void *)&here);
+		std::fflush(stderr);
+	}
+#endif
 	if (name == "close") {
 		// TRACE (Linux CI segfault in this close): threads, then every object as it dies, then the end.
 		std::fprintf(stderr, "[faultdemo close] gui thread %p, caller %p, dialog %p\n", (void *)qApp->thread(),
