@@ -403,6 +403,7 @@ end
 # Linux and macOS had no desktop icon at all. That script, iview_app.vbs, iview_launch.vbs and
 # iview_splash.hta are still on disk — no longer on this path.)
 function _ensure_desktop_shortcut()
+	haskey(ENV, "IGMT_APP") && return      # iGMT.app out of the macOS DMG: that app IS the icon
 	pkgroot = normpath(joinpath(@__DIR__, ".."))
 	# _bin_dir() (libgmtvtk.jl) is THE answer to "where did the binaries actually land" -- the
 	# package's own deps/build on a dev checkout, SHARED_ROOT (<depot>/gmtvtk_runtime/deps/build)

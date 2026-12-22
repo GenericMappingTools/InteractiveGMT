@@ -1,0 +1,71 @@
+# Builds the macOS installer, iGMT-macos-arm64.dmg (deps/installer/mac/make_dmg.jl), and starts the app
+# out of it the way a user does: first run installs iGMT, then the viewer window must come up.
+# By hand only. The DMG holds Julia and the launcher, nothing that changes with iGMT itself.
+#
+# That first run clones InteractiveGMT's master and downloads the PUBLISHED viewer library: both must
+# already be up to date on GitHub.
+name: MacDmg
+
+on:
+  workflow_dispatch:
+    inputs:
+      julia:
+        description: 'Julia version that goes into the app'
+        default: '1.14.0-rc1'
+      publish:
+        description: 'Upload the DMG to the installer-latest release'
+        type: boolean
+        default: false
+
+jobs:
+  dmg:
+    runs-on: macos-15          # Apple Silicon
+    timeout-minutes: 90
+    permissions:
+      contents: write          # the publish step
+    steps:
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ inputs.julia }}
+          arch: aarch64
+
+      - name: Build the DMG
+        run: julia --startup-file=no deps/installer/mac/make_dmg.jl "$RUNNER_TEMP/dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iGMT-macos-arm64-dmg
+          path: ${{ runner.temp }}/dmg/*.dmg
+          if-no-files-found: error
+
+      - name: First run out of the DMG
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mnt" "$RUNNER_TEMP"/dmg/*.dmg
+          ditto "$RUNNER_TEMP/mnt/iGMT.app" /Applications/iGMT.app
+          hdiutil detach "$RUNNER_TEMP/mnt"
+          codesign --verify --strict --verbose=2 /Applications/iGMT.app
+
+          tmp=${TMPDIR:-/tmp}; tmp=${tmp%/}
+          log=$HOME/Library/iGMT/setup.log
+          /Applications/iGMT.app/Contents/MacOS/igmt &
+          # igmt_ready.flag: the viewer window is up. igmt_fail.flag: the launcher shows its error box.
+          for ((i = 0; i < 360; i++)); do
+            [[ -e $tmp/igmt_ready.flag || -e $tmp/igmt_fail.flag ]] && break
+            kill -0 $! 2>/dev/null || break      # the launcher gave up waiting
+            (( i % 6 )) || cat "$tmp/igmt_status.txt" 2>/dev/null || true
+            sleep 10
+          done
+          cat "$log" || true
+          cat "$tmp/igmt_fail.flag" 2>/dev/null || true
+          [[ -e $tmp/igmt_ready.flag ]]
+          # the first run must have left the app as it was
+          codesign --verify --strict --verbose=2 /Applications/iGMT.app
+
+      - name: Publish
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload installer-latest "$RUNNER_TEMP"/dmg/*.dmg --clobber

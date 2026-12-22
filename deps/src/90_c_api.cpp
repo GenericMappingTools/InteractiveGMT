@@ -4588,7 +4588,7 @@ GMTVTK_API int gmtvtk_notebook_basic_test(void *handle, int action, const char *
 		QTextCursor c(nb->ed->document()->findBlockByNumber(std::max(0, arg.toInt() - 1)));
 		nb->ed->setTextCursor(c);
 		QKeyEvent ev(QEvent::KeyPress, Qt::Key_Return, Qt::ShiftModifier);
-		QApplication::sendEvent(nb->ed, &ev);
+		static_cast<QObject*>(nb->ed)->event(&ev);   // asked directly: a dispatched event leaves Qt with Shift held for every later test in the process
 		return nb->ed->textCursor().blockNumber() + 1;
 	}
 	case 8: return nb->figArea->isHidden() ? 0 : (int)nb->figs.size();
@@ -13641,7 +13641,7 @@ GMTVTK_API int gmtvtk_grdblend_key_test(void *handle, int key, int shift, double
 	static const int keys[4] = { Qt::Key_Left, Qt::Key_Right, Qt::Key_Up, Qt::Key_Down };
 	if (key >= 0 && key < 4) {
 		QKeyEvent ev(QEvent::KeyPress, keys[key], shift ? Qt::ShiftModifier : Qt::NoModifier);
-		QApplication::sendEvent(g->map, &ev);
+		static_cast<QObject*>(g->map)->event(&ev);   // asked directly: a dispatched event leaves Qt with Shift held for every later test in the process
 	}
 	const QPointF c = g->map->viewCentre();
 	xy[0] = c.x();

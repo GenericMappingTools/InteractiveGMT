@@ -535,6 +535,23 @@ static void bundle_load(char *julia, char *root, size_t n) {
 	FILE *f;
 	julia[0] = root[0] = 0;
 	int up;
+#ifdef __APPLE__
+	/* iGMT.app out of the DMG (deps/installer/mac): julia and the first-run iview_app.jl are in its
+	 * Resources, everything iGMT writes goes to ~/Library/iGMT. */
+	self_path(path, sizeof(path));
+	snprintf(dir, sizeof(dir), "%s", path);
+	parent_of(dir);
+	parent_of(dir);                       /* .../iGMT.app/Contents */
+	snprintf(julia, n, "%s/Resources/julia/bin/julia", dir);
+	if (file_exists(julia)) {
+		snprintf(root, n, "%s/Resources/setup", dir);
+		set_env("IGMT_APP", path);
+		snprintf(path, sizeof(path), "%s/Library/iGMT/depot:", home_dir());   /* ':' = then julia's own depots */
+		set_env("JULIA_DEPOT_PATH", path);
+		return;
+	}
+	julia[0] = 0;
+#endif
 	self_path(dir, sizeof(dir));
 	parent_of(dir);
 	/* Beside this binary, or in a folder above it: a launcher copy inside the bundle's depot
@@ -1663,6 +1680,7 @@ static void splash_run(const char *root)
 			if (status_read(st, sizeof(st)) && strcmp(st, last) != 0) {
 				snprintf(last, sizeof(last), "%s", st);
 				[lab setStringValue:[NSString stringWithUTF8String:st]];
+				t0 = time(NULL);      /* a caption that moves is a first run at work: not a time to give up */
 			}
 			/* Chunk position from the shared clock, in the track's own coordinates. */
 			[chunk setFrameOrigin:NSMakePoint(splash_chunk_x(0, barw, chunkw, now_ms()), 0)];

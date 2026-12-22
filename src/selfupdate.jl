@@ -323,6 +323,7 @@ end
 # installer bundle keeps igmt.exe beside igmt_bundle.ini, anything else in _bin_dir().
 function _restart_launcher()::String
 	basename(PROGRAM_FILE) == "iview_app.jl" || return ""
+	haskey(ENV, "IGMT_APP") && return ENV["IGMT_APP"]      # iGMT.app out of the macOS DMG (launcher.c)
 	exe = Sys.iswindows() ? "igmt.exe" : "igmt"
 	r = Sys.iswindows() ? _julia_update_root() : ""
 	for d in (r, _bin_dir())
