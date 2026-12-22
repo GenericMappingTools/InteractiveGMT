@@ -96,6 +96,7 @@ jobs:
           prefix: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }}
         env:
           INTERACTIVEGMT_TEST_GUI: '1'
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: julia-actions/julia-processcoverage@v1
       # Coverage was being COLLECTED and then thrown away: this repo has no CODECOV_TOKEN secret, the
       # action fell back to a tokenless upload, and Codecov answered

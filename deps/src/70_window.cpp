@@ -8367,6 +8367,11 @@ public:
 		QObject::connect(azim2List, &QListWidget::currentRowChanged, d, [this](int row) {
 			if (row > 0 && azim1List->currentRow() == 0) azim2List->setCurrentRow(0);
 		});
+		// destroyed() comes BEFORE the children die: a dying list must not reach the freed wrapper.
+		QObject::connect(d, &QObject::destroyed, d, [a1 = azim1List, a2 = azim2List]() {
+			QObject::disconnect(a1, &QListWidget::currentRowChanged, nullptr, nullptr);
+			QObject::disconnect(a2, &QListWidget::currentRowChanged, nullptr, nullptr);
+		});
 		auto checkPicked = [this](QCheckBox *me, QCheckBox *other) {
 			if (me->isChecked()) {
 				QSignalBlocker b1(azim1List), b2(azim2List), b3(other);
@@ -24328,7 +24333,12 @@ public:
 		wrapTooltips(d);
 		showRegion();
 
-		QObject::connect(d, &QObject::destroyed, d, [this]() { delete this; });
+		// QWidget emits destroyed() BEFORE deleting its children: the list, dying after this object,
+		// would reset its model into listChanged() on a freed wrapper (Linux CI segfault, 2026-12-22).
+		QObject::connect(d, &QObject::destroyed, d, [this, d, lw = QPointer<QListWidget>(list)]() {
+			if (lw) { lw->model()->disconnect(d); lw->disconnect(d); }
+			delete this;
+		});
 	}
 
 	// The prefill caps (a RESAMPLE may not leave its input) do not apply here: a blend may well
@@ -32718,6 +32728,8 @@ public:
 		famBtn(rCAR, "CAR"); famBtn(rGIMP, "GIMP"); famBtn(rT, "T");
 
 		QObject::connect(list, &QListWidget::currentRowChanged, [this](int) { loadSelected(); });
+		// destroyed() comes BEFORE the children die: a dying list must not reach the freed wrapper.
+		QObject::connect(W, &QObject::destroyed, list, [l = list]() { QObject::disconnect(l, &QListWidget::currentRowChanged, nullptr, nullptr); });
 		QObject::connect(sldBot, &QSlider::valueChanged, [this](int v) { sliderBottom(v); });
 		QObject::connect(sldTop, &QSlider::valueChanged, [this](int v) { sliderTop(v); });
 		QObject::connect(edZmin, &QLineEdit::editingFinished, [this]() { autoApply(); });
@@ -33379,6 +33391,8 @@ public:
 		QObject::connect(rRGB,  &QRadioButton::toggled, [this](bool on) { if (on) setGray(false); });
 		QObject::connect(list, &QListWidget::currentRowChanged, [this](int) { assignPicked(); });
 		QObject::connect(list, &QListWidget::itemDoubleClicked, [this](QListWidgetItem *) { assignPicked(); });
+		// destroyed() comes BEFORE the children die: a dying list must not reach the freed wrapper.
+		QObject::connect(d, &QObject::destroyed, list, [l = list]() { QObject::disconnect(l, &QListWidget::currentRowChanged, nullptr, nullptr); });
 		QObject::connect(bLoad, &QPushButton::clicked, [this]() { doLoad(); });
 		QObject::connect(bPCA,  &QPushButton::clicked, [this]() { doPCA(); });
 

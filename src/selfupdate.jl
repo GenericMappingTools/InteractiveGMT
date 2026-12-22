@@ -141,7 +141,9 @@ _is_pkg_add_install(root::String)::Bool =
 
 function _gh_get(url::String)::String
 	io = IOBuffer()
-	GMT.Downloads.download(url, io; headers = ["User-Agent" => "InteractiveGMT.jl", "Accept" => "application/vnd.github+json"])
+	h = ["User-Agent" => "InteractiveGMT.jl", "Accept" => "application/vnd.github+json"]
+	isempty(get(ENV, "GITHUB_TOKEN", "")) || push!(h, "Authorization" => "Bearer " * ENV["GITHUB_TOKEN"])
+	GMT.Downloads.download(url, io; headers = h)
 	return String(take!(io))
 end
 

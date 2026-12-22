@@ -103,8 +103,10 @@ end
 @testitem "magfield: the globe's texture is a real RGB(A) raster" tags=[:unit] begin
 	IG = InteractiveGMT
 	dims = zeros(Cint, 3);  err = zeros(UInt8, 512)
-	@test IG._on_magfield_texture(Cint(0), Cdouble(2025.0), Ptr{UInt8}(C_NULL), Cint(0),
-	                              pointer(dims), pointer(err), Cint(512)) == 1
+	ok_ = IG._on_magfield_texture(Cint(0), Cdouble(2025.0), Ptr{UInt8}(C_NULL), Cint(0),
+	                              pointer(dims), pointer(err), Cint(512))
+	ok_ == 1 || @info "magfield texture refused" unsafe_string(pointer(err))
+	@test ok_ == 1
 	@test dims[1] > 1 && dims[2] > 1 && (dims[3] == 3 || dims[3] == 4)
 	buf = zeros(UInt8, prod(Int.(dims)))
 	@test IG._on_magfield_texture(Cint(0), Cdouble(2025.0), pointer(buf), Cint(length(buf)),
