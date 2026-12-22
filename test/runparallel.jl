@@ -23,6 +23,12 @@
 const TESTDIR = @__DIR__
 const SERIAL  = ["test-aquamoto-transport-gui.jl",          # real OS mouse input: run alone
                  "test-fault-demo.jl"]                      # real OS cursor position
+# Files that talk to outside servers, or size their work by the machine's free memory: run in their own
+# chunk after the shards, in ONE process, so neither six processes' requests nor their memory can fail them.
+const QUIET   = ["test-gmtplugin-unit.jl", "test-hls-unit.jl", "test-hydrology-gui.jl", "test-landsat-unit.jl",
+                 "test-oceancolor-unit.jl", "test-remotes-gui.jl", "test-s2products-unit.jl",
+                 "test-seisstations-gui.jl", "test-selfupdate-bundle-unit.jl", "test-swot-gui.jl",
+                 "test-swot-unit.jl", "test-contours-unit.jl", "test-ttt-unit.jl", "test-ttt-gui.jl"]
 const NJOBS   = max(1, parse(Int, strip(get(ENV, "INTERACTIVEGMT_TEST_JOBS", "6"))))
 const T0      = time()
 
@@ -53,8 +59,9 @@ end
 
 files = sort(filter(f -> startswith(f, "test-") && endswith(f, ".jl") && !occursin("pngquant", f), readdir(TESTDIR)))
 times = file_times(joinpath(TESTDIR, "last_run.log"))
-par   = filter(f -> !(f in SERIAL), files)
+par   = filter(f -> !(f in SERIAL) && !(f in QUIET), files)
 ser   = filter(f -> f in SERIAL, files)
+qui   = filter(f -> f in QUIET, files)
 
 # Longest first, each to the least loaded shard. A file with no recorded time counts 10 s.
 shards = [String[] for _ in 1:min(NJOBS, length(par))]
@@ -64,7 +71,8 @@ for f in sort(par, by = f -> -get(times, f, 10.0))
 	push!(shards[k], f); load[k] += get(times, f, 10.0)
 end
 
-println("Parallel test run: ", length(shards), " shards + ", length(ser), " file(s) alone afterwards")
+println("Parallel test run: ", length(shards), " shards + ", length(ser), " file(s) alone + ", length(qui),
+        " network/memory file(s) in one chunk afterwards")
 for (k, s) in enumerate(shards)
 	println("  s", k, "  ~", stamp(load[k]), "  ", length(s), " files")
 end
@@ -140,6 +148,12 @@ if !isempty(ser)
 	alone = launch("A", ser)
 	run_all([alone])
 	push!(running, alone)
+end
+if !isempty(qui)
+	println("── network/memory chunk: ", join(qui, ", ")); flush(stdout)
+	quiet = launch("N", qui)
+	run_all([quiet])
+	push!(running, quiet)
 end
 
 # The merged log: each shard's own log in turn (its per-shard verdict line dropped), then ONE verdict.
