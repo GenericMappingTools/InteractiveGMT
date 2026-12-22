@@ -45,7 +45,7 @@
  *   - MBIO is not linked. The swath editor (deps/src/mbedit/) loads it at run time and fills the
  *     table of mbedit_mbio.h; this file calls that table under the original names, plus the
  *     entry points only this tool needs (mbeditviz_mbio.h), picked out of the SAME library by
- *     mbeditviz_mbio_open() below. It requires MB-System 5.8.x: mb_get_info and mb_pr_readpar
+ *     mbeditviz_mbio_open() below. It requires MB-System 5.8.3beta37 or newer: mb_get_info and mb_pr_readpar
  *     fill structures this file shares with the library.
  *   - libmbview is not used: the mbview calls (the selections, the grid refresh, the colour of a
  *     depth) are host hooks under mbview's names, see mbeditviz.h.
@@ -6518,7 +6518,7 @@ int mbeditviz_mbio_open(char *msg, int msglen) {
 		mbedit_mbio.version(0, vstring, &vid, &vmajor, &vminor, &varchive, &verror);
 	}
 	if (vmajor != 5 || vminor != 8) {
-		snprintf(msg, msglen, "mbeditviz needs MB-System 5.8.x; the MBIO library in use is %s",
+		snprintf(msg, msglen, "mbeditviz needs MB-System 5.8.3beta37 or newer; the MBIO library in use is %s",
 		         mbedit_mbio_version());
 		return 0;
 	}
@@ -6527,6 +6527,11 @@ int mbeditviz_mbio_open(char *msg, int msglen) {
 	void *h = mbev_mbio_module(libpath, (int)sizeof(libpath));
 	if (h == NULL) {
 		snprintf(msg, msglen, "Cannot find the module of the loaded MBIO library");
+		return 0;
+	}
+	/* mb_pr_readpar of an older 5.8.x fills a smaller struct mb_process_struct, laid out differently */
+	if (mbev_dlsym(h, MBEV_LAYOUT_SYMBOL) == NULL) {
+		snprintf(msg, msglen, "mbeditviz needs MB-System 5.8.3beta37 or newer; %s is %s", libpath, mbedit_mbio_version());
 		return 0;
 	}
 

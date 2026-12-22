@@ -21,7 +21,7 @@ as mbeditviz does.
 - `format`: the MB-System format id; `0` guesses it from the file name.
 - `browse`: look only (mbeditviz's Browse Only mode): nothing is written.
 
-mbeditviz needs MB-System 5.8.x's MBIO library, found as the swath editor finds it
+mbeditviz needs MB-System 5.8.3beta37's (or newer) MBIO library, found as the swath editor finds it
 (`ENV["INTERACTIVEGMT_MBIO"]`, iGMT.ini, the PATH, or asked). It is also on the Tools menu, as
 "Bathymetry editor and patch test (mbeditviz)".
 

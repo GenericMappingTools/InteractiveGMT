@@ -8,8 +8,10 @@
  *
  * Two structures below are SHARED MEMORY with the library (mb_get_info fills
  * struct mb_info_struct, mb_pr_readpar / mb_pr_writepar read and write struct
- * mb_process_struct), so they are copied VERBATIM from MB-System 5.8.3 (mb_define.h,
- * mb_process.h) and mbeditviz_mbio_open() accepts only a 5.8.x library.
+ * mb_process_struct), so they are copied VERBATIM from MB-System 5.8.3beta37 (mb_define.h,
+ * mb_process.h) and mbeditviz_mbio_open() accepts only a 5.8.x library with that layout.
+ * struct mb_process_struct grew after 5.8.3beta34 while the version stayed 5.8.3: when it changes
+ * again, copy it anew and move MBEV_LAYOUT_SYMBOL to a function that came with the change.
  *
  * The MBIO functions are reached through the table `mbev_mbio`; the #defines at the end map
  * each MBIO name onto its table entry, so the ported engine calls them with the original text.
@@ -55,6 +57,8 @@ typedef char mb_name[MB_NAME_LENGTH];
 /* ---- mb_process.h ------------------------------------------------------------------ */
 #define MBP_FILENAMESIZE MB_PATH_MAXLINE
 #define MBP_CUT_NUM_MAX 20
+/* exported since the MB-System commit that gave struct mb_process_struct its layout below */
+#define MBEV_LAYOUT_SYMBOL "mb_pr_ctd_absorption_beams"
 
 /* ---- mb_define.h 5.8.3, verbatim ---------------------------------------------------- */
 struct mb_info_struct {
@@ -247,6 +251,9 @@ struct mb_process_struct {
   int mbp_ampcorr_symmetry;
   double mbp_ampcorr_angle;
   int mbp_ampcorr_slope;
+  double mbp_ampcorr_refmin;  /* reference interval (deg, both sides); used instead of */
+  double mbp_ampcorr_refmax;  /* mbp_ampcorr_angle when refmax > refmin (AMPCORRREFERENCE) */
+  char mbp_ampcorr_themefile[MBP_FILENAMESIZE]; /* theme correction file (AMPCORRTHEMEFILE, mbbackara) */
 
   /* sidescan correction */
   int mbp_sscorr_mode;
@@ -255,9 +262,25 @@ struct mb_process_struct {
   int mbp_sscorr_symmetry;
   double mbp_sscorr_angle;
   int mbp_sscorr_slope;
+  double mbp_sscorr_refmin;   /* reference interval (deg, both sides); used instead of */
+  double mbp_sscorr_refmax;   /* mbp_sscorr_angle when refmax > refmin (SSCORRREFERENCE) */
+  char mbp_sscorr_themefile[MBP_FILENAMESIZE];  /* theme correction file (SSCORRTHEMEFILE, mbbackara) */
 
   /* amplitude and sidescan correction */
   char mbp_ampsscorr_topofile[MBP_FILENAMESIZE];
+
+  /* backscatter level reduction */
+  int mbp_bslevel_mode;
+  int mbp_bslevel_slope;
+  double mbp_bslevel_beamwidth_along;
+  double mbp_bslevel_beamwidth_across;
+  int mbp_bslevel_lambert;
+  int mbp_bslevel_absorption;
+  char mbp_bslevel_absorptionfile[MBP_FILENAMESIZE];  /* CTD cast (BSLEVELABSORPTIONFILE) */
+
+  /* backscatter beam pattern calibration */
+  int mbp_bspattern_mode;
+  char mbp_bspattern_file[MBP_FILENAMESIZE];
 
   /* sidescan recalculation */
   int mbp_ssrecalc_mode;

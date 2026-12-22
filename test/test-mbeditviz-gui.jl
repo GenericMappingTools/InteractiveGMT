@@ -4,7 +4,7 @@
 # the edit save file, as mbeditviz does) and reopens the file to find the edits applied: the engine, the MBIO glue
 # (the swath editor's run-time loader plus this tool's 5.8 entry points), the survey map and the editor on one path.
 #
-# Needs MB-System 5.8.x's MBIO library (ENV["INTERACTIVEGMT_MBIO"], e.g. the take2 build's lib/mbio.dll) and the test
+# Needs MB-System 5.8.3beta37's (or newer) MBIO library (ENV["INTERACTIVEGMT_MBIO"], e.g. the take2 build's lib/mbio.dll) and the test
 # swath file with its .inf (MB-System's test/utilities/testdata/mb57, or ENV["INTERACTIVEGMT_MBEDITVIZ_TESTFILE"]).
 # Without either the item is skipped, visibly: CI has neither. Opt in with INTERACTIVEGMT_TEST_GUI=1.
 
