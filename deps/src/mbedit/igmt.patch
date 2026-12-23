@@ -1,0 +1,273 @@
+iGMT's changes to MB-System's src/mbedit-qt (copied at commit 236a46168).
+To update: copy the eight mbe_{core,canvas,editor,panels} files over (LF line ends), then in this folder:
+patch -p1 < igmt.patch
+
+--- a/mbe_editor.cc
++++ b/mbe_editor.cc
+@@ -141,10 +141,6 @@
+     worker_->wait();
+   }
+   stopBackground();
+-  if (mbclean_process_ != nullptr) {
+-    mbclean_process_->kill();
+-    mbclean_process_->waitForFinished(2000);
+-  }
+ }
+ 
+ /*--------------------------------------------------------------------*/
+@@ -581,7 +577,8 @@
+   });
+   tools->addSeparator();
+   tools->addAction("Load Reference Surface...", this, [this] {
+-    const QString path = QFileDialog::getOpenFileName(this, "Load Reference Surface", "", "Grids (*.grd *.nc);;All Files (*)");
++    const QString path = QFileDialog::getOpenFileName(this, "Load Reference Surface", startDir(), "Grids (*.grd *.nc);;All Files (*)");
++    rememberDir(path);
+     if (!path.isEmpty())
+       loadReference(path);
+   });
+@@ -911,6 +908,21 @@
+   const QWidget *focus = QApplication::focusWidget();
+   job_had_focus_ = focus != nullptr && (focus == this || isAncestorOf(focus));
+   emit statusMessage(message, 0);
++  if (job_runner_) {
++    in_job_ = true;
++    setWorking(true);
++    job_runner_(message, work);
++    in_job_ = false;
++    setWorking(false);
++    if (presentation_ == Presentation::Window || job_had_focus_)
++      canvas_->setFocus();
++    canvas_->layoutChanged();
++    startMbprocess();
++    done();
++    startSuspects();
++    syncControls();
++    return;
++  }
+   worker_ = QThread::create(std::move(work));
+   setWorking(true);
+   connect(worker_, &QThread::finished, this, [this, done = std::move(done)] {
+@@ -930,10 +942,12 @@
+ 
+ void EditorWidget::startMbprocess() {
+   if (!saved_path_.empty() && run_mbprocess_) {
+-    if (!QProcess::startDetached("mbprocess", {"-I", QString::fromStdString(saved_path_)}))
+-      showError("Unable to start mbprocess", QString::fromStdString(saved_path_), "");
++    const QString path = QString::fromStdString(saved_path_);
++    QString output;
++    if (!runModule("mbprocess", {"-I" + path}, output))
++      showError("mbprocess failed", output.right(400), path);
+     else
+-      emit statusMessage("Edits being applied using mbprocess...", 5000);
++      emit statusMessage("Edits applied using mbprocess", 5000);
+   }
+   if (!saved_path_.empty())
+     emit editsSaved(QString::fromStdString(saved_path_));
+@@ -969,9 +983,10 @@
+ }
+ 
+ void EditorWidget::openDialog() {
+-  const QString path = QFileDialog::getOpenFileName(this, "Open Swath File or Datalist");
++  const QString path = QFileDialog::getOpenFileName(this, "Open Swath File or Datalist", startDir());
+   if (path.isEmpty())
+     return;
++  rememberDir(path);
+   afterCurrentFileClosed([this, path] {
+     const size_t before = files_.size();
+     std::string message;
+@@ -1638,6 +1653,14 @@
+   });
+ }
+ 
++bool EditorWidget::runModule(const QString &module, const QStringList &arguments, QString &output) {
++  if (!module_runner_) {
++    output = module + " is not available.";
++    return false;
++  }
++  return module_runner_(module, arguments, output);
++}
++
+ /* beside this program first, for a build that is not installed */
+ QString EditorWidget::findProgram(const QString &name) const {
+   const QString here = program_directory_.isEmpty() ? QCoreApplication::applicationDirPath() : program_directory_;
+@@ -1646,13 +1669,8 @@
+ }
+ 
+ void EditorWidget::runMbclean() {
+-  if (!session_.isOpen() || session_.nbuff() == 0 || mbclean_process_ != nullptr)
+-    return;
+-  QString program = findProgram("mbclean");
+-  if (program.isEmpty()) {
+-    mbclean_status_->setText("mbclean was not found.");
+-    return;
+-  }
++  if (!session_.isOpen() || session_.nbuff() == 0 || busy())
++    return;
+   QSettings("MB-System", "mbedit-qt").setValue("mbclean_options", mbclean_args_->text());
+ 
+   /* a link to the swath file, so that its lock and edit save file are not touched */
+@@ -1661,36 +1679,30 @@
+   const QString name = QFileInfo(source).fileName();
+   const QString link = mbclean_dir_->filePath(name);
+   std::error_code code;
+-  std::filesystem::create_symlink(source.toStdString(), link.toStdString(), code);
++  const std::filesystem::path from(source.toStdWString()), to(link.toStdWString());
++  std::filesystem::create_symlink(from, to, code);
++  /* iGMT: Windows refuses symbolic links to most users */
++  if (code)
++    std::filesystem::create_hard_link(from, to, code);
++  if (code)
++    std::filesystem::copy_file(from, to, code);
+   if (code || !mbclean_dir_->isValid() || !session_.writeCurrentEdits((link + ".esf").toStdString())) {
+     mbclean_status_->setText("Unable to prepare a scratch folder.");
+     return;
+   }
+   mbclean_output_ = link + ".esf";
+-  mbclean_process_ = new QProcess(this);
+-  mbclean_process_->setWorkingDirectory(mbclean_dir_->path());
+-  mbclean_process_->setProcessChannelMode(QProcess::MergedChannels);
+-  QStringList arguments = {QString("-F%1").arg(session_.format()), "-I" + name};
++  QStringList arguments = {QString("-F%1").arg(session_.format()), "-I" + link};
+   arguments += QProcess::splitCommand(mbclean_args_->text());
+   mbclean_run_->setEnabled(false);
+   mbclean_status_->setText("Running mbclean...");
+-  connect(mbclean_process_, &QProcess::finished, this, &EditorWidget::mbcleanFinished);
+-  connect(mbclean_process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+-    if (error == QProcess::FailedToStart)
+-      mbcleanFinished();
+-  });
+-  mbclean_process_->start(program, arguments);
+-}
+-
+-void EditorWidget::mbcleanFinished() {
+-  QProcess *process = mbclean_process_;
+-  if (process == nullptr)
+-    return;
+-  mbclean_process_ = nullptr;
++  mbclean_status_->repaint();
++  QString output;
++  const bool ok = runModule("mbclean", arguments, output);
++  mbcleanFinished(ok, output);
++}
++
++void EditorWidget::mbcleanFinished(bool ok, const QString &output) {
+   mbclean_run_->setEnabled(true);
+-  const QString output = QString::fromLocal8Bit(process->readAll());
+-  const bool ok = process->exitStatus() == QProcess::NormalExit && process->exitCode() == 0 && process->error() != QProcess::FailedToStart;
+-  process->deleteLater();
+   if (!ok) {
+     mbclean_status_->setText("mbclean failed:\n" + output.right(400));
+     return;
+@@ -1734,9 +1746,9 @@
+ void EditorWidget::about() {
+   QMessageBox::about(this, "About mbedit-qt",
+                      QString("<b>mbedit-qt</b><br>Interactive Swath Bathymetry Editor<br>One component of the MB-System open source software package "
+-                             "for processing and display of swath sonar data.<br><br>MB-System Release %1, %2<br><br>Created by David W. Caress and Dale N. Chayes. "
++                             "for processing and display of swath sonar data.<br><br>MB-System Release %1<br><br>Created by David W. Caress and Dale N. Chayes. "
+                              "Qt6 port by Christian dos Santos Ferreira.")
+-                         .arg(MB_VERSION, MB_VERSION_DATE));
++                         .arg(MB_VERSION));
+ }
+ 
+ /*--------------------------------------------------------------------*/
+@@ -1932,24 +1944,16 @@
+   const int row = history_table_->currentRow();
+   if (row < 0 || row >= (int)history_.size())
+     return;
+-  const QString program = findProgram("mbhistory");
+-  if (program.isEmpty()) {
+-    history_status_->setText("mbhistory was not found.");
+-    return;
+-  }
+   const int version = history_[row].version, index = current_file_;
+   const QString path = QString::fromStdString(session_.file());
+   if (QMessageBox::question(this, display_name_, QString("Restore version %1 of the edits and reopen the file?\nThe edits now in the file are kept as a new version.").arg(version)) != QMessageBox::Yes)
+     return;
+   history_dialog_->hide();
+   /* mbhistory takes the same lock, so the file must be closed first */
+-  afterCurrentFileClosed([this, program, path, version, index] {
+-    QProcess process;
+-    process.setProcessChannelMode(QProcess::MergedChannels);
+-    process.start(program, {"--input=" + path, QString("--restore=%1").arg(version), "--yes"});
+-    const bool ok = process.waitForFinished(60000) && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+-    if (!ok)
+-      showError("Unable to restore the edits", QString::fromUtf8(process.readAll()).left(300), path);
++  afterCurrentFileClosed([this, path, version, index] {
++    QString output;
++    if (!runModule("mbhistory", {"--input=" + path, QString("--restore=%1").arg(version), "--yes"}, output))
++      showError("Unable to restore the edits", output.left(300), path);
+     syncControls();
+     if (index >= 0 && index < (int)files_.size())
+       loadFile(index, false, true);
+--- a/mbe_editor.h
++++ b/mbe_editor.h
+@@ -47,7 +47,6 @@
+ class QLabel;
+ class QLineEdit;
+ class QMenu;
+-class QProcess;
+ class QTemporaryDir;
+ class QPushButton;
+ class QRadioButton;
+@@ -85,7 +84,23 @@
+ 
+   mbe::Session &session() { return session_; }
+   Canvas *canvas() { return canvas_; }
+-  bool busy() const { return worker_ != nullptr; }
++  bool busy() const { return worker_ != nullptr || in_job_; }
++
++  /* iGMT: runs every job in the thread of the window. MBIO's memory list is not thread safe, and the other MB-System
++     tools of the viewer use the same library. openFile() then returns when the work is done. */
++  void setJobRunner(std::function<void(const QString &message, const std::function<void()> &work)> runner) { job_runner_ = std::move(runner); }
++  /* iGMT: runs mbclean, mbhistory and mbprocess as GMT modules, in this process, instead of the programs of these
++     names. Returns false if the module failed; output is what it reported. */
++  void setModuleRunner(std::function<bool(const QString &module, const QStringList &arguments, QString &output)> runner) {
++    module_runner_ = std::move(runner);
++  }
++  /* iGMT: the folder the file dialogs start in, and what is told the file chosen */
++  void setFolder(std::function<QString()> start, std::function<void(const QString &)> remember) {
++    start_dir_ = std::move(start);
++    remember_dir_ = std::move(remember);
++  }
++  int fileCount() const { return (int)files_.size(); }
++  int currentFile() const { return current_file_; }
+ 
+   /* the command line */
+   void addInput(const std::string &path, int format);
+@@ -199,7 +214,7 @@
+   void showPing(int ping);
+   void updateReasonCount();
+   void runMbclean();
+-  void mbcleanFinished();
++  void mbcleanFinished(bool ok, const QString &output);
+ 
+   /* other programs */
+   QString findProgram(const QString &name) const;
+@@ -213,6 +228,19 @@
+   void historyRestore();
+   void pingContextMenu(QPoint global, int ping, int beam);
+   void flagWholePing(int ping, bool flag);
++
++  /* iGMT */
++  bool runModule(const QString &module, const QStringList &arguments, QString &output);
++  QString startDir() const { return start_dir_ ? start_dir_() : QString(); }
++  void rememberDir(const QString &path) const {
++    if (remember_dir_ && !path.isEmpty())
++      remember_dir_(path);
++  }
++  std::function<void(const QString &, const std::function<void()> &)> job_runner_;
++  std::function<bool(const QString &, const QStringList &, QString &)> module_runner_;
++  std::function<QString()> start_dir_;
++  std::function<void(const QString &)> remember_dir_;
++  bool in_job_ = false;
+ 
+   mbe::Session session_;
+   QThread *worker_ = nullptr;
+@@ -294,7 +322,6 @@
+   QLineEdit *mbclean_args_;
+   QLabel *mbclean_status_;
+   QPushButton *mbclean_run_, *mbclean_accept_, *mbclean_reject_;
+-  QProcess *mbclean_process_ = nullptr;
+   std::unique_ptr<QTemporaryDir> mbclean_dir_;
+   QString mbclean_output_;
+ 

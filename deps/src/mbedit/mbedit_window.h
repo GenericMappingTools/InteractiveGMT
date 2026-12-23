@@ -1,11 +1,12 @@
 // ============================================================================
-//  mbedit_window.h -- the ONE entry point of the swath bathymetry editor (MB-System's mbedit,
-//  ported) for the rest of the viewer.
+//  mbedit_window.h -- the ONE entry point of the swath bathymetry editor (MB-System's own mbedit-qt)
+//  for the rest of the viewer, and what every MB-System tool window shares.
 //
 //  The editor lives in its own folder, deps/src/mbedit/, apart from the viewer's code:
-//    mbedit.c / mbedit.h / mbedit_mbio.h   the engine (mbedit_prog.c), plain C, own TU
-//    mbedit_window.cpp                      the Qt window (mbedit_callbacks.c), own TU
-//    deps/ui/mbedit*.ui                     its window and dialogs, loaded at run time
+//    mbe_core / mbe_canvas / mbe_panels / mbe_editor   MB-System's src/mbedit-qt, with igmt.patch
+//    mbe_mbio.h / .cpp, mbio_shim/                     the MBIO they call, loaded at run time
+//    mbedit_mbio.h / .c                                the ONE loader of MBIO, for every MB tool
+//    mbedit_window.cpp                                 the window around it
 //  The viewer reaches it only through mbeditOpenWindow(), from Geophysics > MB-System. What the
 //  window needs from the viewer it is HANDED in MbEditHost (the viewer's helpers are
 //  file-static in gmtvtk.cpp, so a separate translation unit cannot call them by name).
@@ -16,6 +17,7 @@
 
 #include <QIcon>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
 
@@ -23,9 +25,10 @@ class QWidget;
 class QKeyEvent;
 class vtkRenderer;
 class vtkActor;
+struct mbna_gmtgrid;
 
 struct MbEditHost {
-	QString uiDir;                                   // deps/ui, where the mbedit*.ui files are
+	QString uiDir;                                   // deps/ui, where the tools' .ui files are
 	QIcon icon;                                      // the app's window icon
 	void (*busyText)(const char *text);              // raise (or re-label) the app's busy notice
 	void (*busyOff)();                               // close it
@@ -87,6 +90,14 @@ struct MbEditHost {
 	// the points selected in that window's cloud (Shift+left-drag / Ctrl+right-drag), ids into the points
 	// it was made with: into ids (up to cap; null counts). How many
 	int (*cloudSelection)(void *scene, int *ids, int cap) = nullptr;
+	// run MB-System's GMT module `module` with these options, in this process; what it reported goes to
+	// `output`. False when it failed
+	bool (*runModule)(const QString &module, const QStringList &args, QString &output) = nullptr;
+	// read a grid file through GMT (mbna_grid.h describes it)
+	int (*readGrid)(const char *path, struct mbna_gmtgrid *hdr, float *data) = nullptr;
+	// open one of the viewer's own tools on a swath file: "mbeditviz", or "mbwcdview" (the water column
+	// viewer, at `ping`; -1: none). False when it cannot
+	bool (*openTool)(QWidget *parent, void *scene, const QString &tool, const QString &path, int format, long ping) = nullptr;
 };
 
 // Make a tool window parkable — the ONE implementation every MB-System tool uses. Install it AFTER
@@ -105,8 +116,8 @@ void mbParkRebind(MbParking *p, void *scene);   // opened again from `scene`: pa
 // Call it right after the window's FIRST show() (its frame size is known then), never on a re-show.
 void mbPlaceRight(QWidget *tool, QWidget *viewer);
 
-// Open the editor, or raise it if it is already open (the engine is a single instance: its
-// state is file-static, as in mbedit). With a `file` (a swath file or a datalist) it is loaded
+// Open the editor, or raise it if it is already open (one at a time, as every MB-System
+// tool). With a `file` (a swath file or a datalist) it is loaded
 // at once, as `mbedit -I file -F format` does; without one, File > Open is offered.
 // `useEsf` decides about an existing edit save file: -1 ask (mbedit's dialog), 0 ignore it,
 // 1 apply it (mbedit -S). Returns false when the editor could not be opened.
@@ -127,7 +138,9 @@ void mbeditSetMbioHint(const QString &path);
 int mbeditState(int *out, int n);
 bool mbeditKey(int ch);                          // a key on the canvas, as typed
 bool mbeditClick(int x, int y);                  // one press + release of the edit button
-bool mbeditSavePng(const QString &path);         // the canvas as drawn
+bool mbeditSavePng(const QString &path);         // the window as drawn
+int mbeditReference(const QString &path);        // View > Load Reference Surface on this grid; 1 = loaded
+QString mbeditMbclean(const QString &options, bool accept);   // the mbclean dialog's Run (and Accept); its message
 bool mbeditClose();                              // Quit: save the file being edited, close
 
 #endif // MBEDIT_WINDOW_H_

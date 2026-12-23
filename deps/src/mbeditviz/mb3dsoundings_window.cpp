@@ -23,6 +23,7 @@
 // ============================================================================
 
 #include "mb3dsoundings_window.h"
+#include "mbview.h"   // before mbeditviz.h: its Widget/XtPointer stand-ins
 #include "mbeditviz.h"
 
 #include <QAction>

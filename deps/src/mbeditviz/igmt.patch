@@ -1,0 +1,122 @@
+iGMT's changes to MB-System's src/mbeditviz-qt and src/mbeditviz (MB-System commit 550367482). Every other file of this folder is MB-System's,
+unchanged, except the viewer's own: mbeditviz_window.*, mb3dsoundings_*. libmbview is ../mbview/ (its own igmt.patch).
+To update: copy the files again, then apply this patch.
+
+diff --git a/src/mbeditviz/mbeditviz_core.c b/mbeditviz_core.c
+index 2d407c8..0702531 100644
+--- a/src/mbeditviz/mbeditviz_core.c
++++ b/mbeditviz_core.c
+@@ -84,7 +84,7 @@ void do_mbeditviz_quit(Widget w, XtPointer client_data, XtPointer call_data) {
+     mbev_status = mb3dsoundings_end(mbev_verbose, &mbev_error);
+     mbeditviz_mb3dsoundings_dismiss();
+ 
+-    mbev_status = mbview_destroy(mbev_verbose, 0, true, &mbev_error);
++    mbev_status = mbview_destroy(mbev_verbose, mbev_instance, true, &mbev_error);
+     mbev_grid.status = MBEV_GRID_NOTVIEWED;
+   }
+ 
+@@ -129,7 +129,7 @@ void do_mbeditviz_viewall(Widget w, XtPointer client_data, XtPointer call_data)
+     mbev_status = mb3dsoundings_end(mbev_verbose, &mbev_error);
+     mbeditviz_mb3dsoundings_dismiss();
+ 
+-    mbev_status = mbview_destroy(mbev_verbose, 0, true, &mbev_error);
++    mbev_status = mbview_destroy(mbev_verbose, mbev_instance, true, &mbev_error);
+     mbev_grid.status = MBEV_GRID_NOTVIEWED;
+ #ifdef MBEDITVIZ_GUI_DEBUG
+     fprintf(stderr, "do_mbeditviz_viewall destroyed previous windows\n");
+@@ -216,7 +216,7 @@ void do_mbeditviz_regrid(Widget w, XtPointer client_data, XtPointer call_data) {
+     mbev_status = mb3dsoundings_end(mbev_verbose, &mbev_error);
+     mbeditviz_mb3dsoundings_dismiss();
+ 
+-    mbev_status = mbview_destroy(mbev_verbose, 0, true, &mbev_error);
++    mbev_status = mbview_destroy(mbev_verbose, mbev_instance, true, &mbev_error);
+     mbev_grid.status = MBEV_GRID_NOTVIEWED;
+   }
+ 
+@@ -611,13 +611,13 @@ void do_mbeditviz_viewgrid() {
+     do_mbeditviz_message_off();
+ 
+     /* add pick notify functions */
+-    mbview_addpicknotify(mbev_verbose, 0, MBV_PICK_ONEPOINT, do_mbeditviz_pickonepoint_notify, &mbev_error);
+-    mbview_addpicknotify(mbev_verbose, 0, MBV_PICK_TWOPOINT, do_mbeditviz_picktwopoint_notify, &mbev_error);
+-    mbview_addpicknotify(mbev_verbose, 0, MBV_PICK_AREA, do_mbeditviz_pickarea_notify, &mbev_error);
+-    mbview_addpicknotify(mbev_verbose, 0, MBV_PICK_REGION, do_mbeditviz_pickregion_notify, &mbev_error);
+-    mbview_addpicknotify(mbev_verbose, 0, MBV_PICK_SITE, do_mbeditviz_picksite_notify, &mbev_error);
+-    mbview_addpicknotify(mbev_verbose, 0, MBV_PICK_ROUTE, do_mbeditviz_pickroute_notify, &mbev_error);
+-    mbview_addpicknotify(mbev_verbose, 0, MBV_PICK_NAV, do_mbeditviz_picknav_notify, &mbev_error);
++    mbview_addpicknotify(mbev_verbose, mbev_instance, MBV_PICK_ONEPOINT, do_mbeditviz_pickonepoint_notify, &mbev_error);
++    mbview_addpicknotify(mbev_verbose, mbev_instance, MBV_PICK_TWOPOINT, do_mbeditviz_picktwopoint_notify, &mbev_error);
++    mbview_addpicknotify(mbev_verbose, mbev_instance, MBV_PICK_AREA, do_mbeditviz_pickarea_notify, &mbev_error);
++    mbview_addpicknotify(mbev_verbose, mbev_instance, MBV_PICK_REGION, do_mbeditviz_pickregion_notify, &mbev_error);
++    mbview_addpicknotify(mbev_verbose, mbev_instance, MBV_PICK_SITE, do_mbeditviz_picksite_notify, &mbev_error);
++    mbview_addpicknotify(mbev_verbose, mbev_instance, MBV_PICK_ROUTE, do_mbeditviz_pickroute_notify, &mbev_error);
++    mbview_addpicknotify(mbev_verbose, mbev_instance, MBV_PICK_NAV, do_mbeditviz_picknav_notify, &mbev_error);
+ 
+     /* add action button */
+     mbview_addaction(mbev_verbose, mbev_instance, do_mbeditviz_regrid_notify, "Update Bathymetry Grid", MBV_PICKMASK_NONE,
+@@ -980,7 +980,7 @@ void do_mbeditviz_viewselected_prepare(void) {
+     mbev_status = mb3dsoundings_end(mbev_verbose, &mbev_error);
+     mbeditviz_mb3dsoundings_dismiss();
+ 
+-    mbev_status = mbview_destroy(mbev_verbose, 0, true, &mbev_error);
++    mbev_status = mbview_destroy(mbev_verbose, mbev_instance, true, &mbev_error);
+     mbev_grid.status = MBEV_GRID_NOTVIEWED;
+   }
+ 
+diff --git a/src/mbeditviz/mbeditviz_prog.c b/mbeditviz_prog.c
+index 39bba4f..0056331 100644
+--- a/src/mbeditviz/mbeditviz_prog.c
++++ b/mbeditviz_prog.c
+@@ -826,10 +826,10 @@ int mbeditviz_load_file(int ifile, bool assertLock) {
+     /* set the topo_type and beamwidths - only if the file was actually
+         opened above; imbio_ptr is still NULL if mb_read_init() failed */
+     if (mbev_status == MB_SUCCESS) {
+-      struct mb_io_struct *imb_io_ptr = (struct mb_io_struct *)imbio_ptr;
+-      file->beamwidth_xtrack = imb_io_ptr->beamwidth_xtrack;
+-      file->beamwidth_ltrack = imb_io_ptr->beamwidth_ltrack;
+-      mbev_status = mb_sonartype(mbev_verbose, imbio_ptr, imb_io_ptr->store_data, &file->topo_type, &mbev_error);
++      /* iGMT: struct mb_io_struct is not known here; mb_beamwidths gives the same two fields, and
++         mb_sonartype uses the descriptor's own store when handed none */
++      mb_beamwidths(mbev_verbose, imbio_ptr, &file->beamwidth_xtrack, &file->beamwidth_ltrack, &mbev_error);
++      mbev_status = mb_sonartype(mbev_verbose, imbio_ptr, NULL, &file->topo_type, &mbev_error);
+     }
+ 
+     struct mbev_ping_struct *ping;
+@@ -2890,7 +2890,7 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
+         }
+ 
+         /* update grid in mbview display */
+-        mbview_updateprimarygridcell(mbev_verbose, 0, i, j, mbev_grid.val[kk], &mbev_error);
++        mbview_updateprimarygridcell(mbev_verbose, mbev_instance, i, j, mbev_grid.val[kk], &mbev_error);
+       }
+     }
+ 
+@@ -2940,7 +2940,7 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
+         }
+ 
+         /* update grid in mbview display */
+-        mbview_updateprimarygridcell(mbev_verbose, 0, i, j, mbev_grid.val[kk], &mbev_error);
++        mbview_updateprimarygridcell(mbev_verbose, mbev_instance, i, j, mbev_grid.val[kk], &mbev_error);
+       }
+     }
+ 
+@@ -3055,7 +3055,7 @@ int mbeditviz_grid_beam(struct mbev_file_struct *file, struct mbev_ping_struct *
+               }
+ 
+               /* update grid in mbview display */
+-              mbview_updateprimarygridcell(mbev_verbose, 0, ii, jj, mbev_grid.val[kk], &mbev_error);
++              mbview_updateprimarygridcell(mbev_verbose, mbev_instance, ii, jj, mbev_grid.val[kk], &mbev_error);
+             }
+           }
+         }
+@@ -4438,8 +4438,8 @@ void mbeditviz_mb3dsoundings_biasapply(double rollbias, double pitchbias, double
+   mbeditviz_make_grid();
+ 
+   /* update the grid to mbview */
+-  mbview_updateprimarygrid(mbev_verbose, 0, mbev_grid.n_columns, mbev_grid.n_rows, mbev_grid.val, &mbev_error);
+-  mbview_updatesecondarygrid(mbev_verbose, 0, mbev_grid.n_columns, mbev_grid.n_rows, mbev_grid.sgm, &mbev_error);
++  mbview_updateprimarygrid(mbev_verbose, mbev_instance, mbev_grid.n_columns, mbev_grid.n_rows, mbev_grid.val, &mbev_error);
++  mbview_updatesecondarygrid(mbev_verbose, mbev_instance, mbev_grid.n_columns, mbev_grid.n_rows, mbev_grid.sgm, &mbev_error);
+ 
+   /* turn message of */
+   (*hideMessage)();

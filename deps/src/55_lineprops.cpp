@@ -2019,11 +2019,9 @@ static std::vector<std::string> lineGroupMbNavs(Scene *s, const std::string &gna
 }
 
 // "MB-System": mbgrdviz's Action menu editors (Open Selected Nav in MBedit / MBeditviz / MBnavedit /
-// MBvelocitytool), here on THESE tracks instead of the ones checked in the tool's Navigation list.
-// The tool does the opening (mbgrdvizNavEditor), so the menu and the Action menu are one path. Tracks
-// no mbgrdviz knows but that carry their own swath file (`own`: Overlay::mbFile / mbFormat, a swath
-// cloud's navigation) get the same editors through the same mbRunNavEditor, parked on `parent`.
-// Nothing at all when neither kind is there.
+// MBvelocitytool), here on tracks that carry their own swath file (`own`: Overlay::mbFile / mbFormat, a
+// swath cloud's navigation), through mbRunNavEditor -- what mbgrdviz-qt's own Action menu opens in the
+// viewer too -- parked on `parent`. Nothing at all when there is none.
 #ifdef GMTVTK_MBGRDVIZ
 static MbGrdVizHost mbgrdvizViewerHost();   // 90_c_api.cpp
 #endif
@@ -2035,27 +2033,20 @@ static MbGrdVizHost mbgrdvizViewerHost();   // 90_c_api.cpp
 static void addMbSystemMenu(QMenu &m, const std::vector<std::string> &navs, QWidget *parent,
                             const std::vector<std::pair<std::string, int>> &own, Scene *s) {
 #ifdef GMTVTK_MBGRDVIZ
-	std::vector<std::string> known;
-	for (const std::string &n : navs)
-		if (mbgrdvizNavIndex(n) >= 0) known.push_back(n);
+	(void)navs;
 	QStringList files;
 	std::vector<int> formats;
-	if (known.empty())
-		for (const auto &f : own) {
-			files << QString::fromStdString(f.first);
-			formats.push_back(f.second);
-		}
-	if (known.empty() && files.isEmpty()) return;
+	for (const auto &f : own) {
+		files << QString::fromStdString(f.first);
+		formats.push_back(f.second);
+	}
+	if (files.isEmpty()) return;
 	QMenu *mb = m.addMenu("MB-System");
 	static const char *const kLabels[4] = { "Open in MBedit", "Open in MBeditviz", "Open in MBnavedit", "Open in MBvelocitytool" };
-	for (int which = 0; which < 4; ++which) {
-		if (!known.empty())
-			mb->addAction(kLabels[which], [which, known]() { mbgrdvizNavEditor(which, known); });
-		else
-			mb->addAction(kLabels[which], [which, files, formats, parent]() {
-				mbRunNavEditor(mbgrdvizViewerHost(), parent, which, files, formats);
-			});
-	}
+	for (int which = 0; which < 4; ++which)
+		mb->addAction(kLabels[which], [which, files, formats, parent]() {
+			mbRunNavEditor(mbgrdvizViewerHost(), parent, which, files, formats);
+		});
 #ifdef GMTVTK_MBEDITVIZ
 	QStringList ownFiles;
 	for (const auto &f : own) ownFiles << QString::fromStdString(f.first);

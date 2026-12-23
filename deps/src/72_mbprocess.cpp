@@ -14,6 +14,22 @@
 typedef int (*JuliaMbProcessFn)(void *scene, const char *params, char *out, int cap);
 static JuliaMbProcessFn g_juliaMbProcess = nullptr;
 
+static QString mbprocessAsk(void *scn, const QString &kv, bool *ok) {
+	*ok = false;
+	if (!g_juliaMbProcess) return QStringLiteral("mbprocess: the Julia side is not wired.");
+	std::vector<char> buf(1 << 16);
+	buf[0] = '\0';
+	int r = g_juliaMbProcess(scn, kv.toUtf8().constData(), buf.data(), (int)buf.size());
+	int n = r < 0 ? -r : r;
+	if (n >= (int)buf.size()) {
+		buf.assign((size_t)n + 1, '\0');
+		r = g_juliaMbProcess(scn, "what=again\n", buf.data(), (int)buf.size());
+		n = r < 0 ? -r : r;
+	}
+	*ok = r >= 0;
+	return QString::fromUtf8(buf.data(), std::min(n, (int)buf.size() - 1));
+}
+
 struct MbProcessDialog {
 	struct File {
 		QString path;
@@ -119,21 +135,7 @@ struct MbProcessDialog {
 		}
 	}
 
-	QString ask(const QString &kv, bool *ok) {
-		*ok = false;
-		if (!g_juliaMbProcess) return QStringLiteral("mbprocess: the Julia side is not wired.");
-		std::vector<char> buf(1 << 16);
-		buf[0] = '\0';
-		int r = g_juliaMbProcess(scn, kv.toUtf8().constData(), buf.data(), (int)buf.size());
-		int n = r < 0 ? -r : r;
-		if (n >= (int)buf.size()) {
-			buf.assign((size_t)n + 1, '\0');
-			r = g_juliaMbProcess(scn, "what=again\n", buf.data(), (int)buf.size());
-			n = r < 0 ? -r : r;
-		}
-		*ok = r >= 0;
-		return QString::fromUtf8(buf.data(), std::min(n, (int)buf.size() - 1));
-	}
+	QString ask(const QString &kv, bool *ok) { return mbprocessAsk(scn, kv, ok); }
 
 	void say(const QString &txt) {
 		if (txt.isEmpty()) return;

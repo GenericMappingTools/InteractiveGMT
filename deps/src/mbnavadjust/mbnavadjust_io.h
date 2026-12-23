@@ -36,8 +36,28 @@
 
 #ifndef MBNAVADJUST_IO_H_
 #define MBNAVADJUST_IO_H_
+#include "mbnavadjust_export.h"
 
-#include "mbnavadjust_mbio.h"
+#ifndef MB_DEFINE_DEF
+#include "mb_define.h"
+#endif
+
+#ifndef MB_YES
+#include "mb_status.h"
+#endif
+
+/* The shell that system() runs is cmd.exe on Windows: the start of a command
+   that runs in another directory (%s, a shell word), the start of a script of
+   that directory, and the continuation of a line of the script */
+#ifdef _WIN32
+#define MBNA_SHELL_CD "cd /d %s && "
+#define MBNA_SHELL_HERE ".\\"
+#define MBNA_SHELL_CONTINUE "^\n\t"
+#else
+#define MBNA_SHELL_CD "cd %s ; "
+#define MBNA_SHELL_HERE "./"
+#define MBNA_SHELL_CONTINUE "\\\n\t"
+#endif
 
 /* Current MBnavadjust project file verion is 3.16 */
 #define MBNA_FILE_VERSION_MAJOR 3
@@ -492,7 +512,7 @@ MBNAVADJUST_API int mbnavadjust_apply_settings(int verbose, struct mbna_project 
                             double col_int, double tick_int, double label_int, int decimation, double smoothing,
                             double zoffsetwidth, int *error);
 MBNAVADJUST_API int mbnavadjust_read_project(int verbose, char *projectpath, struct mbna_project *project, int *error);
-int mbnavadjust_close_project(int verbose, struct mbna_project *project, int *error);
+MBNAVADJUST_API int mbnavadjust_close_project(int verbose, struct mbna_project *project, int *error);
 MBNAVADJUST_API int mbnavadjust_write_project(int verbose, struct mbna_project *project,
                               const char *calling_file, int calling_line, const char *calling_function,
                               int *error);
@@ -500,17 +520,18 @@ MBNAVADJUST_API int mbnavadjust_remove_short_sections(int verbose, struct mbna_p
                               double minimum_section_length, int minimum_section_soundings, int *error);
 int mbnavadjust_remove_file_by_name(int verbose, struct mbna_project *project, char *path, int *error);
 MBNAVADJUST_API int mbnavadjust_remove_file_by_id(int verbose, struct mbna_project *project, int ifile, int *error);
+MBNAVADJUST_API int mbnavadjust_remove_survey(int verbose, struct mbna_project *project, int isurvey, int *error);
 int mbnavadjust_crossing_overlap(int verbose, struct mbna_project *project, int crossing_id, int *error);
-int mbnavadjust_crossing_overlapbounds(int verbose, struct mbna_project *project, int crossing_id, double offset_x,
+MBNAVADJUST_API int mbnavadjust_crossing_overlapbounds(int verbose, struct mbna_project *project, int crossing_id, double offset_x,
                                        double offset_y, double *lonmin, double *lonmax, double *latmin, double *latmax,
                                        int *error);
-int mbnavadjust_section_overlapbounds(int verbose, struct mbna_project *project, int file_id, int section_id, double offset_x,
+MBNAVADJUST_API int mbnavadjust_section_overlapbounds(int verbose, struct mbna_project *project, int file_id, int section_id, double offset_x,
                                        double offset_y, double *lonmin, double *lonmax, double *latmin, double *latmax,
                                        int *error);
 int mbnavadjust_crossing_focuspoint(int verbose, struct mbna_project *project, int crossing_id,
                                     double offset_x, double offset_y, int *isnav1_focus, int *isnav2_focus,
                                     double *lon_focus, double *lat_focus, int *error);
-int mbnavadjust_set_plot_functions(int verbose, struct mbna_project *project,
+MBNAVADJUST_API int mbnavadjust_set_plot_functions(int verbose, struct mbna_project *project,
                              void *plot, void *newpen, void *setline,
                              void *justify_string, void *plot_string, int *error);
 MBNAVADJUST_API int mbnavadjust_section_load(int verbose, struct mbna_project *project,
@@ -518,24 +539,24 @@ MBNAVADJUST_API int mbnavadjust_section_load(int verbose, struct mbna_project *p
                              void **swathraw_ptr, void **swath_ptr, int *error);
 MBNAVADJUST_API int mbnavadjust_section_unload(int verbose, void **swathraw_ptr, void **swath_ptr, int *error);
 int mbnavadjust_fix_section_sensordepth(int verbose, struct mbna_project *project, int *error);
-int mbnavadjust_section_translate(int verbose, struct mbna_project *project,
+MBNAVADJUST_API int mbnavadjust_section_translate(int verbose, struct mbna_project *project,
                                   int file_id, void *swathraw_ptr, void *swath_ptr,
                                   double zoffset, int *error);
-int mbnavadjust_section_contour(int verbose, struct mbna_project *project,
+MBNAVADJUST_API int mbnavadjust_section_contour(int verbose, struct mbna_project *project,
                                 int fileid, int sectionid, struct swath *swath,
                                 struct mbna_contour_vector *contour, int *error);
-int mbnavadjust_reference_load(int verbose, struct mbna_project *project, int refgrid_select,
+MBNAVADJUST_API int mbnavadjust_reference_load(int verbose, struct mbna_project *project, int refgrid_select,
                                 struct mbna_section *section, void **swath, int *error);
 int mbnavadjust_reference_unload(int verbose, void **swath, int *error);
-int mbnavadjust_refgrid_unload(int verbose, struct mbna_project *project, int *error);
+MBNAVADJUST_API int mbnavadjust_refgrid_unload(int verbose, struct mbna_project *project, int *error);
 MBNAVADJUST_API int mbnavadjust_import_data(int verbose, struct mbna_project *project, char *path, int format, bool import_single_survey, int *error);
 int mbnavadjust_import_file(int verbose, struct mbna_project *project, char *path, int format, bool firstfile, int *error);
 MBNAVADJUST_API int mbnavadjust_update_file(int verbose, struct mbna_project *project,int ifile, int *error);
 int mbnavadjust_coverage_mask(int verbose, struct mbna_project *project, int ifile, int isection, int *error);
-int mbnavadjust_import_reference(int verbose, struct mbna_project *project, char *path, int *error);
+MBNAVADJUST_API int mbnavadjust_import_reference(int verbose, struct mbna_project *project, char *path, int *error);
 MBNAVADJUST_API int mbnavadjust_findcrossings(int verbose, struct mbna_project *project, int *error);
 int mbnavadjust_findcrossingsfile(int verbose, struct mbna_project *project, int ifile, int *error);
-int mbnavadjust_addcrossing(int verbose, struct mbna_project *project, int ifile1, int isection1, int ifile2, int isection2, int *error);
+MBNAVADJUST_API int mbnavadjust_addcrossing(int verbose, struct mbna_project *project, int ifile1, int isection1, int ifile2, int isection2, int *error);
 bool mbnavadjust_sections_intersect(int verbose, struct mbna_project *project, int crossing_id, int *error);
 int mbnavadjust_bin_bathymetry(int verbose, struct mbna_project *project,
                                double altitude, int beams_bath, char *beamflag, double *bath, double *bathacrosstrack,
@@ -543,8 +564,8 @@ int mbnavadjust_bin_bathymetry(int verbose, struct mbna_project *project,
                                double mbna_bin_swathwidth, char *bin_beamflag, double *bin_bath, double *bin_bathacrosstrack,
                                double *bin_bathalongtrack, int *error);
 int mbnavadjust_crossing_compare(const void *a, const void *b);
-int mbnavadjust_tie_compare(const void *a, const void *b);
-int mbnavadjust_globaltie_compare(const void *a, const void *b);
+MBNAVADJUST_API int mbnavadjust_tie_compare(const void *a, const void *b);
+MBNAVADJUST_API int mbnavadjust_globaltie_compare(const void *a, const void *b);
 int mbnavadjust_info_add(int verbose, struct mbna_project *project, char *info, bool timetag, int *error);
 
 #endif /* MBNAVADJUST_IO_H_ */

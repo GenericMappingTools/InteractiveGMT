@@ -163,7 +163,10 @@ function _ensure_callbacks()
 	                    ("cloud-select", _register_cloud_select),   # a cloud selection reaches the REPL (points.jl)
 	                    # the MBIO beside GMT_CUSTOM_LIBS's MB-System supplement (mbedit.jl, included only when present)
 	                    ("mbio-hint",   () -> isdefined(@__MODULE__, :_push_mbio_hint) &&
-	                                          Base.invokelatest(getfield(@__MODULE__, :_push_mbio_hint))))
+	                                          Base.invokelatest(getfield(@__MODULE__, :_push_mbio_hint))),
+	                    # the sound velocity editor's Levitus profile (mbvelocitytool.jl, included only when present)
+	                    ("mbvelocity-levitus", () -> isdefined(@__MODULE__, :_register_mbvelocity) &&
+	                                          Base.invokelatest(getfield(@__MODULE__, :_register_mbvelocity))))
 		try
 			fn()
 		catch e

@@ -419,26 +419,20 @@ const _LIB_OPTIONAL = (
 	:mb_cube_grid_free,
 	# EXPERIMENTAL swath editor (deps/src/mbedit/, built only with IGMT_WITH_MBEDIT in CMakeLists.txt)
 	:gmtvtk_mbedit_open, :gmtvtk_mbedit_state, :gmtvtk_mbedit_key, :gmtvtk_mbedit_click,
-	:gmtvtk_mbedit_save_png, :gmtvtk_mbedit_close,
+	:gmtvtk_mbedit_save_png, :gmtvtk_mbedit_close, :gmtvtk_mbedit_reference, :gmtvtk_mbedit_mbclean,
 	:gmtvtk_mbedit_set_mbio_hint,     # the MBIO beside GMT_CUSTOM_LIBS's MB-System supplement (mbedit.jl)
 	# EXPERIMENTAL sound velocity tool (deps/src/mbvelocitytool/, IGMT_WITH_MBVELOCITYTOOL)
-	:gmtvtk_mbvelocity_open, :gmtvtk_mbvelocity_state, :gmtvtk_mbvelocity_mouse, :gmtvtk_mbvelocity_edit_node,
+	:gmtvtk_mbvelocity_open, :gmtvtk_mbvelocity_state, :gmtvtk_mbvelocity_mouse,
+	:gmtvtk_mbvelocity_set_svp, :gmtvtk_mbvelocity_get_svp, :gmtvtk_set_mbvelocity_levitus,
 	:gmtvtk_mbvelocity_reprocess, :gmtvtk_mbvelocity_save_swath_svp, :gmtvtk_mbvelocity_save_residuals,
 	:gmtvtk_mbvelocity_save_png, :gmtvtk_mbvelocity_close,
 	# EXPERIMENTAL navigation editor (deps/src/mbnavedit/, IGMT_WITH_MBNAVEDIT)
-	:gmtvtk_mbnavedit_open, :gmtvtk_mbnavedit_state, :gmtvtk_mbnavedit_record, :gmtvtk_mbnavedit_plot_box,
-	:gmtvtk_mbnavedit_record_xy, :gmtvtk_mbnavedit_mouse, :gmtvtk_mbnavedit_key, :gmtvtk_mbnavedit_press,
-	:gmtvtk_mbnavedit_save_png, :gmtvtk_mbnavedit_close,
+	:gmtvtk_mbnavedit_open, :gmtvtk_mbnavedit_state, :gmtvtk_mbnavedit_close,
 	# EXPERIMENTAL navigation adjustment tool (deps/src/mbnavadjust/, IGMT_WITH_MBNAVADJUST)
-	:gmtvtk_set_mbnavadjust_callbacks, :gmtvtk_mbnavadjust_open, :gmtvtk_mbnavadjust_state,
-	:gmtvtk_mbnavadjust_press, :gmtvtk_mbnavadjust_file_select, :gmtvtk_mbnavadjust_list_select,
-	:gmtvtk_mbnavadjust_list_item, :gmtvtk_mbnavadjust_mouse, :gmtvtk_mbnavadjust_save_png,
-	:gmtvtk_mbnavadjust_messages, :gmtvtk_mbnavadjust_close,
+	:gmtvtk_set_mbnavadjust_callbacks, :gmtvtk_mbnavadjust_open, :gmtvtk_mbnavadjust_state, :gmtvtk_mbnavadjust_close,
 	# EXPERIMENTAL mbeditviz (deps/src/mbeditviz/, IGMT_WITH_MBEDITVIZ)
-	:gmtvtk_mbeditviz_open, :gmtvtk_mbeditviz_state, :gmtvtk_mbeditviz_view_all, :gmtvtk_mbeditviz_select,
-	:gmtvtk_mbeditviz_select_box, :gmtvtk_mbeditviz_editor_key, :gmtvtk_mbeditviz_editor_mode,
-	:gmtvtk_mbeditviz_editor_click, :gmtvtk_mbeditviz_editor_save_png, :gmtvtk_mbeditviz_close_editor,
-	:gmtvtk_mbeditviz_close_map, :gmtvtk_mbeditviz_close,
+	:gmtvtk_mbeditviz_open, :gmtvtk_mbeditviz_state, :gmtvtk_mbeditviz_close,
+	:gmtvtk_mbeditviz_editor_mode, :gmtvtk_mbeditviz_editor_click,   # the 3D Soundings pane
 	:gmtvtk_mb_cloud_pane_h,          # the 3D Soundings pane of a swath point cloud (drop.jl)
 	:gmtvtk_mb_cloud_nav_h,           # that pane's ship navigation lines (drop.jl)
 	:gmtvtk_mb_cloud_good_h,          # that pane's good soundings, CUBE's input (interpolate.jl)
@@ -454,12 +448,7 @@ const _LIB_OPTIONAL = (
 	:gmtvtk_mb_pane_buttons,          # which of the open pane's CUBE / Gridding / Discard / Residues buttons are shown
 	:gmtvtk_mb_soundings_counts, :gmtvtk_mb_soundings_show_flagged,   # 3D Soundings: drawn/good/flagged; Show flagged
 	# EXPERIMENTAL mbgrdviz (deps/src/mbgrdviz/, IGMT_WITH_MBGRDVIZ)
-	:gmtvtk_mbgrdviz_open, :gmtvtk_mbgrdviz_state, :gmtvtk_mbgrdviz_open_file, :gmtvtk_mbgrdviz_save,
-	:gmtvtk_mbgrdviz_select_route, :gmtvtk_mbgrdviz_set_area, :gmtvtk_mbgrdviz_set_region,
-	:gmtvtk_mbgrdviz_generate_survey, :gmtvtk_mbgrdviz_survey_dismiss, :gmtvtk_mbgrdviz_open_region,
-	:gmtvtk_mbgrdviz_select_nav, :gmtvtk_mbgrdviz_close,
-	:gmtvtk_mbgrdviz_nav_index, :gmtvtk_mbgrdviz_nav_selected, :gmtvtk_mbgrdviz_pick_nav,
-	:gmtvtk_mbgrdviz_track_menu_test, :gmtvtk_mbgrdviz_nav_editor,
+	:gmtvtk_mbgrdviz_open, :gmtvtk_mbgrdviz_state, :gmtvtk_mbgrdviz_close, :gmtvtk_mbgrdviz_track_menu_test,
 	# EXPERIMENTAL pointCloudEditor (deps/src/pointcloudeditor/, IGMT_WITH_PCE)
 	:gmtvtk_pce_open, :gmtvtk_pce_state, :gmtvtk_pce_set_edit_mode, :gmtvtk_pce_set_vertical_exagg,
 	:gmtvtk_pce_rubber_band, :gmtvtk_pce_set_elev_profile, :gmtvtk_pce_canvas_size, :gmtvtk_pce_save_png,

@@ -1,0 +1,47 @@
+iGMT's changes to MB-System's src/mbnavadjust-qt and src/mbnavadjust (MB-System commit 550367482). Every other file of this folder is
+MB-System's, unchanged, except the viewer's own: mbnavadjust_window.*. libmbview is ../mbview/ (its own igmt.patch).
+To update: copy the files again, then apply this patch.
+
+diff --git a/src/mbnavadjust/mbnavadjust_io.c b/mbnavadjust_io.c
+index f3f601a..73fd6a3 100644
+--- a/src/mbnavadjust/mbnavadjust_io.c
++++ b/mbnavadjust_io.c
+@@ -5473,7 +5473,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
+   struct mbna_file *cfile = NULL;
+   struct mbna_section *csection = NULL;
+   struct mbsys_ldeoih_struct *ostore = NULL;
+-  struct mb_io_struct *omb_io_ptr = NULL;
++  /* iGMT: omb_io_ptr gone, the store is mb_get_store()'s */
+   int mbp_heading_mode;
+   double mbp_headingbias;
+   int mbp_rollbias_mode;
+@@ -5641,8 +5641,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
+                     (void **)&bin_bathalongtrack, error);
+           /* the pseudo-beams are written back into the registered bathymetry
+               arrays, so make sure those can hold bin_beams_bath values */
+-          if (status == MB_SUCCESS
+-              && project->bin_beams_bath > ((struct mb_io_struct *)imbio_ptr)->beams_bath_alloc)
++          if (status == MB_SUCCESS) /* iGMT: mb_update_arrays grows only what is too small */
+             status = mb_update_arrays(verbose, imbio_ptr, project->bin_beams_bath, beams_amp, pixels_ss, error);
+           if (status == MB_SUCCESS) {
+             for (int i = 0; i < project->bin_beams_bath; i++) {
+@@ -5973,8 +5972,7 @@ int mbnavadjust_import_file(int verbose, struct mbna_project *project,
+             fprintf(stderr, "\nSwath sonar File <%s> not initialized for writing\n", path);
+           }
+           else {
+-            omb_io_ptr = (struct mb_io_struct *)ombio_ptr;
+-            ostore_ptr = omb_io_ptr->store_data;
++            mb_get_store(verbose, ombio_ptr, &ostore_ptr, error); /* iGMT: not through struct mb_io_struct */
+             ostore = (struct mbsys_ldeoih_struct *)ostore_ptr;
+             ostore->kind = MB_DATA_DATA;
+             ostore->beams_bath = obeams_bath;
+@@ -6467,8 +6465,7 @@ int mbnavadjust_update_file(int verbose, struct mbna_project *project,
+           if (bin_nbath == NULL) {
+             status = mb_mallocd(verbose, __FILE__, __LINE__, project->bin_beams_bath * sizeof(int),
+                     (void **)&bin_nbath, error);
+-            if (status == MB_SUCCESS
+-                && project->bin_beams_bath > ((struct mb_io_struct *)imbio_ptr)->beams_bath_alloc)
++            if (status == MB_SUCCESS) /* iGMT: mb_update_arrays grows only what is too small */
+               status = mb_update_arrays(verbose, imbio_ptr, project->bin_beams_bath, beams_amp, pixels_ss, error);
+             if (status == MB_SUCCESS) {
+               for (int i = 0; i < project->bin_beams_bath; i++) {

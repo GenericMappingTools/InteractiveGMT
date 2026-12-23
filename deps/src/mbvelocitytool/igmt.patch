@@ -1,0 +1,311 @@
+iGMT's changes to MB-System's src/mbvelocitytool-qt (copied at commit e7550c1e1).
+To update: copy the six mbvt_* files over (LF line ends), then in this folder: patch -p1 < igmt.patch
+
+--- a/mbvt_core.cc
++++ b/mbvt_core.cc
+@@ -30,7 +30,6 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+-#include <random>
+ #include <thread>
+ 
+ #include "mb_define.h"
+@@ -263,48 +262,23 @@
+   }
+ }
+ 
++/* iGMT: from the host instead of running the program mblevitus */
++static LevitusSource levitus_source;
++void set_levitus_source(LevitusSource source) { levitus_source = std::move(source); }
++
+ bool levitus_profile(double lon, double lat, Profile &profile, std::string &error) {
+-  std::error_code ec;
+-  const fs::path dir = fs::temp_directory_path(ec);
+-  if (ec) {
+-    error = "No temporary directory for the output of mblevitus: " + ec.message();
+-    return false;
+-  }
+-  char name[64];
+-  snprintf(name, sizeof(name), "mbvelocitytool-qt-%08x.svp", (unsigned int)std::random_device{}());
+-  const std::string file = (dir / name).string();
+-
+-  char command[2 * MB_PATH_MAXLINE];
+-  snprintf(command, sizeof(command), "mblevitus -R%f/%f \"-O%s\"", lon, lat, file.c_str());
+-
+-  /* mblevitus reports on stdout: read it here so that it does not mix with our output */
+-#ifdef _WIN32
+-  FILE *pipe = _popen(command, "r");
+-#else
+-  FILE *pipe = popen(command, "r");
+-#endif
+-  if (pipe == nullptr) {
+-    error = "Unable to run mblevitus";
+-    return false;
+-  }
+-  char line[256];
+-  while (fgets(line, sizeof(line), pipe) != nullptr) {
+-  }
+-#ifdef _WIN32
+-  _pclose(pipe);
+-#else
+-  pclose(pipe);
+-#endif
+-
+-  const bool ok = read_profile(file, ProfileSource::Levitus, profile, error);
+-  fs::remove(file, ec);
+-  if (!ok) {
+-    error = "mblevitus gave no profile at this position";
+-    return false;
+-  }
++  if (!levitus_source) {
++    error = "No Levitus profile: GMT's mblevitus is not available";
++    return false;
++  }
++  Profile p;
++  if (!levitus_source(lon, lat, p, error))
++    return false;
+   char label[64];
+   snprintf(label, sizeof(label), "Levitus %.4f %.4f", lon, lat);
+-  profile.name = label;
++  p.name = label;
++  p.source = ProfileSource::Levitus;
++  profile = std::move(p);
+   return true;
+ }
+ 
+@@ -472,6 +446,12 @@
+     mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssacrosstrack, &mb_error_code);
+   if (mb_error_code == MB_ERROR_NO_ERROR)
+     mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_SIDESCAN, sizeof(double), (void **)&ssalongtrack, &mb_error_code);
++  /* iGMT: MBIO sizes the mb_ttimes() arrays too, as struct mb_io_struct is not known here */
++  double *ttimes = nullptr, *angles = nullptr, *angles_forward = nullptr, *angles_null = nullptr;
++  double *heave = nullptr, *alongtrack_offset = nullptr;
++  for (double **array : {&ttimes, &angles, &angles_forward, &angles_null, &heave, &alongtrack_offset})
++    if (mb_error_code == MB_ERROR_NO_ERROR)
++      mb_register_array(verbose, mbio_ptr, MB_MEM_TYPE_BATHYMETRY, sizeof(double), (void **)array, &mb_error_code);
+   if (mb_error_code != MB_ERROR_NO_ERROR) {
+     error = "Unable to allocate memory to read " + path;
+     int close_error = MB_ERROR_NO_ERROR;
+@@ -502,7 +482,6 @@
+   std::vector<double> svp_depth(SVP_BUFFER), svp_velocity(SVP_BUFFER);
+   double last_time_d = 0.0, last_lon = 0.0, last_lat = 0.0;
+ 
+-  std::vector<double> ttimes, angles, angles_forward, angles_null, heave, alongtrack_offset;
+   void *store_ptr = nullptr;
+   char comment[MB_COMMENT_MAXLINE];
+   int time_i[7], kind, nbath, namp, nss, nbeams;
+@@ -548,21 +527,15 @@
+     if (esf.nedit > 0 && mb_esf_apply(verbose, &esf, time_d, 0, nbath, beamflag, &mb_error_code) != MB_SUCCESS)
+       continue;
+ 
+-    /* mb_ttimes() fills as many beams as the format has, which may be more than this ping */
+-    const int capacity = std::max(nbath, ((struct mb_io_struct *)mbio_ptr)->beams_bath_max);
+-    ttimes.assign(capacity, 0.0);
+-    angles.assign(capacity, 0.0);
+-    angles_forward.assign(capacity, 0.0);
+-    angles_null.assign(capacity, 0.0);
+-    heave.assign(capacity, 0.0);
+-    alongtrack_offset.assign(capacity, 0.0);
++    for (double *array : {ttimes, angles, angles_forward, angles_null, heave, alongtrack_offset})
++      std::fill(array, array + nbath, 0.0);
+ 
+     Ping ping;
+     ping.beams_bath = nbath;
+     ping.time_d = time_d;
+     if (traveltime) {
+-      if (mb_ttimes(verbose, mbio_ptr, store_ptr, &kind, &nbeams, ttimes.data(), angles.data(), angles_forward.data(),
+-                    angles_null.data(), heave.data(), alongtrack_offset.data(), &ping.sensordepth, &ping.ssv,
++      if (mb_ttimes(verbose, mbio_ptr, store_ptr, &kind, &nbeams, ttimes, angles, angles_forward,
++                    angles_null, heave, alongtrack_offset, &ping.sensordepth, &ping.ssv,
+                     &mb_error_code) != MB_SUCCESS)
+         continue;
+     }
+@@ -591,10 +564,10 @@
+       }
+ 
+     ping.beamflag.assign(beamflag, beamflag + nbath);
+-    ping.ttimes.assign(ttimes.begin(), ttimes.begin() + nbath);
+-    ping.angles.assign(angles.begin(), angles.begin() + nbath);
+-    ping.angles_forward.assign(angles_forward.begin(), angles_forward.begin() + nbath);
+-    ping.angles_null.assign(angles_null.begin(), angles_null.begin() + nbath);
++    ping.ttimes.assign(ttimes, ttimes + nbath);
++    ping.angles.assign(angles, angles + nbath);
++    ping.angles_forward.assign(angles_forward, angles_forward + nbath);
++    ping.angles_null.assign(angles_null, angles_null + nbath);
+     out.beams_bath = std::max(out.beams_bath, nbath);
+     /* a profile recorded before the first ping takes the time and position of that ping */
+     last_time_d = time_d;
+--- a/mbvt_core.h
++++ b/mbvt_core.h
+@@ -34,6 +34,7 @@
+ #ifndef MBVELOCITYTOOL_QT_MBVT_CORE_H
+ #define MBVELOCITYTOOL_QT_MBVT_CORE_H
+ 
++#include <functional>
+ #include <string>
+ #include <vector>
+ 
+@@ -128,7 +129,10 @@
+    velocity against depth); the first and last nodes always stay */
+ Profile simplify_profile(const Profile &profile, double tolerance);
+ 
+-/* mean annual profile at a position from the program mblevitus */
++/* iGMT: the mean annual profile comes from the host, which runs GMT's mblevitus module in memory */
++using LevitusSource = std::function<bool(double lon, double lat, Profile &profile, std::string &error)>;
++void set_levitus_source(LevitusSource source);
++/* mean annual profile at a position from the module mblevitus */
+ bool levitus_profile(double lon, double lat, Profile &profile, std::string &error);
+ 
+ /* the <swath file>_NNN.svp files written by mbsvplist */
+--- a/mbvt_widget.cc
++++ b/mbvt_widget.cc
+@@ -426,6 +426,12 @@
+ }
+ 
+ void VelocityWidget::runJob(const QString &message, std::function<void()> work, std::function<void()> done) {
++  if (job_runner_) {
++    job_runner_(message, work);
++    done();
++    updateState();
++    return;
++  }
+   worker_ = QThread::create(std::move(work));
+   worker_->setParent(this);
+   connect(worker_, &QThread::finished, this, [this, done = std::move(done)] {
+@@ -464,6 +470,12 @@
+     report("Unable to read the display profile", QString::fromStdString(error));
+     return false;
+   }
++  return addDisplayProfile(std::move(profile));
++}
++
++bool VelocityWidget::addDisplayProfile(mbvt::Profile profile) {
++  if (profile.depth.empty() || profile.depth.size() != profile.velocity.size())
++    return false;
+   display_.push_back(std::move(profile));
+   velocity_plot_->update();
+   updateState();
+@@ -478,6 +490,12 @@
+     report("Unable to read the editable profile", QString::fromStdString(error));
+     return false;
+   }
++  return setEditProfile(std::move(profile));
++}
++
++bool VelocityWidget::setEditProfile(mbvt::Profile profile) {
++  if (profile.depth.empty() || profile.depth.size() != profile.velocity.size())
++    return false;
+   edit_ = std::move(profile);
+   have_edit_ = true;
+   velocity_plot_->setProfiles(&edit_, &display_);
+@@ -620,7 +638,8 @@
+ }
+ 
+ bool VelocityWidget::saveDisplayDialog(int index) {
+-  const QString path = QFileDialog::getSaveFileName(this, "Save Profile", QString(), "Sound Velocity Profiles (*.svp);;All Files (*)");
++  const QString path = QFileDialog::getSaveFileName(this, "Save Profile", startDir(), "Sound Velocity Profiles (*.svp);;All Files (*)");
++  rememberDir(path);
+   if (path.isEmpty() || index >= (int)display_.size())
+     return false;
+   std::string error;
+@@ -709,7 +728,7 @@
+            reprocess();
+ 
+            if (!load->levitus_error.empty())
+-             fprintf(stderr, "%s\n", load->levitus_error.c_str());
++             emit statusMessage(QString::fromStdString(load->levitus_error), 15000);
+            if (!load->warning.empty())
+              report("Data doesn't include travel times", QString::fromStdString(load->warning));
+          });
+@@ -768,7 +787,8 @@
+ }
+ 
+ bool VelocityWidget::saveEditDialog() {
+-  const QString path = QFileDialog::getSaveFileName(this, "Save Editable Profile", QString(), "Sound Velocity Profiles (*.svp);;All Files (*)");
++  const QString path = QFileDialog::getSaveFileName(this, "Save Editable Profile", startDir(), "Sound Velocity Profiles (*.svp);;All Files (*)");
++  rememberDir(path);
+   if (path.isEmpty())
+     return false;
+   return saveEditProfile(path);
+@@ -787,7 +807,9 @@
+ }
+ 
+ void VelocityWidget::openDisplayDialog() {
+-  const QStringList paths = QFileDialog::getOpenFileNames(this, "Open Display Profile", QString(), "Sound Velocity Profiles (*.svp);;All Files (*)");
++  const QStringList paths = QFileDialog::getOpenFileNames(this, "Open Display Profile", startDir(), "Sound Velocity Profiles (*.svp);;All Files (*)");
++  if (!paths.isEmpty())
++    rememberDir(paths.front());
+   for (const QString &path : paths)
+     openDisplayProfile(path);
+ }
+@@ -795,13 +817,15 @@
+ void VelocityWidget::openEditDialog() {
+   if (!offerToSaveEdit())
+     return;
+-  const QString path = QFileDialog::getOpenFileName(this, "Open Editable Profile", QString(), "Sound Velocity Profiles (*.svp);;All Files (*)");
++  const QString path = QFileDialog::getOpenFileName(this, "Open Editable Profile", startDir(), "Sound Velocity Profiles (*.svp);;All Files (*)");
++  rememberDir(path);
+   if (!path.isEmpty())
+     openEditProfile(path);
+ }
+ 
+ void VelocityWidget::openSwathDialog(bool ask_format) {
+-  const QString path = QFileDialog::getOpenFileName(this, "Open Swath Sonar Data");
++  const QString path = QFileDialog::getOpenFileName(this, "Open Swath Sonar Data", startDir());
++  rememberDir(path);
+   if (path.isEmpty())
+     return;
+   int format = 0;
+@@ -850,10 +874,10 @@
+ void VelocityWidget::showAbout() {
+   QMessageBox::about(this, "About mbvelocitytool-qt",
+                      QString("<b>mbvelocitytool-qt</b><br>Interactive water sound velocity profile editor.<br><br>"
+-                             "MB-System Release %1<br>%2<br><br>"
++                             "MB-System Release %1<br><br>"
+                              "A component of the MB-System software package, created by David W. Caress and "
+                              "Dale N. Chayes.")
+-                         .arg(MB_VERSION, MB_VERSION_DATE));
++                         .arg(MB_VERSION));
+ }
+ 
+ void VelocityWidget::updateState() {
+--- a/mbvt_widget.h
++++ b/mbvt_widget.h
+@@ -135,6 +135,21 @@
+ 
+   bool openDisplayProfile(const QString &path);
+   bool openEditProfile(const QString &path);
++  /* iGMT: profiles handed over in memory; false when the profile has no nodes */
++  bool addDisplayProfile(mbvt::Profile profile);
++  bool setEditProfile(mbvt::Profile profile);
++  /* iGMT: runs every job in the thread of the window. MBIO's memory list is not thread safe, and the other MB-System
++     tools of the viewer use the same library. openSwath() and reprocess() then return when the work is done. */
++  void setJobRunner(std::function<void(const QString &message, const std::function<void()> &work)> runner) {
++    job_runner_ = std::move(runner);
++  }
++  /* iGMT: the folder the file dialogs start in, and what is told the file chosen */
++  void setFolder(std::function<QString()> start, std::function<void(const QString &)> remember) {
++    start_dir_ = std::move(start);
++    remember_dir_ = std::move(remember);
++  }
++  bool hasEditProfile() const { return have_edit_; }
++  int pingCount() const { return (int)swath_.pings.size(); }
+   void newEditProfile();
+   /* Format 0 is identified from the name. Runs in the background and ends in swathOpened or swathOpenFailed;
+      false when it did not start, because another job is under way or the format is not known. */
+@@ -218,6 +233,14 @@
+   long processed_version_ = 0;  // that the residuals were calculated with
+   PlotScale scale_;
+ 
++  std::function<void(const QString &, const std::function<void()> &)> job_runner_;  // iGMT
++  std::function<QString()> start_dir_;                // iGMT
++  std::function<void(const QString &)> remember_dir_;  // iGMT
++  QString startDir() const { return start_dir_ ? start_dir_() : QString(); }
++  void rememberDir(const QString &path) const {
++    if (remember_dir_ && !path.isEmpty())
++      remember_dir_(path);
++  }
+   QThread *worker_ = nullptr;
+   bool reported_busy_ = false;
+ 

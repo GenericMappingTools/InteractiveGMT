@@ -5,7 +5,7 @@
  *    David W. Caress (caress@mbari.org)
  *      Monterey Bay Aquarium Research Institute
  *      Moss Landing, California, USA
- *    Dale N. Chayes
+ *    Dale N. Chayes 
  *      Center for Coastal and Ocean Mapping
  *      University of New Hampshire
  *      Durham, New Hampshire, USA
@@ -13,7 +13,7 @@
  *      MARUM
  *      University of Bremen
  *      Bremen Germany
- *
+ *     
  *    MB-System was created by Caress and Chayes in 1992 at the
  *      Lamont-Doherty Earth Observatory
  *      Columbia University
@@ -21,34 +21,49 @@
  *
  *    See README.md file for copying and redistribution conditions.
  *--------------------------------------------------------------------*/
-/*
- * InteractiveGMT port (deps/src/mbeditviz/mbeditviz.h): MB-System 5.8.3's src/mbeditviz/mbeditviz.h
- * -- the engine's structures, globals and prototypes -- plus the pieces of libmbview's mbview.h the
- * engine reads (the 3-D soundings structures, colours), with the Motif prototypes removed.
+/**
+ * @file
+ * @brief Functions, macros and types for mebeditviz tool.
+ * @details mbeditviz is an interactive swath bathymetry editor and patch
+ * test tool for  MB-System.
+ * It can work with any data format supported by the MBIO library.
+ * This include file contains global control parameters shared with
+ * the Motif interface code.
  *
- * mbview itself is NOT ported: the grid and the navigation are shown in an ordinary InteractiveGMT
- * window, and the selections the engine reads off mbview's data (a region, an area, picked
- * navigation) are filled by the window (mbeditviz_window.cpp) into the small stand-in structures
- * below, under mbview's own names, so the selection code of the engine is unchanged. The few mbview
- * calls the engine makes (refresh the grid, colour a depth) are host hooks.
- *--------------------------------------------------------------------*/
+ * Author:	D. W. Caress
+ * Date:	April 27, 2007
+ *
+ *
+ */
 
+/*--------------------------------------------------------------------*/
+
+/* start this include */
 #ifndef MB_EDITVIZ_DEF
+
+/* header file flag */
 #define MB_EDITVIZ_DEF 1
 
-#include <stdbool.h>
-#include <stddef.h>
-
-#ifdef __cplusplus
-extern "C" {
+#ifndef MB_STATUS_DEF
+#include "mb_status.h"
 #endif
 
-/* the MBIO tables (the swath editor's and this tool's) are C objects: C linkage from C++ too */
-#include "mbeditviz_mbio.h"
+#ifndef MB_DEFINE_DEF
+#include "mb_define.h"
+#endif
 
-/* the swath editor's MBIO loader (deps/src/mbedit/mbedit.c) */
-int mbedit_mbio_loaded(void);
-const char *mbedit_mbio_version(void);
+#ifndef MB_PROCESS_DEF
+#include "mb_process.h"
+#endif
+
+#ifndef MB_INFO_DEF
+#endif
+
+#ifdef MBEDITVIZ_DECLARE_GLOBALS
+#define MBVIEW_EXTERNAL
+#else
+#define MBVIEW_EXTERNAL extern
+#endif
 
 /* MBeditviz defines */
 #define MBEV_GRID_NONE 0
@@ -86,124 +101,6 @@ typedef enum {
 #define MBEV_USE_YES 1
 #define MBEV_USE_CONDITIONAL 2
 
-/* ---- from libmbview's mbview.h ------------------------------------------------------ */
-#define MBV_COLOR_BLACK 0
-#define MBV_COLOR_WHITE 1
-#define MBV_COLOR_RED 2
-#define MBV_COLOR_YELLOW 3
-#define MBV_COLOR_GREEN 4
-#define MBV_COLOR_BLUEGREEN 5
-#define MBV_COLOR_BLUE 6
-#define MBV_COLOR_PURPLE 7
-
-#define MB3DSDG_MOUSE_TOGGLE 0
-#define MB3DSDG_MOUSE_PICK 1
-#define MB3DSDG_MOUSE_ERASE 2
-#define MB3DSDG_MOUSE_RESTORE 3
-#define MB3DSDG_MOUSE_GRAB 4
-#define MB3DSDG_MOUSE_INFO 5
-#define MB3DSDG_EDIT_NOFLUSH 0
-#define MB3DSDG_EDIT_FLUSH 1
-#define MB3DSDG_EDIT_FLUSHPREVIOUS 2
-
-#define MB3DSDG_OPTIMIZEBIASVALUES_NONE 0x00
-#define MB3DSDG_OPTIMIZEBIASVALUES_R 0x01
-#define MB3DSDG_OPTIMIZEBIASVALUES_P 0x02
-#define MB3DSDG_OPTIMIZEBIASVALUES_H 0x04
-#define MB3DSDG_OPTIMIZEBIASVALUES_T 0x08
-#define MB3DSDG_OPTIMIZEBIASVALUES_S 0x10
-#define MB3DSDG_OPTIMIZEBIASVALUES_RP 0x03
-#define MB3DSDG_OPTIMIZEBIASVALUES_RPH 0x07
-#define MB3DSDG_OPTIMIZEBIASVALUES_RPHT 0x0F
-
-struct mb3dsoundings_sounding_struct {
-	int ifile;
-	int iping;
-	int iprofile;
-	int ibeam;
-	int beamcolor;
-	char beamflag;
-	char beamflagorg;
-	double x;
-	double y;
-	double z;
-	double a;
-	float glx;
-	float gly;
-	float glz;
-	float r;
-	float g;
-	float b;
-	int winx;
-	int winy;
-};
-
-struct mb3dsoundings_struct {
-	/* display flag */
-	bool displayed;
-
-	/* location and scale parameters */
-	double xorigin;
-	double yorigin;
-	double zorigin;
-	double xmin;
-	double ymin;
-	double zmin;
-	double xmax;
-	double ymax;
-	double zmax;
-	double bearing;
-	double sinbearing;
-	double cosbearing;
-	double scale;
-	double zscale;
-
-	/* sounding data */
-	int num_soundings;
-	int num_soundings_unflagged;
-	int num_soundings_flagged;
-	int num_soundings_alloc;
-	struct mb3dsoundings_sounding_struct *soundings;
-};
-
-/* ---- the mbview selections the engine reads, filled by the InteractiveGMT window ---- */
-#define MBV_REGION_NONE 0
-#define MBV_REGION_QUAD 2
-#define MBV_AREA_NONE 0
-#define MBV_AREA_QUAD 2
-
-struct mbview_pointw_struct {             /* the fields of mbview's point the engine reads */
-	double xgrid;
-	double ygrid;
-	double zdata;
-};
-struct mbview_region_struct {
-	struct mbview_pointw_struct cornerpoints[4];
-};
-struct mbview_area_struct {
-	struct mbview_pointw_struct endpoints[2];
-	struct mbview_pointw_struct cornerpoints[4];
-	double length;
-	double width;
-	double bearing;
-};
-struct mbview_struct {
-	int region_type;
-	int area_type;
-	int state21;                             /* "Enable Secondary Picks" (MBV_STATEMASK_21) */
-	struct mbview_region_struct region;
-	struct mbview_area_struct area;
-};
-struct mbview_navpointw_struct {
-	bool selected;
-};
-struct mbview_nav_struct {
-	struct mbview_navpointw_struct *navpts;  /* one per ping of the loaded file */
-};
-struct mbview_shareddata_struct {
-	struct mbview_nav_struct *navs;          /* one per LOADED file, in file order */
-};
-
 /* mbeditviz structures */
 struct mbev_ping_struct {
 	int time_i[7];
@@ -224,17 +121,15 @@ struct mbev_ping_struct {
 	double distance;
 	double altitude;
 	double sensordepth;
-	double draft;
 	double roll;
 	double pitch;
 	double heave;
-	double ssv;
 	int beams_bath;
 	char *beamflag;
 	char *beamflagorg;
 	int *beamcolor;
 	double *bath;
-	double *amp;
+  double *amp;
 	double *bathacrosstrack;
 	double *bathalongtrack;
 	double *bathcorr;
@@ -242,12 +137,6 @@ struct mbev_ping_struct {
 	double *bathlat;
 	double *bathx;
 	double *bathy;
-	double *angles;
-	double *angles_forward;
-	double *angles_null;
-	double *ttimes;
-	double *bheave;
-	double *alongtrack_offset;
 };
 struct mbev_file_struct {
 	int load_status;
@@ -263,7 +152,7 @@ struct mbev_file_struct {
 	struct mb_info_struct processed_info;
 	struct mb_process_struct process;
 	bool esf_open;
-	bool esf_changed;
+        bool esf_changed;
 	char esffile[MB_PATH_MAXLINE];
 	struct mb_esf_struct esf;
 	int num_pings;
@@ -297,104 +186,158 @@ struct mbev_grid_struct {
 	char projection_id[MB_PATH_MAXLINE];
 	void *pjptr;
 
-	/// minimum lat, maximum lat, minimum lon, maximum lon
+        /// minimum lat, maximum lat, minimum lon, maximum lon
 	double bounds[4];
 
-	/// minimum northing, maximum northing, minimum easting, maximum easting
+        /// minimum northing, maximum northing, minimum easting, maximum easting
 	double boundsutm[4];
 
-	/// Grid easting increment (meters)
+        /// Grid easting increment (meters)
 	double dx;
 
-	/// Grid northing increment (meters)
+        /// Grid northing increment (meters)
 	double dy;
 
 	int n_columns;
 	int n_rows;
 
-	/// minimum depth
+        /// minimum depth
 	double min;
 
-	/// maximum depth
+        /// maximum depth
 	double max;
 
 	double smin;
 
 	double smax;
 
-	/// Value denoting 'no data'
+        /// Value denoting 'no data'
 	float nodatavalue;
 
 	float *sum;
 	float *wgt;
 
-	/// Depth values
-	float *val;
+        /// Depth values
+  	float *val;
 
 	float *sgm;
 };
 
 /*--------------------------------------------------------------------*/
 
-/* mbeditviz global control parameters (defined in mbeditviz.c) */
+/* mbeditviz global control parameters */
 
 /* status parameters */
-extern int mbev_status;
-extern int mbev_error;
-extern int mbev_verbose;
+MBVIEW_EXTERNAL int mbev_status;
+MBVIEW_EXTERNAL int mbev_error;
+MBVIEW_EXTERNAL int mbev_verbose;
 
 /* gui parameters */
-extern int mbev_message_on;
+MBVIEW_EXTERNAL int mbev_message_on;
 
 /* mode parameters */
-extern int mbev_mode_output;
+MBVIEW_EXTERNAL int mbev_mode_output;
 
 /* data parameters */
-extern int mbev_num_files;
-extern int mbev_num_files_alloc;
-extern int mbev_num_files_loaded;
-extern int mbev_num_pings_loaded;
-extern int mbev_num_esf_open;
-extern int mbev_num_soundings_loaded;
-extern int mbev_num_soundings_secondary;
-extern double mbev_bounds[4];
-extern struct mbev_file_struct *mbev_files;
-extern struct mbev_grid_struct mbev_grid;
-extern size_t mbev_instance;
+MBVIEW_EXTERNAL int mbev_num_files;
+MBVIEW_EXTERNAL int mbev_num_files_alloc;
+MBVIEW_EXTERNAL int mbev_num_files_loaded;
+MBVIEW_EXTERNAL int mbev_num_pings_loaded;
+MBVIEW_EXTERNAL int mbev_num_esf_open;
+MBVIEW_EXTERNAL int mbev_num_soundings_loaded;
+MBVIEW_EXTERNAL int mbev_num_soundings_secondary;
+MBVIEW_EXTERNAL double mbev_bounds[4];
+MBVIEW_EXTERNAL struct mbev_file_struct *mbev_files;
+MBVIEW_EXTERNAL struct mbev_grid_struct mbev_grid;
+MBVIEW_EXTERNAL size_t mbev_instance;
 
 /* gridding parameters */
-extern double mbev_grid_bounds[4];
-extern double mbev_grid_boundsutm[4];
-extern double mbev_grid_cellsize;
-extern gridalgorithm_t mbev_grid_algorithm;
-extern int mbev_grid_interpolation;
-extern int mbev_grid_n_columns;
-extern int mbev_grid_n_rows;
+MBVIEW_EXTERNAL double mbev_grid_bounds[4];
+MBVIEW_EXTERNAL double mbev_grid_boundsutm[4];
+MBVIEW_EXTERNAL double mbev_grid_cellsize;
+MBVIEW_EXTERNAL gridalgorithm_t mbev_grid_algorithm;
+MBVIEW_EXTERNAL int mbev_grid_interpolation;
+MBVIEW_EXTERNAL int mbev_grid_n_columns;
+MBVIEW_EXTERNAL int mbev_grid_n_rows;
 
 /* global patch test parameters */
-extern double mbev_rollbias;
-extern double mbev_pitchbias;
-extern double mbev_headingbias;
-extern double mbev_timelag;
-extern double mbev_snell;
+MBVIEW_EXTERNAL double mbev_rollbias;
+MBVIEW_EXTERNAL double mbev_pitchbias;
+MBVIEW_EXTERNAL double mbev_headingbias;
+MBVIEW_EXTERNAL double mbev_timelag;
+MBVIEW_EXTERNAL double mbev_snell;
 
 /* sparse voxel filter parameters */
-extern int mbev_sizemultiplier;
-extern int mbev_nsoundingthreshold;
+MBVIEW_EXTERNAL int mbev_sizemultiplier;
+MBVIEW_EXTERNAL int mbev_nsoundingthreshold;
 
 /* selected sounding parameters */
-extern struct mb3dsoundings_struct mbev_selected;
+MBVIEW_EXTERNAL struct mb3dsoundings_struct mbev_selected;
 
-/* ---- port additions ----------------------------------------------------------------- */
-/* Pick the entry points this tool needs out of the MBIO library the swath editor has ALREADY
- * loaded (mbedit_mbio_open). Returns 1 when that library is MB-System 5.8.x and exports every one
- * of them; otherwise 0 with the reason in `msg`. */
-int mbeditviz_mbio_open(char *msg, int msglen);
+/* timer function */
+MBVIEW_EXTERNAL int timer_function_set;
 
-/* ---- the engine (mbeditviz_prog.c) -------------------------------------------------- */
-/* mbeditviz_init: as MB-System's, without argc/argv (the command line, -I -F -G, is the window's) */
-int mbeditviz_init(char *programName, char *helpMsg, char *usageMsg, int (*showMessage)(char *), int (*hideMessage)(void),
-                   void (*updateGui)(void), int (*showErrorDialog)(char *, char *, char *));
+int do_mbeditviz_init(Widget parentwidget, XtAppContext appcon);
+void do_mbeditviz_mode_change(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_openfile(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_fileselection_list(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_fileSelectionBox_openswath(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_quit(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_viewall(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_viewselected(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_regrid(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_updategrid(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_changecellsize(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_gridparameters(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_viewgrid(void);
+int do_mbeditviz_mbview_dismiss_notify(size_t instance);
+void do_mbeditviz_deleteselected(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_changeoutputmode(Widget w, XtPointer client_data, XtPointer call_data);
+int do_mbeditviz_opendata(char *input_file_ptr, int format);
+void do_mbeditviz_update_gui(void);
+void do_mbeditviz_update_filelist(void);
+void do_mbeditviz_pickonepoint_notify(size_t instance);
+void do_mbeditviz_picktwopoint_notify(size_t instance);
+void do_mbeditviz_pickarea_notify(size_t instance);
+void do_mbeditviz_pickregion_notify(size_t instance);
+void do_mbeditviz_picksite_notify(size_t instance);
+void do_mbeditviz_pickroute_notify(size_t instance);
+void do_mbeditviz_picknav_notify(size_t instance);
+void do_mbeditviz_regrid_notify(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_enablesecondarypicks_notify(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_disablesecondarypicks_notify(Widget w, XtPointer client_data, XtPointer call_data);
+void do_mbeditviz_colorchange_notify(size_t instance);
+int do_mbeditviz_message_on(char *message);
+int do_mbeditviz_message_off(void);
+int do_error_dialog(char *s1, char *s2, char *s3);
+void set_label_string(Widget w, String str);
+void set_label_multiline_string(Widget w, String str);
+int do_wait_until_viewed(void);
+/* View Selected without the list (mbeditviz_core.c) */
+void do_mbeditviz_viewselected_prepare(void);
+void do_mbeditviz_viewselected_files(Widget w, XtPointer client_data, XtPointer call_data, int position_count,
+                                     int *position_list);
+/* user interface function each program provides: signal a refused action */
+void mbeditviz_ui_bell(void);
+/* toolkit-free parts of the user interface (mbeditviz_core.c) */
+void mbeditviz_status_text(char *string, size_t size);
+bool mbeditviz_filelist_check(void);
+void mbeditviz_filelist_item(int i, char *string, size_t size);
+void mbeditviz_gridparameters_text(char *string, size_t size);
+void mbeditviz_gridparameters_implied(char *string, size_t size);
+void mbeditviz_set_grid_dimensions(void);
+int do_mbeditviz_settimer(void);
+int do_mbeditviz_workfunction(XtPointer client_data);
+
+/// int mbeditviz_init(int argc, char **argv);
+int mbeditviz_init(int argc, char **argv,
+                   char *programName,
+                   char *helpMsg,
+                   char *usageMsg,
+                   int (*showMessage)(char *),
+                   int (*hideMessage)(void),
+                   void (*updateGui)(void),
+                   int (*showErrorDialog)(char *, char *, char *));
 
 int mbeditviz_get_format(char *file, int *form);
 int mbeditviz_open_data(char *path, int format);
@@ -455,28 +398,24 @@ void mbeditviz_mb3dsoundings_getbiasvariance(double local_grid_xmin, double loca
                                              double rollbias, double pitchbias, double headingbias, double timelag, double snell,
                                              int *variance_total_num, double *variance_total);
 
-/* ---- host hooks: the mbview calls of the engine, implemented by the window ---------------- */
-/* Mapped onto mbev_-prefixed symbols so they can never bind to a real libmbview in the process. */
-#define mbview_getdataptr            mbev_view_getdataptr
-#define mbview_getsharedptr          mbev_view_getsharedptr
-#define mbview_colorvalue_instance   mbev_view_colorvalue_instance
-#define mbview_updateprimarygridcell mbev_view_updateprimarygridcell
-#define mbview_updateprimarygrid     mbev_view_updateprimarygrid
-#define mbview_updatesecondarygrid   mbev_view_updatesecondarygrid
-#define mbview_plothigh              mbev_view_plothigh
 
-int mbview_getdataptr(int verbose, size_t instance, struct mbview_struct **datahandle, int *error);
-int mbview_getsharedptr(int verbose, struct mbview_shareddata_struct **sharedhandle, int *error);
-int mbview_colorvalue_instance(size_t instance, double value, float *r, float *g, float *b);
-int mbview_updateprimarygridcell(int verbose, size_t instance, int primary_ix, int primary_jy, float value, int *error);
-int mbview_updateprimarygrid(int verbose, size_t instance, int primary_n_columns, int primary_n_rows, float *primary_data,
-                             int *error);
-int mbview_updatesecondarygrid(int verbose, size_t instance, int secondary_n_columns, int secondary_n_rows,
-                               float *secondary_data, int *error);
-int mbview_plothigh(size_t instance);
-
-#ifdef __cplusplus
-}
+/* Builder Xcessory helpers of the Motif interface */
+#ifndef MBVIEW_NO_MOTIF
+void BxUnmanageCB(Widget w, XtPointer client, XtPointer call);
+void BxManageCB(Widget w, XtPointer client, XtPointer call);
+void BxPopupCB(Widget w, XtPointer client, XtPointer call);
+XtPointer BX_CONVERT(Widget w, char *from_string, char *to_type, int to_size, Boolean *success);
+void BxExitCB(Widget w, XtPointer client, XtPointer call);
+void BxSetValuesCB(Widget w, XtPointer client, XtPointer call);
+void RegisterBxConverters(XtAppContext);
+XtPointer BX_DOUBLE(double);
+XtPointer BX_SINGLE(float);
+void BX_MENU_POST(Widget, XtPointer, XEvent *, Boolean *);
+Pixmap XPM_PIXMAP(Widget, char **);
+void BX_SET_BACKGROUND_COLOR(Widget, ArgList, Cardinal *, Pixel);
 #endif
 
-#endif /* MB_EDITVIZ_DEF */
+/* end this include */
+#endif
+
+/*--------------------------------------------------------------------*/

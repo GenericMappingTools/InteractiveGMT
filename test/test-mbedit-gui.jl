@@ -1,9 +1,9 @@
-# :gui scenario for Tools > "Swath editor (mbedit)" (deps/src/mbedit/: MB-System's mbedit, ported).
+# :gui scenario for Tools > "Swath editor (mbedit)" (deps/src/mbedit/: MB-System's own mbedit-qt).
 # Opens the REAL editor on a copy of MB-System's own test file, edits it through the same key
 # macros a user types, quits, and reopens it from the edit save file: the engine, the MBIO glue
-# (run-time loaded, both the 5.7 and the 5.8 ABI), the ESF round trip and the window all on one path.
+# (run-time loaded, MB-System 5.8), the ESF round trip and the window all on one path.
 #
-# Needs MB-System's MBIO library (GMT's mbio_w64.dll on the PATH, or ENV["INTERACTIVEGMT_MBIO"])
+# Needs MB-System's MBIO library (mbio.dll on the PATH, or ENV["INTERACTIVEGMT_MBIO"])
 # and the test swath file (MB-System's test/utilities/testdata/mb11, or
 # ENV["INTERACTIVEGMT_MBEDIT_TESTFILE"]). Without either the item is skipped, visibly: CI has neither.
 # Opt in with INTERACTIVEGMT_TEST_GUI=1 (or `Pkg.test(test_args=["gui"])`).
@@ -16,7 +16,7 @@
 	# The same places the editor looks, checked HERE first: with no library the editor would ask
 	# for one in a modal dialog, and a test must never wait on a dialog.
 	mbio = get(ENV, "INTERACTIVEGMT_MBIO", "")
-	isempty(mbio) && (mbio = Libdl.find_library(["mbio_w64", "mbio", "libmbio"]))
+	isempty(mbio) && (mbio = Libdl.find_library(["mbio", "libmbio"]))
 	# EXPERIMENTAL: the editor is switched in and out (IGMT_WITH_MBEDIT in deps/CMakeLists.txt, the
 	# include line in InteractiveGMT.jl); with either half off there is nothing to test.
 	if !isdefined(IG, :mbedit) || !haskey(IG._LIB_FNS, :gmtvtk_mbedit_open)
@@ -68,6 +68,18 @@
 				# 'c' = Unflag View
 				@test IG._mbedit_key('c')
 				@test IG._mbedit_state().nflagged == 0
+
+				# mbclean runs as a GMT module, on a scratch copy: what the mbclean program flags in
+				# this file with these options (4 soundings), and Accept makes that edits of this file
+				msg = IG._mbedit_mbclean("-X2"; accept=true)
+				@test occursin("would flag 4", msg)
+				@test IG._mbedit_state().nflagged == 4
+
+				# a reference surface, read by GMT: the soundings are drawn as differences from it
+				g = joinpath(d, "ref.grd")
+				gmtwrite(g, mat2grid(fill(462f0, 11, 11); x=collect(-125:0.1:-124.0), y=collect(40.0:0.1:41.0)))
+				@test IG._mbedit_reference(g)
+				@test IG._mbedit_save_png(joinpath(d, "ref.png"))
 			finally
 				IG._mbedit_close()
 				pump()

@@ -1,13 +1,12 @@
-# mbedit.jl — EXPERIMENTAL (switched by its include line in InteractiveGMT.jl) — the swath bathymetry editor: MB-System's mbedit, ported into the viewer
-# (deps/src/mbedit/: the engine mbedit.c and its Qt window). Everything happens on the C side;
-# this file only opens it, as `mbedit -I file -F format [-S]` would, and reads it back for tests.
+# mbedit.jl — EXPERIMENTAL (switched by its include line in InteractiveGMT.jl) — the swath bathymetry editor: MB-System's own mbedit-qt inside the viewer
+# (deps/src/mbedit/). Everything happens on the C side; this file only opens it, as `mbedit -I file -F format [-S]` would, and reads it back for tests.
 
 export mbedit
 
 """
 	mbedit(file=""; format=0, esf=:ask) -> Bool
 
-Open the swath bathymetry editor, a port of MB-System's `mbedit`: the pings of a swath sonar
+Open the swath bathymetry editor, MB-System's own `mbedit-qt`: the pings of a swath sonar
 file drawn as a waterfall of across-track profiles, whose soundings are flagged and unflagged
 with the mouse (Toggle, Pick, Erase, Restore, Grab, Info modes) and the same key macros, filters
 and views as mbedit. Edits go to the file's edit save file (`file.esf`) and are recorded for
@@ -34,9 +33,26 @@ function mbedit(file::String=""; format::Int=0, esf::Union{Symbol,Bool}=:ask)
 	(esf isa Symbol && esf !== :ask) && throw(ArgumentError("mbedit: esf must be :ask, true or false"))
 	use = esf === :ask ? -1 : (esf ? 1 : 0)
 	_push_mbio_hint()                    # the MBIO GMT loads with its MB-System supplement
+	_mbedit_wire()
 	ok = ccall(_fn(:gmtvtk_mbedit_open), Cint, (Cstring, Cint, Cint), file, Cint(format), Cint(use))
 	_start_pump()
 	return ok == 1
+end
+
+# The callbacks the editor uses: GMT modules (mbclean, mbhistory, mbprocess: mbprocess.jl), grids for the
+# reference surface (mbnavadjust.jl), the water column viewer. From the menu, the warm-up hook wires them.
+function _mbedit_wire()
+	for f in (:_register_mbprocess, :_register_mbnavadjust, :_register_wcd)
+		isdefined(@__MODULE__, f) && Base.invokelatest(getfield(@__MODULE__, f))
+	end
+end
+
+# View > Load Reference Surface, and the mbclean dialog's Run (and Accept), for tests
+_mbedit_reference(grid::String) = ccall(_fn(:gmtvtk_mbedit_reference), Cint, (Cstring,), grid) == 1
+function _mbedit_mbclean(options::String; accept::Bool=false)
+	out = zeros(UInt8, 1024)
+	ccall(_fn(:gmtvtk_mbedit_mbclean), Cint, (Cstring, Cint, Ptr{UInt8}, Cint), options, accept, out, Cint(1024))
+	return GC.@preserve out unsafe_string(pointer(out))
 end
 
 # The editor's state, for tests: (open, numfiles, currentfile, nbuffer, ngood, icurrent, nplot,

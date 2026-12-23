@@ -3054,8 +3054,54 @@ static QWidget *mbAddPane(void *scene, QWidget *content, const char *title, std:
 GMTVTK_API void gmtvtk_mbedit_set_mbio_hint(const char *path) {
 	mbeditSetMbioHint(QString::fromUtf8(path ? path : ""));
 }
+// A module of MB-System's GMT supplement, run by the Julia side (src/mbprocess.jl, what=module)
+static bool mbHostRunModule(const QString &module, const QStringList &args, QString &output) {
+	QString kv = "what=module\nmodule=" + module + "\n";
+	for (int i = 0; i < args.size(); i++)
+		kv += QString("arg.%1=%2\n").arg(i + 1, 3, 10, QChar('0')).arg(args[i]);
+	bool ok = false;
+	output = mbprocessAsk(nullptr, kv, &ok);
+	return ok;
+}
+
+// The viewer's own tool in place of a program the editor would start (MbEditHost::openTool)
+static bool mbHostOpenTool(QWidget *parent, void *scene, const QString &tool, const QString &path, int format, long ping) {
+#ifdef GMTVTK_MBEDITVIZ
+	if (tool == "mbeditviz") {
+		MbEditVizHost h = mbeditvizViewerHost();
+		h.base.parkScene = scene;
+		return mbeditvizOpenWindow(parent, h, path, format);
+	}
+#endif
+#ifdef GMTVTK_WCDVIEWER
+	if (tool == "mbwcdview") {
+		if (!wcdWired()) {
+			QMessageBox::information(parent, "Water column viewer", "The water column viewer is still starting: try again.");
+			warmupTool("wcd");
+			return true;
+		}
+		WcdHost h = wcdViewerHost();
+		h.base.parkScene = scene;
+		if (!wcdOpenWindow(parent, h, path))
+			return false;
+		if (ping >= 0)
+			wcdSetPing(int(ping));       // counts water column pings, which may differ from the file's
+		return true;
+	}
+#endif
+	return false;
+}
+
+// What the editor asks of Julia (GMT modules, grids, the water column) is wired when it opens
+static void mbeditWarmup() {
+	warmupTool("mbprocess");
+	warmupTool("mbnavadjust");
+	warmupTool("wcd");
+}
+
 GMTVTK_API int gmtvtk_mbedit_open(const char *file, int format, int useEsf) {
 	ensureApp();
+	mbeditWarmup();
 	return mbeditOpenWindow(nullptr, mbeditViewerHost(), QString::fromUtf8(file ? file : ""), format, useEsf) ? 1 : 0;
 }
 // [open, numfiles, currentfile, nbuffer, ngood, icurrent, nplot, nflagged, nunflagged] -> out[0:n-1]
@@ -3073,6 +3119,17 @@ GMTVTK_API int gmtvtk_mbedit_click(int x, int y) {
 GMTVTK_API int gmtvtk_mbedit_save_png(const char *path) {
 	return (path && mbeditSavePng(QString::fromUtf8(path))) ? 1 : 0;
 }
+// View > Load Reference Surface on this grid. 1 = loaded
+GMTVTK_API int gmtvtk_mbedit_reference(const char *path) {
+	return mbeditReference(QString::fromUtf8(path ? path : ""));
+}
+// The mbclean dialog: Run with these options, and Accept its result. Its message -> out
+GMTVTK_API int gmtvtk_mbedit_mbclean(const char *options, int accept, char *out, int cap) {
+	const QByteArray t = mbeditMbclean(QString::fromUtf8(options ? options : ""), accept != 0).toUtf8();
+	if (out && cap > 0)
+		qstrncpy(out, t.constData(), size_t(cap));
+	return int(t.size());
+}
 // Quit: the file being edited is saved (its edit save file written), the window closed
 GMTVTK_API int gmtvtk_mbedit_close(void) {
 	return mbeditClose() ? 1 : 0;
@@ -3081,7 +3138,7 @@ GMTVTK_API int gmtvtk_mbedit_close(void) {
 
 #ifdef GMTVTK_MBVELOCITY
 // EXPERIMENTAL (IGMT_WITH_MBVELOCITYTOOL in CMakeLists.txt; Julia lists these in _LIB_OPTIONAL).
-// The water sound velocity profile editor (MB-System's mbvelocitytool, ported:
+// The water sound velocity profile editor (MB-System's mbvelocitytool-qt:
 // deps/src/mbvelocitytool/). Open it, as `mbvelocitytool -I swath -F format -W editsvp -S displaysvp`;
 // every file may be empty. 1 = open and every given file loaded.
 GMTVTK_API int gmtvtk_mbvelocity_open(const char *swath, int format, const char *editsvp, const char *displaysvp) {
@@ -3090,17 +3147,27 @@ GMTVTK_API int gmtvtk_mbvelocity_open(const char *swath, int format, const char 
 	                            QString::fromUtf8(editsvp ? editsvp : ""), QString::fromUtf8(displaysvp ? displaysvp : ""))
 	           ? 1 : 0;
 }
-// [open, edit, nedit, ndisplay, nbuffer, nbeams_with_residuals, canvas_width, canvas_height] -> out[0:n-1]
+// The host's Levitus profile (GMT's mblevitus): fn(lon, lat, depth, velocity, cap, msg, msglen) returns
+// the number of depths, 0 with the reason in msg. nullptr to detach.
+GMTVTK_API void gmtvtk_set_mbvelocity_levitus(int (*fn)(double, double, double *, double *, int, char *, int)) {
+	mbvelocitySetLevitus(fn);
+}
+// A profile from memory, copied: edit != 0 makes it the editable one, 0 adds a display profile
+GMTVTK_API int gmtvtk_mbvelocity_set_svp(int edit, const char *name, const double *depth, const double *velocity, int n) {
+	return mbvelocitySetSvp(edit != 0, QString::fromUtf8(name ? name : ""), depth, velocity, n) ? 1 : 0;
+}
+// The editable profile -> depth, velocity (up to cap nodes; null only counts). Returns its node count
+GMTVTK_API int gmtvtk_mbvelocity_get_svp(double *depth, double *velocity, int cap) {
+	return mbvelocityGetSvp(depth, velocity, cap);
+}
+// [open, edit, nedit, ndisplay, nbuffer, nbeams_with_residuals, plot_width, plot_height, and the velocity
+// plot's axes box in it: left, right, top, bottom] -> out[0:n-1]
 GMTVTK_API int gmtvtk_mbvelocity_state(int *out, int n) {
 	return mbvelocityState(out, n);
 }
 // The canvas's mouse: button 1 drags the nearest node (x0,y0) -> (x1,y1), 2 adds one, 3 deletes one
 GMTVTK_API int gmtvtk_mbvelocity_mouse(int button, int x0, int y0, int x1, int y1) {
 	return mbvelocityMouse(button, x0, y0, x1, y1) ? 1 : 0;
-}
-// Node i of the editable profile -> out[0] depth, out[1] velocity; 0 when there is no such node
-GMTVTK_API int gmtvtk_mbvelocity_edit_node(int i, double *out) {
-	return (out && mbvelocityEditNode(i, &out[0], &out[1])) ? 1 : 0;
 }
 GMTVTK_API int gmtvtk_mbvelocity_reprocess(void) {
 	return mbvelocityReprocess() ? 1 : 0;
@@ -3123,13 +3190,10 @@ GMTVTK_API int gmtvtk_mbvelocity_close(void) {
 
 #ifdef GMTVTK_MBNAVEDIT
 // EXPERIMENTAL (IGMT_WITH_MBNAVEDIT in CMakeLists.txt; Julia lists these in _LIB_OPTIONAL).
-// The interactive navigation editor (MB-System's mbnavedit, ported: deps/src/mbnavedit/). Open it, as
-// `mbnavedit -I file -F format [-D] [-X] [-P] [-N]`: `files` is newline-separated (each a swath file or a
-// datalist), `formats` holds `nfiles` format ids (null: guess each). The switches are -1 to leave one as it
-// is; `useprevious` answers the "use the previously edited navigation" question (-1 ask). 1 = a file loaded,
-// or the editor open when no file was given.
-GMTVTK_API int gmtvtk_mbnavedit_open(const char *files, const int *formats, int nfiles, int browse, int runmbprocess,
-                                     int usepingdata, int stripcomments, int useprevious) {
+// The interactive navigation editor (MB-System's own mbnavedit-qt: deps/src/mbnavedit/). Open it, as
+// `mbnavedit -F format -I file ... [-D] [-X]`: `files` is newline-separated (each a swath file or a datalist),
+// `formats` holds `nfiles` format ids (null: guess each). The switches are -1 to leave one as it is. 1 = open.
+GMTVTK_API int gmtvtk_mbnavedit_open(const char *files, const int *formats, int nfiles, int browse, int runmbprocess) {
 	ensureApp();
 	QStringList list;
 	if (files && files[0])
@@ -3137,37 +3201,11 @@ GMTVTK_API int gmtvtk_mbnavedit_open(const char *files, const int *formats, int 
 	std::vector<int> forms;
 	for (int i = 0; i < list.size(); i++)
 		forms.push_back((formats && i < nfiles) ? formats[i] : 0);
-	return mbnaveditOpenWindow(nullptr, mbnaveditViewerHost(), list, forms, browse, runmbprocess, usepingdata, stripcomments,
-	                           useprevious) ? 1 : 0;
+	return mbnaveditOpenWindow(nullptr, mbnaveditViewerHost(), list, forms, browse, runmbprocess) ? 1 : 0;
 }
-// [open, file_open, numfiles, currentfile, nbuff, current_id, nplot, nload_total, ndump_total,
-//  number_plots, model_mode, mode_pick, canvas_width, canvas_height]
+// [open, file open, records in memory, busy]
 GMTVTK_API int gmtvtk_mbnavedit_state(int *out, int n) {
 	return mbnaveditState(out, n);
-}
-// record i: out = [time_d, lon, lat, speed, heading, sensor depth]; *selected = plot selection bits
-GMTVTK_API int gmtvtk_mbnavedit_record(int i, double *out, int *selected) {
-	return (out && selected && mbnaveditRecord(i, out, selected)) ? 1 : 0;
-}
-// plot iplot's box: out = [ixmin, ixmax, iymin, iymax, type]
-GMTVTK_API int gmtvtk_mbnavedit_plot_box(int iplot, int *out) {
-	return (out && mbnaveditPlotBox(iplot, out)) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbnavedit_record_xy(int iplot, int i, int *xy) {
-	return (xy && mbnaveditRecordXY(iplot, i, &xy[0], &xy[1])) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbnavedit_mouse(int button, int x0, int y0, int x1, int y1) {
-	return mbnaveditMouse(button, x0, y0, x1, y1) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbnavedit_key(int ch) {
-	return mbnaveditKey(ch) ? 1 : 0;
-}
-// click the button / toggle / menu entry of that object name (mbnavedit.ui and its dialogs)
-GMTVTK_API int gmtvtk_mbnavedit_press(const char *name) {
-	return (name && mbnaveditPress(QString::fromUtf8(name))) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbnavedit_save_png(const char *path) {
-	return (path && mbnaveditSavePng(QString::fromUtf8(path))) ? 1 : 0;
 }
 GMTVTK_API int gmtvtk_mbnavedit_close(void) {
 	return mbnaveditClose() ? 1 : 0;
@@ -3200,27 +3238,6 @@ GMTVTK_API int gmtvtk_remove_grid_h(void *handle, const char *name);
 GMTVTK_API int gmtvtk_remove_overlay_group_h(void *handle, const char *groupName);
 GMTVTK_API void *gmtvtk_open_empty(const char *title);
 
-struct MbVizMap {
-	Scene *s = nullptr;
-	std::string name;                    // the grid element's Scene Objects name
-};
-// the line groups each result put in its window, kept past mapClose so a re-grid under the same name
-// replaces them instead of piling a second copy on top (the "replace, never pile up" rule)
-static std::map<std::pair<Scene *, std::string>, std::set<std::string>> g_mbVizGroups;
-// mbeditviz's own navigation tracks, by actor (compared, never dereferenced): their navigation name,
-// which they do NOT carry as Overlay::mbNav (that puts the "MB-System" editors menu on a line)
-static std::map<vtkActor *, std::string> g_mbVizTrackNav;
-
-static bool mbVizIsBase(Scene *s, const std::string &name) {
-	return !s->emptyStart && !s->gridZ.empty() && s->surfName == name;
-}
-static ExtraObj *mbVizExtra(Scene *s, const std::string &name) {
-	for (auto &ex : s->extras)
-		if (!ex.isImage && ex.name == name)
-			return &ex;
-	return nullptr;
-}
-
 static MbEditVizHost mbeditvizViewerHost() {
 	MbEditVizHost h;
 	h.base = mbeditViewerHost();
@@ -3232,208 +3249,30 @@ static MbEditVizHost mbeditvizViewerHost() {
 			QApplication::processEvents();
 		}
 	};
-	// the window mapOpen resolves `into` to (below): is it a geographic map? An empty launcher has no
-	// coordinate system yet -- it takes the map's own.
-	h.mapWindowGeographic = [](void *into) {
-		Scene *s = static_cast<Scene *>(mbHostParkWhere(into));
-		return sceneAlive(s) && !s->emptyStart && s->baseGeog != 0;
-	};
-	h.mapOpen = [](void *into, const char *title, const float *z, int nx, int ny, double x0, double x1, double y0,
-	               double y1, int geographic, const double *cz, const double *crgb, int ncolor) -> void * {
-		Scene *s = static_cast<Scene *>(mbHostParkWhere(into));   // the parent window, else the most recent
-		if (!s)
-			s = static_cast<Scene *>(gmtvtk_open_empty("MBeditviz"));
-		if (!sceneAlive(s) || !title || !title[0])
-			return nullptr;
-		const std::string name = title;
-		// a previous result of this name: its lines go, its grid is replaced
-		auto key = std::make_pair(s, name);
-		for (const std::string &g : g_mbVizGroups[key])
-			gmtvtk_remove_overlay_group_h(s, g.c_str());
-		g_mbVizGroups[key].clear();
-		int ok;
-		if (mbVizIsBase(s, name))
-			ok = gmtvtk_replace_base_grid_h(s, z, nx, ny, x0, x1, y0, y1, geographic, cz, crgb, ncolor, title, 0);
-		else {
-			gmtvtk_remove_grid_h(s, title);
-			ok = gmtvtk_promote_surface_h(s, z, nx, ny, x0, x1, y0, y1, geographic, cz, crgb, ncolor, nullptr, 0, 0, 0, 0,
-			                              title, 0);
-		}
-		if (!ok || !sceneAlive(s))
-			return nullptr;
-		double z0 = 1e300, z1 = -1e300;
-		for (size_t i = 0; i < size_t(nx) * size_t(ny); i++)
-			if (!std::isnan(z[i])) {
-				z0 = std::min(z0, double(z[i]));
-				z1 = std::max(z1, double(z[i]));
-			}
-		if (z0 > z1) {
-			z0 = 0.0;
-			z1 = 1.0;
-		}
-		// THE transition every new raster takes: checked, the rest unchecked, its own axes
-		gmtvtk_show_new_element_h(s, title, x0, x1, y0, y1, z0, z1, /*hasBbox=*/1, /*keepMargin=*/0);
-		// ...and the navigation lines of the layers it just unchecked go with them: this map shows the
-		// lines mbeditviz was given (added next, on THIS layer), never every line mbgrdviz read. Each is
-		// only unchecked -- its row stays, ticking it brings it back.
-		const int owner = activeOwnerTag(s);
-		bool hid = false;
-		for (auto &ov : s->overlays)
-			if (ov.actor && ov.veOwner != owner && g_mbTrackActors.count(ov.actor.Get()) && ov.actor->GetVisibility()) {
-				ov.actor->SetVisibility(0);
-				hid = true;
-			}
-		if (hid) {
-			rebuildSceneObjects(s);
-			if (s->widget && s->widget->renderWindow())
-				s->widget->renderWindow()->Render();
-		}
-		auto *mp = new MbVizMap;
-		mp->s = s;
-		mp->name = name;
-		return mp;
-	};
-	h.mapAlive = [](void *map) {
-		auto *mp = static_cast<MbVizMap *>(map);
-		return mp && sceneAlive(mp->s) && (mbVizIsBase(mp->s, mp->name) || mbVizExtra(mp->s, mp->name));
-	};
-	h.mapScene = [](void *map) -> void * {
-		auto *mp = static_cast<MbVizMap *>(map);
-		return (mp && sceneAlive(mp->s)) ? mp->s : nullptr;
-	};
-	h.mapClose = [](void *map) { delete static_cast<MbVizMap *>(map); };   // the data stays in the window
-	h.mapUpdate = [](void *map, const float *z, int nx, int ny, double x0, double x1, double y0, double y1, int geographic,
-	                 const double *cz, const double *crgb, int ncolor) {
-		auto *mp = static_cast<MbVizMap *>(map);
-		if (!mp || !sceneAlive(mp->s))
-			return false;
-		Scene *s = mp->s;
-		const char *nm = mp->name.c_str();
-		if (mbVizIsBase(s, mp->name))
-			return gmtvtk_replace_base_grid_h(s, z, nx, ny, x0, x1, y0, y1, geographic, cz, crgb, ncolor, nm, 0) == 1;
-		gmtvtk_remove_grid_h(s, nm);
-		return gmtvtk_add_surface_h(s, z, nx, ny, x0, x1, y0, y1, geographic, cz, crgb, ncolor, nullptr, 0, 0, 0, 0, nm, 0) == 1;
-	};
-	h.mapAddLines = [](void *map, const double *xyz, int npts, const int *segoff, int nseg, double r, double g, double b,
-	                   double width, const char *name, const char *group) {
-		auto *mp = static_cast<MbVizMap *>(map);
-		if (!mp || !sceneAlive(mp->s))
-			return false;
-		if (group && group[0])
-			g_mbVizGroups[std::make_pair(mp->s, mp->name)].insert(group);
-		if (!mbHostAddTrack(mp->s, xyz, npts, segoff, nseg, r, g, b, width, name, group))
-			return false;
-		// mbeditviz's OWN tracks are already in an editor: no "MB-System" menu on them (or on their
-		// group), which would open mbeditviz from mbeditviz's own output again and again. Their
-		// navigation name is kept here instead, for the map's nav pick (mapShapes).
-		Overlay &ov = mp->s->overlays.back();
-		g_mbVizTrackNav[ov.actor.Get()] = ov.mbNav;
-		ov.mbNav.clear();
-		return true;
-	};
-	h.mapShapes = [](void *map) {
-		std::vector<MbEditVizShape> out;
-		auto *mp = static_cast<MbVizMap *>(map);
-		Scene *s = mp ? mp->s : nullptr;
-		if (!sceneAlive(s))
-			return out;
-		for (const auto &pg : s->polys) {
-			MbEditVizShape sh;
-			sh.name = pg.name;
-			sh.closed = pg.closed;
-			sh.isRect = pg.isRect;
-			for (const auto &p : pg.v)
-				sh.v.push_back({p[0], p[1]});
-			out.push_back(std::move(sh));
-		}
-		// the imported line selected with a double-click (edited in place, Scene::ovEdit): a navigation
-		// track is a source line as good as a drawn one
-		const EditVerts e = editVerts(s);
-		if (e.ov && e.valid()) {
-			MbEditVizShape sh;
-			sh.name = e.ov->name;
-			sh.closed = e.closedRing();
-			sh.selected = true;
-			sh.nav = e.ov->mbNav;
-			if (sh.nav.empty()) {
-				auto it = g_mbVizTrackNav.find(e.ov->actor.Get());
-				if (it != g_mbVizTrackNav.end())
-					sh.nav = it->second;
-			}
-			for (int i = 0; i < e.n(); i++) {
-				double p[3];
-				e.get(i, p);
-				sh.v.push_back({p[0], p[1]});
-			}
-			out.push_back(std::move(sh));
-		}
-		return out;
-	};
-	h.mapColor = [](void *map, double z, double rgb[3]) {   // ITS grid's own colours, not the window's bar
-		auto *mp = static_cast<MbVizMap *>(map);
-		if (!mp || !sceneAlive(mp->s))
-			return false;
-		vtkScalarsToColors *lut = nullptr;
-		if (mbVizIsBase(mp->s, mp->name))
-			lut = mp->s->surfLut;
-		else if (ExtraObj *ex = mbVizExtra(mp->s, mp->name))
-			lut = ex->lut;
-		if (!lut)
-			return false;
-		lut->GetColor(z, rgb);
-		return true;
-	};
-	h.mapWindow = [](void *map) -> QWidget * {
-		auto *mp = static_cast<MbVizMap *>(map);
-		return (mp && sceneAlive(mp->s)) ? mp->s->win : nullptr;
-	};
 	return h;
 }
 
 // Open mbeditviz, as `mbeditviz -I file -F format`; an empty file opens it with the file list empty.
-// outputMode: 0 edit, 1 browse. 1 = open (and, with a file, at least one file listed).
+// outputMode: 0 edit, 1 browse. 1 = open.
 GMTVTK_API int gmtvtk_mbeditviz_open(const char *file, int format, int outputMode) {
 	ensureApp();
 	return mbeditvizOpenWindow(nullptr, mbeditvizViewerHost(), QString::fromUtf8(file ? file : ""), format, outputMode) ? 1 : 0;
 }
-// [open, numfiles, numloaded, gridstatus, nx, ny, nselected, nselected_flagged, editor_open] -> out[0:n-1]
+// [open, numfiles, numloaded, gridstatus, nx, ny] -> out[0:n-1]
 GMTVTK_API int gmtvtk_mbeditviz_state(int *out, int n) {
 	return mbeditvizState(out, n);
 }
-// View All, then the grid dialog's Apply with this cell size in metres (<=0: the suggested one)
-GMTVTK_API int gmtvtk_mbeditviz_view_all(double cellsize) {
-	return mbeditvizViewAll(cellsize) ? 1 : 0;
-}
-// the soundings of the drawn shape `shape` into the 3-D editor: what 0 region, 1 area, 2 nav
-GMTVTK_API int gmtvtk_mbeditviz_select(int what, const char *shape) {
-	return mbeditvizSelect(what, QString::fromUtf8(shape ? shape : "")) ? 1 : 0;
-}
-// a region given by its corners, in the survey map's (projected, metre) coordinates
-GMTVTK_API int gmtvtk_mbeditviz_select_box(double x0, double x1, double y0, double y1) {
-	return mbeditvizSelectBox(x0, x1, y0, y1) ? 1 : 0;
-}
-// the 3-D editor: a key macro, an edit mode (0 toggle .. 5 info), one left click on sounding i
-GMTVTK_API int gmtvtk_mbeditviz_editor_key(int ch) {
-	return mbeditvizEditorKey(ch) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbeditviz_editor_mode(int mode) {
-	return mbeditvizEditorMode(mode) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbeditviz_editor_click(int i) {
-	return mbeditvizEditorClickSounding(i) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbeditviz_editor_save_png(const char *path) {
-	return (path && mbeditvizEditorSavePng(QString::fromUtf8(path))) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbeditviz_close_editor(void) {
-	return mbeditvizCloseEditor() ? 1 : 0;
-}
-// close the survey map: the grid goes, and the edits are written to the edit save files
-GMTVTK_API int gmtvtk_mbeditviz_close_map(void) {
-	return mbeditvizCloseMap() ? 1 : 0;
-}
 GMTVTK_API int gmtvtk_mbeditviz_close(void) {
 	return mbeditvizClose() ? 1 : 0;
+}
+// the viewer's 3D Soundings pane (mb3dsoundings_window.h): an edit mode (0 toggle .. 5 info), one left
+// click on sounding i as last drawn
+GMTVTK_API int gmtvtk_mbeditviz_editor_mode(int mode) {
+	return mb3dsdgSetEditMode(mode) ? 1 : 0;
+}
+GMTVTK_API int gmtvtk_mbeditviz_editor_click(int i) {
+	int x = 0, y = 0;
+	return (mb3dsdgSoundingPixel(i, &x, &y) && mb3dsdgMouseEdit(x, y, x, y)) ? 1 : 0;
 }
 // The 3D Soundings pane of the swath point cloud the window `handle` shows: its soundings, every one,
 // editable in a narrow right-side pane. 1 = open. The soundings are mbgetdata's (MB-System's GMT module, run by the host with -A-1000000): lon, lat, z
@@ -3661,30 +3500,9 @@ GMTVTK_API int gmtvtk_mb_cloud_nav_h(void *handle, const double *lon, const doub
 
 #ifdef GMTVTK_MBGRDVIZ
 // EXPERIMENTAL (IGMT_WITH_MBGRDVIZ in CMakeLists.txt; Julia lists these in _LIB_OPTIONAL).
-// mbgrdviz's views are ordinary windows of this viewer. What the tool reads and adds goes through the
-// viewer's own doors: the window's base grid, its drawn polygons and one-point symbols (read only),
-// gmtvtk_add_poly_full / polygonDelete for routes, addSymbols / sceneDeleteGroup for sites and vectors,
-// gmtvtk_add_overlay_ex2_h for navigation, juliaOpenFile for every file, gmtvtk_open_empty and
-// gmtvtk_view_grid for new windows.
-GMTVTK_API int gmtvtk_add_poly_full(void *handle, const double *xyz, int npts, int closed, int isRect,
-                                    double lr, double lg, double lb, double lw, int lstyle,
-                                    double fr, double fg, double fb, double fop, const char *name,
-                                    const char *groupName);   // defined further down
-GMTVTK_API void *gmtvtk_open_empty(const char *title);      // defined further down
-// The grid a window shows, for mbgrdviz: THE active-grid resolver (the colour bar's and the
-// readout's), so the tool plans on the last opened grid, not on whichever came first. With every
-// surface unticked, the grid whose row is ticked (the colour bar's own rule). Needs a real heightfield.
-static ActiveGrid mbgrdvizShownGrid(Scene *s) {
-	if (!sceneAlive(s))
-		return ActiveGrid();
-	ActiveGrid ag = resolveActiveGrid(s);       // skips placeholders and images itself
-	if (!ag.valid)
-		ag = resolveActiveGrid(s, /*requireVisible=*/false);
-	if (!ag.valid || !ag.z || ag.nx < 2 || ag.ny < 2 || ag.z->size() < size_t(ag.nx) * size_t(ag.ny))
-		return ActiveGrid();
-	return ag;
-}
-
+// mbgrdviz is MB-System's mbgrdviz-qt, its maps libmbview's own windows. What it needs from the viewer:
+// the editors its Action menu launches, and (for mbnavadjust, which takes them from here) a window's
+// liveness, widget, redraw and line pick.
 static MbGrdVizHost mbgrdvizViewerHost() {
 	MbGrdVizHost h;
 	h.base = mbeditViewerHost();
@@ -3701,220 +3519,13 @@ static MbGrdVizHost mbgrdvizViewerHost() {
 		Scene *s = static_cast<Scene *>(win);
 		return sceneAlive(s) ? s->win : nullptr;
 	};
-	h.title = [](void *win) {
-		Scene *s = static_cast<Scene *>(win);
-		return (sceneAlive(s) && s->win) ? s->win->windowTitle() : QString();
-	};
-	h.grid = [](void *win, MbGrdVizGrid &g) {
-		Scene *s = static_cast<Scene *>(win);
-		const ActiveGrid ag = mbgrdvizShownGrid(s);
-		if (!ag.valid)
-			return false;
-		const bool base = ag.z == &s->gridZ;
-		g.z = ag.z->toCM();                      // column-major, row 0 = south: the tool's own layout
-		g.nx = ag.nx;
-		g.ny = ag.ny;
-		g.x0 = ag.x0;
-		g.x1 = ag.x1;
-		g.y0 = ag.y0;
-		g.y1 = ag.y1;
-		g.dx = (base && s->gdx > 0) ? s->gdx : (ag.x1 - ag.x0) / (ag.nx - 1);
-		g.dy = (base && s->gdy > 0) ? s->gdy : (ag.y1 - ag.y0) / (ag.ny - 1);
-		g.geographic = ag.geog != 0;
-		if (s->crsEpsg > 0)
-			g.crs = "EPSG:" + std::to_string(s->crsEpsg);
-		else if (!s->crsProj4.empty())
-			g.crs = s->crsProj4;
-		else if (!s->crsWkt.empty())
-			g.crs = s->crsWkt;
-		g.name = !ag.name.empty() ? ag.name : (s->win ? s->win->windowTitle().toStdString() : std::string());
-		return true;
-	};
-	h.gridKey = [](void *win) -> std::string {
-		const ActiveGrid ag = mbgrdvizShownGrid(static_cast<Scene *>(win));
-		if (!ag.valid)
-			return std::string();
-		char k[128];
-		std::snprintf(k, sizeof(k), "|%p|%d|%d|%.17g|%.17g|%.17g|%.17g", static_cast<const void *>(ag.z->data()), ag.nx,
-		              ag.ny, ag.x0, ag.x1, ag.y0, ag.y1);
-		return ag.name + k;
-	};
-	h.openFile = [](void *win, const char *path) -> void * {
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s))
-			s = static_cast<Scene *>(gmtvtk_open_empty("MBgrdviz"));
-		if (!sceneAlive(s))
-			return nullptr;
-		juliaOpenFile(s, path);
-		return sceneAlive(s) ? s : nullptr;
-	};
-	h.newWindow = [](const char *title, const MbGrdVizGrid &g) -> void * {
-		// mbgrdviz's default colour table (Haxby) over the grid's range
-		static const double hr[11] = {0.950, 1.000, 1.000, 1.000, 0.941, 0.804, 0.541, 0.416, 0.196, 0.157, 0.145};
-		static const double hg[11] = {0.950, 0.729, 0.631, 0.741, 0.925, 1.000, 0.925, 0.922, 0.745, 0.498, 0.224};
-		static const double hb[11] = {0.950, 0.522, 0.267, 0.341, 0.475, 0.635, 0.682, 1.000, 1.000, 0.984, 0.686};
-		double zmin = 1e30, zmax = -1e30;
-		for (float v : g.z)
-			if (!std::isnan(v)) {
-				zmin = std::min(zmin, double(v));
-				zmax = std::max(zmax, double(v));
-			}
-		if (zmin > zmax) {
-			zmin = 0.0;
-			zmax = 1.0;
-		}
-		double cz[11], crgb[33];
-		for (int i = 0; i < 11; i++) {   // index 0 = the top of the range, as mbview's table runs
-			cz[i] = zmin + (zmax - zmin) * i / 10.0;
-			crgb[3 * i] = hr[10 - i];
-			crgb[3 * i + 1] = hg[10 - i];
-			crgb[3 * i + 2] = hb[10 - i];
-		}
-		Scene *s = static_cast<Scene *>(gmtvtk_view_grid(g.z.data(), g.nx, g.ny, g.x0, g.x1, g.y0, g.y1, g.geographic ? 1 : 0,
-		                                                 cz, crgb, 11, nullptr, 0, 0, 0, 0, 0, 0, title, /*zlayout=BCB*/0));
-		if (sceneAlive(s) && !g.geographic && !g.crs.empty()) {   // the new window keeps its parent grid's projection
-			// Through the ONE setter, so the EPSG chip and the Geography menu follow it too.
-			if (g.crs.rfind("EPSG:", 0) == 0)
-				gmtvtk_set_crs(s, "", "", std::atoi(g.crs.c_str() + 5));
-			else
-				gmtvtk_set_crs(s, g.crs.c_str(), "", 0);
-		}
-		return s;
-	};
-	h.lines = [](void *win) {
-		std::vector<MbGrdVizLine> out;
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s))
-			return out;
-		for (const auto &pg : s->polys) {
-			if (pg.isFault || pg.isSlip || pg.isMeca || pg.nestKind != 0 || !pg.line)
-				continue;
-			MbGrdVizLine l;
-			l.name = pg.name;
-			l.group = pg.groupName;
-			l.closed = pg.closed;
-			l.isRect = pg.isRect;
-			l.v = pg.v;
-			if (l.closed && l.v.size() > 1 && l.v.front() == l.v.back())
-				l.v.pop_back();                  // the ring's closing duplicate
-			pg.line->GetProperty()->GetColor(l.rgb);
-			l.width = pg.line->GetProperty()->GetLineWidth();
-			out.push_back(std::move(l));
-		}
-		return out;
-	};
-	h.selectedLine = [](void *win, MbGrdVizLine &l) {
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s))
-			return false;
-		const EditVerts e = editVerts(s);   // the ONE view of what a double-click selected
-		if (!e.valid() || e.n() < 2 || e.closedRing() || (e.pg && e.pg->closed))
-			return false;
-		l = MbGrdVizLine();
-		l.name = e.pg ? e.pg->name : e.ov ? e.ov->name : std::string("Profile");
-		for (int i = 0; i < e.n(); i++) {
-			double p[3];
-			e.get(i, p);
-			l.v.push_back({p[0], p[1], p[2]});
-		}
-		return true;
-	};
-	h.hasLine = [](void *win, const char *name) {
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s) || !name)
-			return false;
-		for (const auto &pg : s->polys)
-			if (pg.name == name)
-				return true;
-		for (const auto &ov : s->overlays)
-			if (ov.name == name)
-				return true;
-		return false;
-	};
-	h.addLine = [](void *win, const MbGrdVizLine &l) {
-		std::vector<double> xyz;
-		for (const auto &p : l.v) {
-			xyz.push_back(p[0]);
-			xyz.push_back(p[1]);
-			xyz.push_back(p[2]);
-		}
-		return gmtvtk_add_poly_full(win, xyz.data(), int(l.v.size()), l.closed ? 1 : 0, 0, l.rgb[0], l.rgb[1], l.rgb[2],
-		                            l.width, 0, 0.0, 0.0, 0.0, 0.0, l.name.c_str(), l.group.c_str()) >= 0;
-	};
-	h.removeLine = [](void *win, const char *name) {
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s) || !name)
-			return false;
-		for (const auto &pg : s->polys)
-			if (pg.name == name && pg.line) {
-				polygonDelete(s, pg.line.Get());   // the Scene Objects row's own Remove
-				return true;
-			}
-		return false;
-	};
-	h.points = [](void *win) {
-		std::vector<MbGrdVizPoint> out;
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s))
-			return out;
-		for (const auto &sl : s->symbols) {
-			if (!sl.oneShot || sl.xyOrig.size() < 2)
-				continue;
-			MbGrdVizPoint p;
-			p.name = sl.name;
-			p.x = sl.xyOrig[0];
-			p.y = sl.xyOrig[1];
-			p.z = sl.zOrig.empty() ? 0.0 : sl.zOrig[0];
-			p.rgb[0] = sl.fillRGB[0];
-			p.rgb[1] = sl.fillRGB[1];
-			p.rgb[2] = sl.fillRGB[2];
-			p.sizePx = sl.sizePx;
-			out.push_back(std::move(p));
-		}
-		return out;
-	};
-	h.addPoints = [](void *win, const std::vector<MbGrdVizPoint> &pts, const char *master) {
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s))
-			return false;
-		for (const MbGrdVizPoint &p : pts) {
-			const double xyz[3] = {p.x, p.y, p.z};
-			addSymbols(s, xyz, 1, "c", p.sizePx, /*filled=*/1, p.rgb[0], p.rgb[1], p.rgb[2], 0.0, 0.0, 0.0, 1.0, p.name,
-			           nullptr, /*oneShot=*/true);
-			if (master && master[0])
-				s->groupMaster[p.name] = master;
-		}
-		rebuildSceneObjects(s);
-		if (s->widget && s->widget->renderWindow())
-			s->widget->renderWindow()->Render();
-		return true;
-	};
-	h.removePoint = [](void *win, const char *name) {
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s) || !name || !name[0])
-			return false;
-		sceneDeleteGroup(s, {GroupChild(GroupChild::SymbolLayer, std::string(name))});
-		return true;
-	};
-	h.addLines = mbHostAddTrack;
-	h.addColoredPoints = [](void *win, const double *xyz, int npts, const double *rgb, double sizePx, const char *name,
-	                        const char *master) {
-		Scene *s = static_cast<Scene *>(win);
-		if (!sceneAlive(s) || npts <= 0)
-			return false;
-		addSymbols(s, xyz, npts, "c", sizePx, /*filled=*/1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, std::string(name ? name : ""),
-		           nullptr, false, nullptr, rgb);
-		if (master && master[0])
-			s->groupMaster[std::string(name ? name : "")] = master;
-		rebuildSceneObjects(s);
-		return true;
-	};
 	h.render = [](void *win) {
 		Scene *s = static_cast<Scene *>(win);
 		if (sceneAlive(s) && s->widget && s->widget->renderWindow())
 			s->widget->renderWindow()->Render();
 	};
 	h.openMbedit = [](QWidget *parent, const QString &file, int format) {
+		mbeditWarmup();
 		return mbeditOpenWindow(parent, mbeditViewerHost(), file, format);
 	};
 	h.openMbeditviz = [](QWidget *parent, const QString &file, int format, bool replace) {
@@ -3928,9 +3539,9 @@ static MbGrdVizHost mbgrdvizViewerHost() {
 		return mbnaveditOpenWindow(parent, mbnaveditViewerHost(), files, formats);
 	};
 #endif
-	// The tool's "Pick in view": the viewer's shared click pick (Scene::vectorPickMode 1, resolved by
-	// vectorPickFire) armed on `win`. Each click answers with the clicked track's mbgrdviz name
-	// (Overlay::mbNav), "" for a line that is not a track. A null `cb` disarms.
+	// the viewer's shared click pick (Scene::vectorPickMode 1, resolved by vectorPickFire) armed on `win`.
+	// Each click answers with the clicked track's navigation name (Overlay::mbNav), "" for a line that is
+	// not a track. A null `cb` disarms.
 	h.pickNav = [](void *win, std::function<void(const std::string &)> cb) {
 		Scene *s = static_cast<Scene *>(win);
 		if (!sceneAlive(s))
@@ -3964,68 +3575,21 @@ static MbGrdVizHost mbgrdvizViewerHost() {
 	return h;
 }
 
-// Open mbgrdviz (or raise it), bound to the window `handle` (may be null); with a grid `file`, it is
-// opened as mbgrdviz -I opens one (into that window when it is empty, else a new one). 1 = open.
+// Open mbgrdviz (or raise it), parked on the window `handle` (may be null); with a grid `file`, it is
+// opened as mbgrdviz -I opens one. 1 = open.
 GMTVTK_API int gmtvtk_mbgrdviz_open(void *handle, const char *file) {
 	ensureApp();
 	Scene *s = static_cast<Scene *>(handle);
-	return mbgrdvizOpenWindow(nullptr, mbgrdvizViewerHost(), sceneAlive(s) ? s : nullptr, QString::fromUtf8(file ? file : ""))
-	           ? 1 : 0;
+	MbGrdVizHost h = mbgrdvizViewerHost();
+	h.base.parkScene = sceneAlive(s) ? s : nullptr;
+	return mbgrdvizOpenWindow(sceneAlive(s) ? s->win : nullptr, h, QString::fromUtf8(file ? file : "")) ? 1 : 0;
 }
-// [open, nviews, current_view_ready, nroute, nsite, nnav, nvector, working_route] -> out[0:n-1]
+// [open, maps open] -> out[0:n-1]
 GMTVTK_API int gmtvtk_mbgrdviz_state(int *out, int n) {
 	return mbgrdvizState(out, n);
 }
-// the engine's file operations: what = MBGRDVIZ_OPEN_* / MBGRDVIZ_SAVE_* (deps/src/mbgrdviz/mbgrdviz.h)
-GMTVTK_API int gmtvtk_mbgrdviz_open_file(int what, const char *path) {
-	return mbgrdvizOpen(what, QString::fromUtf8(path ? path : "")) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbgrdviz_save(int what, const char *path) {
-	return mbgrdvizSave(what, QString::fromUtf8(path ? path : "")) ? 1 : 0;
-}
-// the route the writers and the profile take (empty: all routes)
-GMTVTK_API int gmtvtk_mbgrdviz_select_route(const char *name) {
-	return mbgrdvizSelectRoute(QString::fromUtf8(name ? name : "")) ? 1 : 0;
-}
-// the survey area: a two-point line of the window by name, and its width in metres
-GMTVTK_API int gmtvtk_mbgrdviz_set_area(const char *line, double width) {
-	return mbgrdvizSetArea(QString::fromUtf8(line ? line : ""), width) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbgrdviz_set_region(const char *rect) {
-	return mbgrdvizSetRegion(QString::fromUtf8(rect ? rect : "")) ? 1 : 0;
-}
-// the survey dialog's values, then Generate Route; the route's name -> name_out (cap bytes); 1 = made
-GMTVTK_API int gmtvtk_mbgrdviz_generate_survey(const int *p, const char *name, char *name_out, int cap) {
-	if (!p)
-		return 0;
-	const QString r = mbgrdvizGenerateSurvey(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10],
-	                                         QString::fromUtf8(name ? name : ""));
-	if (name_out && cap > 0)
-		snprintf(name_out, size_t(cap), "%s", r.toUtf8().constData());
-	return r.isEmpty() ? 0 : 1;
-}
-GMTVTK_API int gmtvtk_mbgrdviz_survey_dismiss(void) {
-	return mbgrdvizSurveyDismiss() ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbgrdviz_open_region(void) {
-	return mbgrdvizOpenRegion() ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbgrdviz_select_nav(int nav, int selected) {
-	return mbgrdvizSelectNav(nav, selected != 0) ? 1 : 0;
-}
 GMTVTK_API int gmtvtk_mbgrdviz_close(void) {
 	return mbgrdvizClose() ? 1 : 0;
-}
-// the navigation line a track of a window was drawn for (by the name it was drawn with); -1 = none
-GMTVTK_API int gmtvtk_mbgrdviz_nav_index(const char *track) {
-	return mbgrdvizNavIndex(track ? track : "");
-}
-GMTVTK_API int gmtvtk_mbgrdviz_nav_selected(int nav) {
-	return mbgrdvizNavSelected(nav);
-}
-// "Pick in view" down (1) / up (0); 1 = the pick is armed on the tool's window
-GMTVTK_API int gmtvtk_mbgrdviz_pick_nav(int on) {
-	return mbgrdvizPickNav(on != 0) ? 1 : 0;
 }
 // the "MB-System" submenu a Scene Objects element would show: of the overlay `element` (group = 0) or
 // of the group handle `element` (group = 1); its items '\n'-separated -> out (cap bytes). Returns the
@@ -4069,59 +3633,29 @@ GMTVTK_API int gmtvtk_mbgrdviz_track_menu_test(void *handle, const char *element
 		snprintf(out, size_t(cap), "%s", items.c_str());
 	return n;
 }
-// run the submenu's item `which` (0 MBedit .. 3 MBvelocitytool) on the track `track`; 1 = opened
-GMTVTK_API int gmtvtk_mbgrdviz_nav_editor(int which, const char *track) {
-	return mbgrdvizNavEditor(which, {std::string(track ? track : "")}) ? 1 : 0;
-}
 #endif // GMTVTK_MBGRDVIZ
 
 #ifdef GMTVTK_MBNAVADJUST
 // EXPERIMENTAL (IGMT_WITH_MBNAVADJUST in CMakeLists.txt; Julia lists these in _LIB_OPTIONAL).
-// The navigation adjustment tool (MB-System's mbnavadjust, ported: deps/src/mbnavadjust/). Its Julia side
-// (src/mbnavadjust.jl) runs the MB-System programs upstream runs through system() and reads grids the way
-// GMT_Read_Data hands them to MB-System; both are wired the first time the tool is opened.
-//   run(command) -> exit status
-//   grid(path, idims[3] = ncols, nrows, registration, dvals[8] = wesn, inc, zmin, zmax, remark[160],
-//        data (ncols * nrows floats, north row first, NaN = no data; null = header only), n) -> 1 ok, 0 not
+// The navigation adjustment tool (MB-System's own mbnavadjust-qt: deps/src/mbnavadjust/). Its Julia side
+// (src/mbnavadjust.jl) runs the MB-System programs upstream runs through system() (mbnavadjust_invertnav.c's
+// system() is mbevq_system, CMakeLists.txt); it is wired the first time the tool is opened.
+//   run(command) -> exit status;  grid: no longer asked for (grids are MBaux's mb_read_gmt_grd)
 typedef int (*JuliaMbnaRunFn)(const char *command);
 typedef int (*JuliaMbnaGridFn)(const char *path, int *idims, double *dvals, char *remark, float *data, long long n);
 static JuliaMbnaRunFn g_juliaMbnaRun = nullptr;
-static JuliaMbnaGridFn g_juliaMbnaGrid = nullptr;
 
 GMTVTK_API void gmtvtk_set_mbnavadjust_callbacks(JuliaMbnaRunFn run, JuliaMbnaGridFn grid) {
+	(void)grid;
 	g_juliaMbnaRun = run;
-	g_juliaMbnaGrid = grid;
+}
+extern "C" int mbevq_system(const char *command) {
+	return g_juliaMbnaRun ? g_juliaMbnaRun(command) : -1;
 }
 
-static int mbnavadjustReadGrid(const char *path, struct mbna_gmtgrid *hdr, float *data) {
-	if (!g_juliaMbnaGrid || !path || !hdr)
-		return 0;
-	int idims[3] = {0, 0, 0};
-	double dvals[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-	char remark[160] = "";
-	const long long n = data ? (long long)hdr->n_columns * hdr->n_rows : 0;
-	if (g_juliaMbnaGrid(path, idims, dvals, remark, data, n) != 1)
-		return 0;
-	hdr->n_columns = idims[0];
-	hdr->n_rows = idims[1];
-	hdr->registration = idims[2];
-	for (int i = 0; i < 4; i++)
-		hdr->wesn[i] = dvals[i];
-	hdr->inc[0] = dvals[4];
-	hdr->inc[1] = dvals[5];
-	hdr->z_min = dvals[6];
-	hdr->z_max = dvals[7];
-	std::memcpy(hdr->remark, remark, sizeof(hdr->remark));
-	hdr->remark[sizeof(hdr->remark) - 1] = '\0';
-	return 1;
-}
-
-// The viewer's doors for the tool: mbgrdviz's own (the file door, the window's tracks, the line pick),
-// plus a line's pen and a group's removal through the exports every element already has.
-static MbNavAdjustHost mbnavadjustViewerHost() {
-	MbNavAdjustHost h;
-	h.base = mbeditViewerHost();
-	h.base.busyText = [](const char *text) {      // the app's ONE busy notice, named for this tool
+static MbEditHost mbnavadjustViewerHost() {
+	MbEditHost h = mbeditViewerHost();
+	h.busyText = [](const char *text) {      // the app's ONE busy notice, named for this tool
 		if (!g_progress)
 			showBusyDialog("MBnavadjust");
 		if (g_progress) {
@@ -4129,29 +3663,6 @@ static MbNavAdjustHost mbnavadjustViewerHost() {
 			QApplication::processEvents();
 		}
 	};
-	const MbGrdVizHost gv = mbgrdvizViewerHost();
-	h.alive = gv.alive;
-	h.window = gv.window;
-	h.openFile = [](const char *path, const char *title) -> void * {
-		Scene *s = static_cast<Scene *>(gmtvtk_open_empty(title && title[0] ? title : "MBnavadjust"));
-		if (!sceneAlive(s))
-			return nullptr;
-		juliaOpenFile(s, path);
-		return sceneAlive(s) ? s : nullptr;
-	};
-	h.addLine = [](void *win, const double *xyz, int npts, double r, double g, double b, double width, const char *name,
-	               const char *group) {
-		const int segoff[2] = {0, npts};
-		return mbHostAddTrack(win, xyz, npts, segoff, 1, r, g, b, width, name, group);
-	};
-	h.removeGroup = [](void *win, const char *group) { return gmtvtk_remove_overlay_group_h(win, group) == 1; };
-	h.setLineStyle = [](void *win, const char *name, double r, double g, double b, double width) {
-		return gmtvtk_set_overlay_style_h(win, name, r, g, b, width, 0, 1.0) == 1;
-	};
-	h.pickLine = gv.pickNav;
-	h.render = gv.render;
-	h.run = [](const char *command) { return g_juliaMbnaRun ? g_juliaMbnaRun(command) : -1; };
-	h.readGrid = mbnavadjustReadGrid;
 	return h;
 }
 
@@ -4159,11 +3670,11 @@ static MbNavAdjustHost mbnavadjustViewerHost() {
 // warm-up hook (nothing of it at start-up), so the first open waits for it, as mbprocess's entry does.
 static void mbnavadjustMenuOpen(QWidget *win, Scene *s) {
 	auto open = [win, s]() {
-		MbNavAdjustHost h = mbnavadjustViewerHost();
-		h.base.parkScene = sceneAlive(s) ? s : nullptr;
+		MbEditHost h = mbnavadjustViewerHost();
+		h.parkScene = sceneAlive(s) ? s : nullptr;
 		mbnavadjustOpenWindow(win, h);
 	};
-	if (g_juliaMbnaRun && g_juliaMbnaGrid) {
+	if (g_juliaMbnaRun) {
 		open();
 		return;
 	}
@@ -4172,12 +3683,12 @@ static void mbnavadjustMenuOpen(QWidget *win, Scene *s) {
 	auto tries = std::make_shared<int>(0);
 	auto step = std::make_shared<std::function<void()>>();
 	*step = [win, open, tries, step]() {
-		if (!(g_juliaMbnaRun && g_juliaMbnaGrid) && ++*tries < 200) {   // ~10 s, then say so instead of hanging
+		if (!g_juliaMbnaRun && ++*tries < 200) {   // ~10 s, then say so instead of hanging
 			QTimer::singleShot(50, win, *step);
 			return;
 		}
 		QApplication::restoreOverrideCursor();
-		if (g_juliaMbnaRun && g_juliaMbnaGrid)
+		if (g_juliaMbnaRun)
 			open();
 		else
 			QMessageBox::warning(win, "MBnavadjust", "The MBnavadjust tool's Julia side did not answer (src/mbnavadjust.jl).");
@@ -4186,55 +3697,17 @@ static void mbnavadjustMenuOpen(QWidget *win, Scene *s) {
 }
 
 // Open the tool (or raise it), from viewer window `handle` (may be null: it parks in the first one);
-// with a `project` (.nvh), opened as `mbnavadjust -I project`. 1 = open (and the project, when given).
+// with a `project` (.nvh), opened as `mbnavadjust -I project`. 1 = open.
 GMTVTK_API int gmtvtk_mbnavadjust_open(void *handle, const char *project) {
 	ensureApp();
 	Scene *s = static_cast<Scene *>(handle);
-	MbNavAdjustHost h = mbnavadjustViewerHost();
-	h.base.parkScene = sceneAlive(s) ? s : nullptr;
+	MbEditHost h = mbnavadjustViewerHost();
+	h.parkScene = sceneAlive(s) ? s : nullptr;
 	return mbnavadjustOpenWindow(sceneAlive(s) ? s->win : nullptr, h, QString::fromUtf8(project ? project : "")) ? 1 : 0;
 }
-// [open, project_open, num_files, num_surveys, num_crossings, num_crossings_analyzed, num_truecrossings,
-//  num_ties, num_globalties, inversion_status, grid_status, naverr_mode, view_list, crossing_select,
-//  tie_select, modelplot, visualization_status, list_count]
+// [open, project open, ties, inversion status, busy]
 GMTVTK_API int gmtvtk_mbnavadjust_state(int *out, int n) {
 	return out ? mbnavadjustState(out, n) : 0;
-}
-// click the button / toggle / menu entry of that object name (mbnavadjust*.ui)
-GMTVTK_API int gmtvtk_mbnavadjust_press(const char *name) {
-	return (name && mbnavadjustPress(QString::fromUtf8(name))) ? 1 : 0;
-}
-// File > New (1) / Open (2) / Import Swath Data (3) / ... as One Survey (4) / Import Reference Grid (5),
-// without the file dialog; `format` the MBIO format id of an import (0: from the file name)
-GMTVTK_API int gmtvtk_mbnavadjust_file_select(int mode, const char *path, int format) {
-	return (path && mbnavadjustFileSelect(mode, QString::fromUtf8(path), format)) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbnavadjust_list_select(int row) {
-	return mbnavadjustListSelect(row) ? 1 : 0;
-}
-// row `row` of the list into `out`; its full length, -1 past the end
-GMTVTK_API int gmtvtk_mbnavadjust_list_item(int row, char *out, int cap) {
-	const QString s = mbnavadjustListItem(row);
-	if (s.isNull())
-		return -1;
-	const QByteArray b = s.toUtf8();
-	if (out && cap > 0)
-		std::snprintf(out, size_t(cap), "%s", b.constData());
-	return int(b.size());
-}
-// canvas: 0 contours, 1 misfit, 2 z offset, 3 modelplot
-GMTVTK_API int gmtvtk_mbnavadjust_mouse(int canvas, int button, int x0, int y0, int x1, int y1) {
-	return mbnavadjustMouse(canvas, button, x0, y0, x1, y1) ? 1 : 0;
-}
-GMTVTK_API int gmtvtk_mbnavadjust_save_png(int canvas, const char *path) {
-	return (path && mbnavadjustSavePng(canvas, QString::fromUtf8(path))) ? 1 : 0;
-}
-// the message log into `out`; its full length
-GMTVTK_API int gmtvtk_mbnavadjust_messages(char *out, int cap) {
-	const QByteArray b = mbnavadjustMessages().toUtf8();
-	if (out && cap > 0)
-		std::snprintf(out, size_t(cap), "%s", b.constData());
-	return int(b.size());
 }
 GMTVTK_API int gmtvtk_mbnavadjust_close(void) {
 	return mbnavadjustClose() ? 1 : 0;

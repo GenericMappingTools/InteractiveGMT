@@ -292,6 +292,7 @@
 #ifdef GMTVTK_MBEDITVIZ                     // EXPERIMENTAL mbeditviz (IGMT_WITH_MBEDITVIZ)
 #include "mbeditviz/mbeditviz_window.h"
 #include "mbeditviz/mb3dsoundings_cloud.h"
+#include "mbeditviz/mb3dsoundings_window.h"
 #endif
 #ifdef GMTVTK_MBGRDVIZ                      // EXPERIMENTAL mbgrdviz (IGMT_WITH_MBGRDVIZ)
 #include "mbgrdviz/mbgrdviz_window.h"

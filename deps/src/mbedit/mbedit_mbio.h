@@ -1,15 +1,14 @@
 /*======================================================================================
- * mbedit_mbio.h -- the slice of MB-System's MBIO API that the mbedit port (mbedit.c) uses.
+ * mbedit_mbio.h -- the slice of MB-System's MBIO API that the viewer's MB-System tools share.
  *
  * The viewer is built WITHOUT MB-System headers or import libraries. The MBIO library itself
  * (mbio.dll / libmbio.so / libmbio.dylib) is loaded at RUN time by mbedit_mbio_open() in
- * mbedit.c, so gmtvtk loads on a machine that has no MB-System at all; only the swath editor
+ * mbedit_mbio.c, so gmtvtk loads on a machine that has no MB-System at all; only the swath editor
  * needs it.
  *
  * Everything below is copied from MB-System 5.8.3 (mb_define.h, mb_status.h, mb_process.h),
  * values and layouts unchanged. struct mb_esf_struct is SHARED MEMORY with the library (mbio
- * fills it in mb_esf_load), which is why mbedit_mbio_open() accepts only the MBIO versions it was checked against: 5.8.x,
- * and 5.7.x (5.7.7beta02, the one GMT's MB-System supplement ships; see mbedit_mbio_open).
+ * fills it in mb_esf_load), which is why mbedit_mbio_open() accepts only MB-System 5.8.x.
  *
  * The MBIO functions are reached through the table `mbedit_mbio` (filled by dlsym /
  * GetProcAddress). The #defines at the end map each MBIO name onto its table entry, so the
@@ -210,11 +209,18 @@ struct mbedit_mbio_table {
 };
 extern struct mbedit_mbio_table mbedit_mbio;
 
+/* Load the library at `path` and fill `mbedit_mbio`; 1 = done (or already was), 0 = not, with the reason in `msg`. */
+int mbedit_mbio_open(const char *path, char *msg, int msglen);
+int mbedit_mbio_loaded(void);
+const char *mbedit_mbio_version(void);
+/* another entry point of the loaded library; NULL when it has none of that name */
+void *mbedit_mbio_symbol(const char *name);
+/* A single swath file, or (format -1) every file in a datalist, handed to `add` one at a time. */
+void mbedit_parse_datalist(char *file, int form, void (*add)(void *ctx, const char *path, int format), void *ctx);
+
 #define mb_version            mbedit_mbio.version
 #define mb_defaults           mbedit_mbio.defaults
-/* 5.7.x writes an int here, 5.8.x a bool: the adapter (mbedit.c) passes what the loaded library wants */
-int mbedit_uselockfiles(int verbose, bool *uselockfiles);
-#define mb_uselockfiles       mbedit_uselockfiles
+#define mb_uselockfiles       mbedit_mbio.uselockfiles
 #define mb_read_init          mbedit_mbio.read_init
 #define mb_close              mbedit_mbio.close
 #define mb_get_all            mbedit_mbio.get_all

@@ -36188,6 +36188,7 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 			afterPopup([win, s]() {
 				MbEditHost h = mbeditViewerHost();
 				h.parkScene = sceneAlive(s) ? s : nullptr;
+				mbeditWarmup();
 				mbeditOpenWindow(win, h);
 			});
 		});
@@ -36286,14 +36287,14 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 		++n;
 #endif
 #ifdef GMTVTK_MBGRDVIZ
-		// EXPERIMENTAL "MBgrdviz": MB-System's mbgrdviz, ported onto this window (its
-		// sites, routes and navigation become this window's elements). Built only with IGMT_WITH_MBGRDVIZ.
+		// EXPERIMENTAL "MBgrdviz": MB-System's own mbgrdviz-qt, its maps libmbview's windows, parked on
+		// this window. Built only with IGMT_WITH_MBGRDVIZ.
 		mGphy->addAction("MBgrdviz", [win, s, afterPopup]() {
 			afterPopup([win, s]() {
 				if (!sceneAlive(s)) return;
 				MbGrdVizHost h = mbgrdvizViewerHost();
 				h.base.parkScene = s;
-				mbgrdvizOpenWindow(win, h, s);
+				mbgrdvizOpenWindow(win, h);
 			});
 		});
 		++n;

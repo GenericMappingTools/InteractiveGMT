@@ -1,0 +1,90 @@
+iGMT's changes to MB-System's src/mbview-qt, src/mbview and src/mbio headers (MB-System commit 550367482). This folder holds src/mbview-qt
+and the parts of src/mbview it builds from, unchanged except the diffs below; mbio/ the MB-System headers they include.
+The viewer's own: mbevq_mbio.cpp, mbevq_names.h, mbio/mbio_export.h, mbio/mbaux_export.h, mbio/mb_io.h, win32/getopt.h.
+To update: copy the files again, then apply this patch.
+
+diff --git a/src/mbio/mb_define.h b/mbio/mb_define.h
+index ee9d120..d31e275 100644
+--- a/src/mbio/mb_define.h
++++ b/mbio/mb_define.h
+@@ -56,12 +56,7 @@
+ #  undef FAR
+ #  define NEAR
+ #  define FAR
+-  /* Windows lacks SunRPC/TIRPC, so use the mb_xdr_win32 replacement */
+-#  include <mb_xdr_win32.h>
+-#else
+-#  include <rpc/rpc.h>
+-#  include <rpc/types.h>
+-#  include <rpc/xdr.h>
++  /* iGMT: no XDR here, nothing in mbeditviz/mbview reads it */
+ #endif // end _WIN32
+ 
+ /* MSVC lacks these POSIX functions and macros. MinGW-w64 has its own, so this is
+diff --git a/src/mbview-qt/mbvq_backend_gl.cc b/mbvq_backend_gl.cc
+index 9c2c022..e087ec6 100644
+--- a/src/mbview-qt/mbvq_backend_gl.cc
++++ b/mbvq_backend_gl.cc
+@@ -64,6 +64,17 @@ namespace gl_backend {
+ 
+ namespace {
+ 
++/* iGMT: the format of these views, set on each of them. The process default stays the viewer's
++   own (VTK's), as its windows share the process with these. */
++QSurfaceFormat gl_format() {
++  QSurfaceFormat format;
++  format.setVersion(2, 1);
++  format.setProfile(QSurfaceFormat::CompatibilityProfile);
++  format.setDepthBufferSize(24);
++  format.setSamples(0);
++  return format;
++}
++
+ class GlMapView final : public QOpenGLWidget {
+  public:
+   GlMapView(size_t instance, QWidget *parent);
+@@ -185,6 +196,7 @@ void draw_axes(AxesPainter *axes, int pixel_width, int pixel_height, double rati
+ }
+ 
+ GlSoundingsView::GlSoundingsView(QWidget *parent) : QOpenGLWidget(parent) {
++  setFormat(gl_format());
+   setFocusPolicy(Qt::StrongFocus);
+   soundings_view = this;
+ }
+@@ -227,6 +239,7 @@ bool GlSoundingsView::event(QEvent *qevent) {
+ }
+ 
+ GlProfileView::GlProfileView(size_t instance, QWidget *parent) : QOpenGLWidget(parent), instance_(instance) {
++  setFormat(gl_format());
+   profile_views[instance_] = this;
+ }
+ 
+@@ -258,6 +271,7 @@ void GlProfileView::paintGL() {
+ }
+ 
+ GlMapView::GlMapView(size_t instance, QWidget *parent) : QOpenGLWidget(parent), instance_(instance) {
++  setFormat(gl_format());
+   setFocusPolicy(Qt::StrongFocus);
+   views[instance_] = this;
+ }
+@@ -360,18 +374,8 @@ bool defer_draw(int view, size_t instance, int rez) {
+ }  // namespace
+ 
+ void configure() {
+-  QSurfaceFormat format;
+-  format.setVersion(2, 1);
+-  format.setProfile(QSurfaceFormat::CompatibilityProfile);
+-  format.setDepthBufferSize(24);
+-  format.setSamples(0);
+-  QSurfaceFormat::setDefaultFormat(format);
+-  /* A map moved into a dock, or floated, gets a new top-level window. Without
+-     sharing, Qt then replaces its context and the contour display lists are lost. */
+-  QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+-#ifdef _WIN32
+-  QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
+-#endif
++  /* iGMT: nothing process-wide. The format is each view's (gl_format), and the viewer's
++     QApplication exists before this runs, too late for the attributes. */
+ }
+ 
+ void install() {

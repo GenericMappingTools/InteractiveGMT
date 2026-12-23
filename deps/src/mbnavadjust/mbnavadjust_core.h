@@ -37,14 +37,22 @@
 
 #ifndef MBNAVADJUST_CORE_H_
 #define MBNAVADJUST_CORE_H_
+#include "mbnavadjust_export.h"
 
+#ifndef MB_DEFINE_DEF
+#include "mb_define.h"
+#endif
+
+#ifndef MB_YES
+#include "mb_status.h"
+#endif
 
 #include "mbnavadjust_io.h"
 
 #ifdef MBNAVADJUST_CORE_DECLARE_GLOBALS
-#define MBNAVADJUST_CORE_EXTERNAL
+#define MBNAVADJUST_CORE_EXTERNAL MBNAVADJUST_API
 #else
-#define MBNAVADJUST_CORE_EXTERNAL extern
+#define MBNAVADJUST_CORE_EXTERNAL extern MBNAVADJUST_API
 #endif
 
 /* swath bathymetry raw data structures - shared between the crossing-load
@@ -262,15 +270,15 @@ MBNAVADJUST_CORE_EXTERNAL int mbna_reset_crossings;
 
 /* GUI-free crossing-analysis / autopick functions, shared by mbnavadjust
     and mbnavadjustmerge, implemented in mbnavadjust_autopick.c */
-int mbnavadjust_naverr_snavpoints(int ix, int iy);
-int mbnavadjust_naverr_addtie(void);
-int mbnavadjust_crossing_load(void);
-int mbnavadjust_crossing_unload(void);
-int mbnavadjust_crossing_replot(void);
-int mbnavadjust_referenceplussection_unload(void);
-int mbnavadjust_get_misfit(void);
-int mbnavadjust_get_misfitxy(void);
-void mbnavadjust_naverr_scale(void);
+MBNAVADJUST_API int mbnavadjust_naverr_snavpoints(int ix, int iy);
+MBNAVADJUST_API int mbnavadjust_naverr_addtie(void);
+MBNAVADJUST_API int mbnavadjust_crossing_load(void);
+MBNAVADJUST_API int mbnavadjust_crossing_unload(void);
+MBNAVADJUST_API int mbnavadjust_crossing_replot(void);
+MBNAVADJUST_API int mbnavadjust_referenceplussection_unload(void);
+MBNAVADJUST_API int mbnavadjust_get_misfit(void);
+MBNAVADJUST_API int mbnavadjust_get_misfitxy(void);
+MBNAVADJUST_API void mbnavadjust_naverr_scale(void);
 MBNAVADJUST_API int mbnavadjust_autopick(int verbose, struct mbna_project *project_ptr, int crossing_type, int scope_mode,
                          int survey_select, int survey_select1, int survey_select2,
                          int file_select, int section_select,

@@ -1,0 +1,22 @@
+iGMT's changes to MB-System's src/mbgrdviz-qt and src/mbgrdviz (MB-System commit 550367482). Every other file of this folder is MB-System's,
+unchanged, except the viewer's own: mbgrdviz_window.*. libmbview is ../mbview/ (its own igmt.patch).
+To update: copy the files again, then apply this patch.
+
+diff --git a/src/mbgrdviz-qt/mbgrdviz_qt_controller.cc b/mbgrdviz_qt_controller.cc
+index b203fdc..fd53f65 100644
+--- a/src/mbgrdviz-qt/mbgrdviz_qt_controller.cc
++++ b/mbgrdviz_qt_controller.cc
+@@ -168,9 +168,11 @@ QString Controller::findTool(const QString &tool, const QString &directory) {
+ }
+ 
+ bool Controller::prepareToClose() {
+-  /* as the Motif Quit: close the mbview windows */
++  /* as the Motif Quit: close the mbview windows -- iGMT: its own ones, mbeditviz shares the library */
+   int error = MB_ERROR_NO_ERROR;
+-  mbview_quit(mbgrdviz_verbose, &error);
++  for (size_t i = 0; i < MBV_MAX_WINDOWS; i++)
++    if (mbgrdviz_mbview_id[i])
++      mbview_destroy(mbgrdviz_verbose, i, true, &error);
+   followMaps();
+   return true;
+ }

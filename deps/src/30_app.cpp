@@ -2765,6 +2765,10 @@ static QWidget *mbAddPane(void *scene, QWidget *content, const char *title, std:
 static void mbOpenCubeOnCloud(void *scene, const char *name, bool filter);   // 70_window.cpp
 static void mbOpenGridOnCloud(void *scene, const char *name);                 // 70_window.cpp
 static void mbResiduesOnCloud(void *scene);                                     // 70_window.cpp
+// MB-System's GMT modules, grids and the viewer's other tools, for the swath editor (90_c_api.cpp)
+static bool mbHostRunModule(const QString &module, const QStringList &args, QString &output);
+static bool mbHostOpenTool(QWidget *parent, void *scene, const QString &tool, const QString &path, int format, long ping);
+static void mbeditWarmup();
 static MbEditHost mbeditViewerHost() {
 	MbEditHost h;
 	h.uiDir = gmtvtkUiDir();
@@ -2806,6 +2810,8 @@ static MbEditHost mbeditViewerHost() {
 	h.openCubeOnCloud = mbOpenCubeOnCloud;
 	h.openGridOnCloud = mbOpenGridOnCloud;
 	h.residuesOnCloud = mbResiduesOnCloud;
+	h.runModule = mbHostRunModule;
+	h.openTool = mbHostOpenTool;
 	h.cloudSelection = [](void *scene, int *ids, int cap) -> int {
 		Scene *s = static_cast<Scene *>(scene);
 		if (!sceneAlive(s))

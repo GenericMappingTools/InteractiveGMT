@@ -194,87 +194,145 @@ set(SAT_CODE_SRC
 # commenting it out would leave it on. It also switches itself off when src/mbedit/ is absent.
 set(IGMT_WITH_MBEDIT ON)
 
-# src/mbedit/ keeps the editor apart from the viewer's code: mbedit.c is the engine (plain C,
-# like mbgrid.c) and mbedit_window.cpp its Qt window, both their own translation units; the
-# viewer reaches the editor only through mbedit_window.h. MB-System's MBIO library is NOT
-# linked: mbedit.c loads it at run time, so nothing here needs MB-System to build.
+# src/mbedit/ keeps the editor apart from the viewer's code: mbe_core/_canvas/_panels/_editor are
+# MB-System's own mbedit-qt with igmt.patch applied, mbedit_window.cpp the window around them; the
+# viewer reaches the editor only through mbedit_window.h. MB-System's MBIO library is NOT linked:
+# mbedit_mbio.c loads it at run time for every MB-System tool, so nothing here needs MB-System to build.
 set(MBEDIT_SRC)
-if(IGMT_WITH_MBEDIT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbedit/mbedit.c")
-  set(MBEDIT_SRC src/mbedit/mbedit.c src/mbedit/mbedit_window.cpp)
+if(IGMT_WITH_MBEDIT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbedit/mbe_editor.cc")
+  set(MBE_SRC src/mbedit/mbe_core.cc src/mbedit/mbe_canvas.cc src/mbedit/mbe_panels.cc src/mbedit/mbe_editor.cc)
+  # moc runs only on the headers of MB-System's own Qt tools, the ones with Q_OBJECT classes
+  qt_wrap_cpp(MBE_MOC src/mbedit/mbe_canvas.h src/mbedit/mbe_panels.h src/mbedit/mbe_editor.h)
+  set(MBEDIT_SRC src/mbedit/mbedit_mbio.c ${MBE_SRC} ${MBE_MOC} src/mbedit/mbe_mbio.cpp src/mbedit/mbedit_window.cpp)
+  # MB-System's mb_*.h names, answered by the run-time MBIO table
+  set_source_files_properties(${MBE_SRC} ${MBE_MOC} src/mbedit/mbedit_window.cpp PROPERTIES
+                              INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/mbedit/mbio_shim")
   add_compile_definitions(GMTVTK_MBEDIT)
   if(MSVC)
-    # the engine keeps mbedit_prog.c's own sprintf/strcpy, line for line
-    set_source_files_properties(src/mbedit/mbedit.c PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(${MBE_SRC} src/mbedit/mbe_mbio.cpp src/mbedit/mbedit_mbio.c src/mbedit/mbedit_window.cpp
+                                PROPERTIES COMPILE_DEFINITIONS "_CRT_SECURE_NO_WARNINGS;_USE_MATH_DEFINES;NOMINMAX")
   endif()
   message(STATUS "gmtvtk: building the EXPERIMENTAL swath editor (src/mbedit/)")
 endif()
 
-# EXPERIMENTAL -- the water sound velocity profile editor (MB-System's mbvelocitytool, ported), in
-# src/mbvelocitytool/. ON/OFF with this ONE line, like the swath editor above (Tools menu entry and
+# EXPERIMENTAL -- the water sound velocity profile editor (MB-System's own mbvelocitytool-qt), in
+# src/mbvelocitytool/ (mbvt_core/_plots/_widget are MB-System's files with igmt.patch applied). ON/OFF with this ONE line, like the swath editor above (Tools menu entry and
 # gmtvtk_mbvelocity_* exports sit behind #ifdef GMTVTK_MBVELOCITY). It reads swath files through
 # the swath editor's run-time MBIO loader, so it is built only when the editor is.
 set(IGMT_WITH_MBVELOCITYTOOL ON)
 
 set(MBVELOCITY_SRC)
-if(IGMT_WITH_MBVELOCITYTOOL AND MBEDIT_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbvelocitytool/mbvelocity.c")
-  set(MBVELOCITY_SRC src/mbvelocitytool/mbvelocity.c src/mbvelocitytool/mbvelocity_window.cpp)
+if(IGMT_WITH_MBVELOCITYTOOL AND MBEDIT_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbvelocitytool/mbvt_widget.cc")
+  set(MBVT_SRC src/mbvelocitytool/mbvt_core.cc src/mbvelocitytool/mbvt_plots.cc src/mbvelocitytool/mbvt_widget.cc)
+  # moc: these two headers only
+  qt_wrap_cpp(MBVT_MOC src/mbvelocitytool/mbvt_plots.h src/mbvelocitytool/mbvt_widget.h)
+  set(MBVELOCITY_SRC ${MBVT_SRC} ${MBVT_MOC} src/mbvelocitytool/mbvt_mbio.cpp src/mbvelocitytool/mbvelocity_window.cpp)
+  # MB-System's mb_*.h names, answered by the run-time MBIO table
+  set_source_files_properties(${MBVT_SRC} PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/mbvelocitytool/mbio_shim")
   add_compile_definitions(GMTVTK_MBVELOCITY)
   if(MSVC)
-    # the engine keeps mbvelocity_prog.c's own sprintf/strcpy, line for line
-    set_source_files_properties(src/mbvelocitytool/mbvelocity.c PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
+    set_source_files_properties(${MBVT_SRC} src/mbvelocitytool/mbvt_mbio.cpp PROPERTIES
+                                COMPILE_DEFINITIONS "_CRT_SECURE_NO_WARNINGS;_USE_MATH_DEFINES;NOMINMAX")
   endif()
   message(STATUS "gmtvtk: building the EXPERIMENTAL sound velocity tool (src/mbvelocitytool/)")
 endif()
 
-# EXPERIMENTAL -- the interactive navigation editor (MB-System's mbnavedit, ported), in src/mbnavedit/.
-# ON/OFF with this ONE line, like the swath editor above (Geophysics > MB-System entry and
-# gmtvtk_mbnavedit_* exports sit behind #ifdef GMTVTK_MBNAVEDIT). It reads swath files through the
-# swath editor's run-time MBIO loader, so it is built only when the editor is.
-set(IGMT_WITH_MBNAVEDIT ON)
-
-set(MBNAVEDIT_SRC)
-if(IGMT_WITH_MBNAVEDIT AND MBEDIT_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbnavedit/mbnavedit.c")
-  set(MBNAVEDIT_SRC src/mbnavedit/mbnavedit.c src/mbnavedit/mbnavedit_window.cpp)
-  add_compile_definitions(GMTVTK_MBNAVEDIT)
-  if(MSVC)
-    # the engine keeps mbnavedit_prog.c's own sprintf/strcpy, line for line
-    set_source_files_properties(src/mbnavedit/mbnavedit.c PROPERTIES COMPILE_DEFINITIONS "_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS")
-  endif()
-  message(STATUS "gmtvtk: building the EXPERIMENTAL navigation editor (src/mbnavedit/)")
-endif()
-
-# EXPERIMENTAL -- the geographic bathymetry editor and patch test tool (MB-System's mbeditviz, ported),
+# EXPERIMENTAL -- the geographic bathymetry editor and patch test tool (MB-System's own mbeditviz-qt),
 # in src/mbeditviz/. ON/OFF with this ONE line (Tools menu entry and gmtvtk_mbeditviz_* exports sit
 # behind #ifdef GMTVTK_MBEDITVIZ). Like the sound velocity tool it reads swath files through the swath
 # editor's run-time MBIO loader, so it is built only when the editor is.
 set(IGMT_WITH_MBEDITVIZ ON)
 
+# src/mbview/ is MB-System's src/mbview-qt with the parts of src/mbview it builds from (its legacy OpenGL
+# drawing), shared by mbeditviz and mbgrdviz; its mbio/ the MB-System headers they include. Both tools'
+# folders hold MB-System's own sources (src/mbeditviz-qt + src/mbeditviz, src/mbgrdviz-qt + src/mbgrdviz),
+# each folder with an igmt.patch of what was changed. mbevq_names.h is force-included into all of them: it
+# turns their MBIO and MBaux calls into the forwarders of mbevq_mbio.cpp (the libraries are loaded at run
+# time). mbeditviz's mb3dsoundings_window/_cloud are the viewer's own (the VTK 3D soundings pane of a swath
+# cloud), on the same engine.
 set(MBEDITVIZ_SRC)
-if(IGMT_WITH_MBEDITVIZ AND MBEDIT_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbeditviz/mbeditviz.c")
-  set(MBEDITVIZ_SRC src/mbeditviz/mbeditviz.c src/mbeditviz/mbeditviz_window.cpp src/mbeditviz/mb3dsoundings_window.cpp src/mbeditviz/mb3dsoundings_cloud.cpp)
-  add_compile_definitions(GMTVTK_MBEDITVIZ)
+if(IGMT_WITH_MBEDITVIZ AND MBEDIT_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbeditviz/mbeditviz_prog.c")
+  set(_mbv src/mbview)
+  set(_mbev src/mbeditviz)
+  set(MBVQ_C ${_mbv}/mbview_plot.c ${_mbv}/mbview_process.c ${_mbv}/mbview_primary.c ${_mbv}/mbview_secondary.c
+      ${_mbv}/mbview_pick.c ${_mbv}/mbview_nav.c ${_mbv}/mbview_route.c ${_mbv}/mbview_site.c ${_mbv}/mbview_vector.c
+      ${_mbv}/mbview_gispoint.c ${_mbv}/mbview_polygon.c ${_mbv}/mbview_polyline.c ${_mbv}/mbview_profile.c
+      ${_mbv}/mbv_core.c ${_mbv}/mbv_lists_core.c ${_mbv}/mbv_gislist_core.c ${_mbv}/mbv_soundings_core.c
+      ${_mbv}/mbv_globals.c ${_mbv}/mbv_render.c ${_mbv}/mbv_camera.c ${_mbv}/mbv_marks.c ${_mbv}/mbv_draw.c
+      ${_mbv}/mbvq_core.c ${_mbv}/mbvq_pick_cpu.c ${_mbv}/mbvq_render_core.c
+      ${_mbev}/mbeditviz_core.c ${_mbev}/mbeditviz_prog.c ${_mbev}/mbeditviz_qt_ui.c)
+  set(MBVQ_CXX ${_mbv}/mbvq_choice.cc ${_mbv}/mbvq_axes.cc ${_mbv}/mbvq_dialogs.cc ${_mbv}/mbvq_backend_null.cc
+      ${_mbv}/mbvq_backend_gl.cc ${_mbv}/mbvq_input.cc ${_mbv}/mbvq_lists.cc ${_mbv}/mbvq_profile.cc
+      ${_mbv}/mbvq_soundings.cc ${_mbv}/mbvq_ui.cc ${_mbv}/mbvq_window.cc ${_mbv}/mbevq_mbio.cpp
+      ${_mbev}/mbeditviz_qt_controller.cc ${_mbev}/mbeditviz_qt_dialogs.cc ${_mbev}/mbeditviz_qt_filelist.cc
+      ${_mbev}/mbeditviz_qt_window.cc ${_mbev}/mbeditviz_window.cpp ${_mbev}/mb3dsoundings_window.cpp
+      ${_mbev}/mb3dsoundings_cloud.cpp)
+  qt_wrap_cpp(MBVQ_MOC ${_mbev}/mbeditviz_qt_controller.h ${_mbev}/mbeditviz_qt_window.h
+              ${_mbv}/mbvq_soundings.h ${_mbv}/mbvq_window.h)
+  set(MBEDITVIZ_SRC ${MBVQ_C} ${MBVQ_CXX} ${MBVQ_MOC})
+  set(MBV_INC "${CMAKE_CURRENT_SOURCE_DIR}/${_mbv};${CMAKE_CURRENT_SOURCE_DIR}/${_mbv}/mbio")
+  set(MBV_DEF "MBVIEW_NO_MOTIF;MBVQ_HAVE_GL;CMAKE_BUILD_SYSTEM;_USE_MATH_DEFINES")
   if(MSVC)
-    # the engine keeps mbeditviz_prog.c's own sprintf/strcpy/strdup, line for line
-    set_source_files_properties(src/mbeditviz/mbeditviz.c PROPERTIES COMPILE_DEFINITIONS "_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS")
+    list(APPEND MBV_DEF _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS NOMINMAX)
+    list(APPEND MBV_INC "${CMAKE_CURRENT_SOURCE_DIR}/${_mbv}/win32")   # getopt.h
+    set(MBV_FI "/FI${CMAKE_CURRENT_SOURCE_DIR}/${_mbv}/mbevq_names.h")
+  else()
+    set(MBV_FI "-include;${CMAKE_CURRENT_SOURCE_DIR}/${_mbv}/mbevq_names.h")
   endif()
-  message(STATUS "gmtvtk: building the EXPERIMENTAL mbeditviz (src/mbeditviz/)")
+  if(APPLE)
+    list(APPEND MBV_DEF GL_SILENCE_DEPRECATION)
+  endif()
+  set_source_files_properties(${MBEDITVIZ_SRC} PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/${_mbev};${MBV_INC}"
+                              COMPILE_DEFINITIONS "${MBV_DEF}" COMPILE_OPTIONS "${MBV_FI}")
+  set_source_files_properties(${MBVQ_CXX} ${MBVQ_MOC} PROPERTIES CXX_STANDARD 17)
+  find_package(Qt6 REQUIRED COMPONENTS OpenGL OpenGLWidgets)
+  find_package(OpenGL REQUIRED)
+  if(APPLE)
+    set(MBEDITVIZ_LIBS Qt6::OpenGL Qt6::OpenGLWidgets ${OPENGL_LIBRARIES})
+  else()
+    set(MBEDITVIZ_LIBS Qt6::OpenGL Qt6::OpenGLWidgets OpenGL::GL OpenGL::GLU)
+  endif()
+  add_compile_definitions(GMTVTK_MBEDITVIZ)
+  message(STATUS "gmtvtk: building the EXPERIMENTAL mbeditviz (src/mbeditviz/, MB-System's mbeditviz-qt)")
 endif()
 
-# EXPERIMENTAL -- the survey planning and display tool (MB-System's mbgrdviz, ported onto this viewer's
-# windows), in src/mbgrdviz/. ON/OFF with this ONE line (Tools menu entry and gmtvtk_mbgrdviz_* exports
-# sit behind #ifdef GMTVTK_MBGRDVIZ). It reads swath files through the swath editor's run-time MBIO
-# loader and launches the ported editors, so it is built only with mbedit, mbeditviz and mbvelocitytool.
+# EXPERIMENTAL -- the survey planning and display tool (MB-System's own mbgrdviz-qt), in src/mbgrdviz/, on
+# the libmbview of src/mbview/. ON/OFF with this ONE line (Tools menu entry and gmtvtk_mbgrdviz_* exports
+# sit behind #ifdef GMTVTK_MBGRDVIZ). It reads swath files through the swath editor's run-time MBIO loader
+# and launches the viewer's editors, so it is built only with mbedit, mbeditviz and mbvelocitytool.
 set(IGMT_WITH_MBGRDVIZ ON)
 
 set(MBGRDVIZ_SRC)
-if(IGMT_WITH_MBGRDVIZ AND MBEDIT_SRC AND MBEDITVIZ_SRC AND MBVELOCITY_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbgrdviz/mbgrdviz.c")
-  set(MBGRDVIZ_SRC src/mbgrdviz/mbgrdviz.c src/mbgrdviz/mbgrdviz_mbview.c src/mbgrdviz/mbgrdviz_window.cpp)
+if(IGMT_WITH_MBGRDVIZ AND MBEDIT_SRC AND MBEDITVIZ_SRC AND MBVELOCITY_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbgrdviz/mbgrdviz_core.c")
+  set(_mbgv src/mbgrdviz)
+  set(MBGV_CXX ${_mbgv}/mbgrdviz_qt_controller.cc ${_mbgv}/mbgrdviz_qt_dialogs.cc ${_mbgv}/mbgrdviz_qt_window.cc
+      ${_mbgv}/mbgrdviz_window.cpp)
+  qt_wrap_cpp(MBGV_MOC ${_mbgv}/mbgrdviz_qt_controller.h ${_mbgv}/mbgrdviz_qt_window.h)
+  set(MBGRDVIZ_SRC ${_mbgv}/mbgrdviz_core.c ${_mbgv}/mbgrdviz_qt_ui.c ${MBGV_CXX} ${MBGV_MOC})
+  set_source_files_properties(${MBGRDVIZ_SRC} PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/${_mbgv};${MBV_INC}"
+                              COMPILE_DEFINITIONS "${MBV_DEF}" COMPILE_OPTIONS "${MBV_FI}")
+  set_source_files_properties(${MBGV_CXX} ${MBGV_MOC} PROPERTIES CXX_STANDARD 17)
   add_compile_definitions(GMTVTK_MBGRDVIZ)
-  if(MSVC)
-    # mbgrdviz_callbacks.c's and libmbview's own sprintf/strcpy, line for line
-    set_source_files_properties(src/mbgrdviz/mbgrdviz.c src/mbgrdviz/mbgrdviz_mbview.c PROPERTIES COMPILE_DEFINITIONS "_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS")
-  endif()
-  message(STATUS "gmtvtk: building the EXPERIMENTAL mbgrdviz (src/mbgrdviz/)")
+  message(STATUS "gmtvtk: building the EXPERIMENTAL mbgrdviz (src/mbgrdviz/, MB-System's mbgrdviz-qt)")
+endif()
+
+# EXPERIMENTAL -- the interactive navigation editor (MB-System's own mbnavedit-qt), in src/mbnavedit/.
+# ON/OFF with this ONE line (Geophysics > MB-System entry and gmtvtk_mbnavedit_* exports sit behind
+# #ifdef GMTVTK_MBNAVEDIT). It reads swath files through the swath editor's run-time MBIO loader, its MBIO
+# calls renamed onto the forwarders of src/mbview/mbevq_mbio.cpp, so it is built only with mbeditviz.
+set(IGMT_WITH_MBNAVEDIT ON)
+
+set(MBNAVEDIT_SRC)
+if(IGMT_WITH_MBNAVEDIT AND MBEDITVIZ_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbnavedit/mbne_core.cc")
+  set(_mbne src/mbnavedit)
+  set(MBNE_CXX ${_mbne}/mbne_core.cc ${_mbne}/mbne_canvas.cc ${_mbne}/mbne_panels.cc ${_mbne}/mbne_widget.cc
+      ${_mbne}/mbne_window.cc ${_mbne}/mbnavedit_window.cpp)
+  qt_wrap_cpp(MBNE_MOC ${_mbne}/mbne_canvas.h ${_mbne}/mbne_panels.h ${_mbne}/mbne_widget.h ${_mbne}/mbne_window.h)
+  set(MBNAVEDIT_SRC ${MBNE_CXX} ${MBNE_MOC})
+  set_source_files_properties(${MBNAVEDIT_SRC} PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/${_mbne};${MBV_INC}"
+                              COMPILE_DEFINITIONS "${MBV_DEF}" COMPILE_OPTIONS "${MBV_FI}" CXX_STANDARD 17)
+  add_compile_definitions(GMTVTK_MBNAVEDIT)
+  message(STATUS "gmtvtk: building the EXPERIMENTAL navigation editor (src/mbnavedit/, MB-System's mbnavedit-qt)")
 endif()
 
 # EXPERIMENTAL -- the point cloud editor (MB-System's pointCloudEditor, ported into a window of its own), in
@@ -335,27 +393,32 @@ if(OpenMP_C_FOUND AND NOT MSVC)
   set(NSWING_LIBS ${OpenMP_C_LIBRARIES})   # MSVC's /openmp pulls in vcomp by itself
 endif()
 
-# EXPERIMENTAL -- the navigation adjustment tool (MB-System's mbnavadjust, ported), in src/mbnavadjust/.
-# ON/OFF with this ONE line (Geophysics > MB-System entry and gmtvtk_mbnavadjust_* exports sit behind
-# #ifdef GMTVTK_MBNAVADJUST). MB-System's GUI-free core (mbnavadjust_io/_autopick/_invertnav.c) is
-# carried as it is; the engine and the Motif callbacks are plain C on a by-name widget bridge whose other
-# side is the Qt window. Like mbnavedit it reads swath files through the swath editor's run-time MBIO
-# loader, so it is built only when the editor is, and its visualization uses mbgrdviz's doors into a viewer
-# window (the file door, the tracks, the line pick), so only with mbgrdviz too.
+# EXPERIMENTAL -- the navigation adjustment tool (MB-System's own mbnavadjust-qt), in src/mbnavadjust/, on
+# the libmbview of src/mbview/. ON/OFF with this ONE line (Geophysics > MB-System entry and
+# gmtvtk_mbnavadjust_* exports sit behind #ifdef GMTVTK_MBNAVADJUST). Its MBIO and MBaux calls are renamed
+# onto the forwarders of src/mbview/mbevq_mbio.cpp, and the system() of mbnavadjust_invertnav.c onto the
+# host's run callback (mbevq_system, 90_c_api.cpp), so it is built only with mbeditviz. x11/ is
+# mbnavadjust-qt's own X11/Intrinsic.h stand-in, for mbnavadjust_prog.c (compiled by mbnaq_prog.c).
 set(IGMT_WITH_MBNAVADJUST ON)
 
 set(MBNAVADJUST_SRC)
-if(IGMT_WITH_MBNAVADJUST AND MBEDIT_SRC AND MBGRDVIZ_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbnavadjust/mbnavadjust.c")
-  set(MBNAVADJUST_C src/mbnavadjust/mbnavadjust_io.c src/mbnavadjust/mbnavadjust_autopick.c
-      src/mbnavadjust/mbnavadjust_invertnav.c src/mbnavadjust/mbnavadjust.c src/mbnavadjust/mbnavadjust_callbacks.c
-      src/mbnavadjust/mbna_aux.c src/mbnavadjust/mbna_grid.c src/mbnavadjust/mbna_mbio.c src/mbnavadjust/mbna_motif.c)
-  set(MBNAVADJUST_SRC ${MBNAVADJUST_C} src/mbnavadjust/mbnavadjust_window.cpp)
+if(IGMT_WITH_MBNAVADJUST AND MBEDITVIZ_SRC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/mbnavadjust/mbnaq_core.cc")
+  set(_mbna src/mbnavadjust)
+  set(MBNA_C ${_mbna}/mbnavadjust_io.c ${_mbna}/mbnavadjust_autopick.c ${_mbna}/mbnavadjust_invertnav.c
+      ${_mbna}/mbnaq_prog.c)
+  set(MBNA_CXX ${_mbna}/mbnaq_bridge.cc ${_mbna}/mbnaq_core.cc ${_mbna}/mbnaq_plots.cc ${_mbna}/mbnaq_views.cc
+      ${_mbna}/mbnaq_controller.cc ${_mbna}/mbnaq_terminal.cc ${_mbna}/mbnaq_widgets.cc ${_mbna}/NavAdjustWindow.cc
+      ${_mbna}/mbnavadjust_window.cpp)
+  qt_wrap_cpp(MBNA_MOC ${_mbna}/mbnaq_plots.h ${_mbna}/mbnaq_controller.h
+              ${_mbna}/mbnaq_terminal.h ${_mbna}/mbnaq_widgets.h ${_mbna}/NavAdjustWindow.h)
+  set(MBNAVADJUST_SRC ${MBNA_C} ${MBNA_CXX} ${MBNA_MOC})
+  set_source_files_properties(${MBNAVADJUST_SRC} PROPERTIES
+                              INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/${_mbna}/x11;${CMAKE_CURRENT_SOURCE_DIR}/${_mbna};${MBV_INC}"
+                              COMPILE_DEFINITIONS "${MBV_DEF};MBNAVADJUST_STATIC" COMPILE_OPTIONS "${MBV_FI}")
+  set_source_files_properties(${_mbna}/mbnavadjust_invertnav.c PROPERTIES COMPILE_DEFINITIONS "${MBV_DEF};MBNAVADJUST_STATIC;system=mbevq_system")
+  set_source_files_properties(${MBNA_CXX} ${MBNA_MOC} PROPERTIES CXX_STANDARD 17)
   add_compile_definitions(GMTVTK_MBNAVADJUST)
-  if(MSVC)
-    # MB-System's own sprintf/strcpy/sscanf, line for line
-    set_source_files_properties(${MBNAVADJUST_C} PROPERTIES COMPILE_DEFINITIONS "_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS")
-  endif()
-  message(STATUS "gmtvtk: building the EXPERIMENTAL navigation adjustment tool (src/mbnavadjust/)")
+  message(STATUS "gmtvtk: building the EXPERIMENTAL navigation adjustment tool (src/mbnavadjust/, MB-System's mbnavadjust-qt)")
 endif()
 
 set(GMTVTK_SRC src/gmtvtk.cpp src/crashreport.cpp src/mbgrid.c ${CUBE_SRC} ${NSWING_SRC} src/satellite.cpp ${SAT_CODE_SRC} ${MBEDIT_SRC} ${MBVELOCITY_SRC} ${MBNAVEDIT_SRC} ${MBEDITVIZ_SRC} ${MBGRDVIZ_SRC} ${PCE_SRC} ${WCDVIEWER_SRC} ${MBNAVADJUST_SRC})
@@ -382,7 +445,7 @@ endif()
 
 # Shared library — the Julia/host bridge (C API: gmtvtk_view_grid / gmtvtk_view_demo / ...).
 add_library(gmtvtk SHARED ${GMTVTK_SRC})
-target_link_libraries(gmtvtk PRIVATE Qt6::Widgets Qt6::UiTools TBB::tbb ${VTK_LIBRARIES} ${CMAKE_DL_LIBS} ${NSWING_LIBS})
+target_link_libraries(gmtvtk PRIVATE Qt6::Widgets Qt6::UiTools TBB::tbb ${VTK_LIBRARIES} ${CMAKE_DL_LIBS} ${NSWING_LIBS} ${MBEDITVIZ_LIBS})
 vtk_module_autoinit(TARGETS gmtvtk MODULES ${VTK_LIBRARIES})
 if(MSVC)
   # Loaded from a NETWORK share (a lab installs the depot on the students' roaming profile), an image is
@@ -459,7 +522,7 @@ if(WIN32)
   # a native crash in the GUI tier prints its whole stack (own TU: it needs <windows.h>)
   target_sources(gmtvtk_test PRIVATE src/test_crashstack.cpp)
 endif()
-target_link_libraries(gmtvtk_test PRIVATE Qt6::Widgets Qt6::UiTools TBB::tbb ${VTK_LIBRARIES} ${CMAKE_DL_LIBS} ${NSWING_LIBS})
+target_link_libraries(gmtvtk_test PRIVATE Qt6::Widgets Qt6::UiTools TBB::tbb ${VTK_LIBRARIES} ${CMAKE_DL_LIBS} ${NSWING_LIBS} ${MBEDITVIZ_LIBS})
 vtk_module_autoinit(TARGETS gmtvtk_test MODULES ${VTK_LIBRARIES})
 
 # ELF ONLY, and it is what makes this library usable at all on Linux.

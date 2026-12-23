@@ -169,6 +169,20 @@ function _mbp_process(d::Dict{String,String})::Tuple{Bool,String}
 	return true, (isempty(txt) ? "mbprocess: nothing reported." : txt)
 end
 
+# Any module of the MB-System supplement, its options in arg.001, arg.002, ... (the swath editor's mbclean,
+# mbhistory and mbprocess). A value with a space is quoted: -Ivalue, --name=value.
+function _mbp_run_module(d::Dict{String,String})::Tuple{Bool,String}
+	mod = get(d, "module", "")
+	args = [d[k] for k in sort!([k for k in keys(d) if startswith(k, "arg.")])]
+	for (i, a) in enumerate(args)
+		(occursin(' ', a) && !occursin('"', a)) || continue
+		m = match(r"^(--[^=]+=|-.)(.*)$"s, a)
+		args[i] = m === nothing ? "\"$a\"" : string(m[1], '"', m[2], '"')
+	end
+	st, txt = _mbp_module(mod, args)
+	return st == 0, (st == 0 || !isempty(txt)) ? txt : "$mod failed (GMT status $st)."
+end
+
 _mbp_kv(s::String)::Dict{String,String} =
 	Dict{String,String}(String(strip(k)) => String(v) for (k, v) in
 	                    (split(l, '='; limit = 2) for l in split(s, '\n') if occursin('=', l)))
@@ -183,6 +197,7 @@ function _mbp_request(d::Dict{String,String})::Tuple{Bool,String}
 	what == "par"     && return true, _mbp_par_info(get(d, "file", ""))
 	what == "setpar"  && return _mbp_setpar(d)
 	what == "process" && return _mbp_process(d)
+	what == "module"  && return _mbp_run_module(d)
 	error("mbprocess: unknown request \"$what\"")
 end
 
