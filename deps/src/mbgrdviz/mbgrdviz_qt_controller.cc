@@ -135,6 +135,8 @@ size_t Controller::openPrimary(const QString &path) {
   std::vector<bool> before(mbgrdviz_mbview_id, mbgrdviz_mbview_id + MBV_MAX_WINDOWS);
   QByteArray file = QFile::encodeName(path);
   do_mbgrdviz_openprimary(path.isEmpty() ? nullptr : file.data());
+  if (!path.isEmpty())
+    directory_ = QFileInfo(path).absolutePath();   // iGMT: saves are offered beside the grid
   for (size_t i = 0; i < MBV_MAX_WINDOWS; i++)
     if (mbgrdviz_mbview_id[i] && !before[i])
       return i;

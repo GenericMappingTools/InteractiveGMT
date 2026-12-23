@@ -87,3 +87,44 @@
 		end
 	end
 end
+
+# Parameter files of older Windows builds name the edit save file by a path the system resolves against the
+# current folder. Whatever the .par says, the edits go beside the swath file, and nothing into the folder
+# iGMT runs from.
+@testitem "mbedit: a bad edit save path in the .par never sends the edits to the current folder" tags=[:gui] begin
+	IG = InteractiveGMT
+	src = get(ENV, "INTERACTIVEGMT_MBEDIT_TESTFILE",
+	          raw"C:\progs_cygw\MB-System_take2\test\utilities\testdata\mb11\TN136HS.309.snipped.mb11")
+	mbio = get(ENV, "INTERACTIVEGMT_MBIO", "")
+	if !isdefined(IG, :mbedit) || !haskey(IG._LIB_FNS, :gmtvtk_mbedit_open)
+		@test_skip "the experimental swath editor is not built into this library / package"
+	elseif isempty(mbio) || !isfile(src)
+		@test_skip "MB-System MBIO library (INTERACTIVEGMT_MBIO) or the mb11 test file not available"
+	else
+		name = basename(src)
+		drive = first(splitdrive(pwd()))
+		mktempdir() do top
+			run_dir = mkpath(joinpath(top, "run"))            # the folder iGMT "runs from"
+			for (k, bad) in enumerate((drive * name * ".esf", "/../" * name * ".esf",
+			                           replace(joinpath(run_dir, name * ".esf"), '\\' => '/')))
+				d = mkpath(joinpath(top, "a", "data$k"))
+				f = joinpath(d, name)
+				cp(src, f)
+				write(f * ".par", "EXPLICIT\nFORMAT 11\nINFILE $name\nEDITSAVEMODE 1\nEDITSAVEFILE $bad\n")
+				cd(run_dir) do
+					@test mbedit(f; format=11, esf=false)
+					for _ in 1:10; sleep(0.05); end
+					@test IG._mbedit_key('x')
+					@test IG._mbedit_close()
+					t0 = time()
+					while IG._mbedit_state().open && time() - t0 < 20
+						IG._pump_once(); sleep(0.05)
+					end
+				end
+				@test isfile(f * ".esf") && filesize(f * ".esf") > 1024
+				@test IG._mbp_read_par(f * ".par")["EDITSAVEFILE"] == name * ".esf"
+				@test isempty(readdir(run_dir))
+			end
+		end
+	end
+end

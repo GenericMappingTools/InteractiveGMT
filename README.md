@@ -31,6 +31,13 @@ in-window Julia console and data viewer. Works on Windows, MacOS and Linux.
     It will install everything for you (Julia 1.14, GMT.jl and GMT CLI), it is faster to load and saves about
     a 1 GB of disk space (all, but Julia, is build with MSVC and will have a rolling GMT update system).
 
+- ### For Mac (Apple Silicon, macOS 15 or newer) and no Julia
+
+    Download this [DMG](https://github.com/GenericMappingTools/InteractiveGMT/releases/download/installer-latest/iGMT-macos-arm64.dmg),
+    open it and drag iGMT to Applications. The first time you open it macOS blocks it, because it is not signed with a
+    paid Apple certificate: go to System Settings → Privacy & Security and click **Open Anyway**. The first start
+    downloads and installs everything else (GMT.jl and i'GMT), which takes a few minutes and needs internet.
+
 - ### From Julia
 
     ```julia

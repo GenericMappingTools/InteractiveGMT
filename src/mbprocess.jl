@@ -78,6 +78,19 @@ function _mbp_read_par(par::String)::Dict{String,String}
 	return d
 end
 
+# The edit save file a .par (read into `d`) stands for. Parameter files of older Windows builds name it by
+# paths that lead nowhere ("C:name.esf", "/../name.esf"): with nothing at the named place and a file.esf
+# beside the swath file, where every MB tool of iGMT writes it (mbedit_mbio.c), it is that one.
+function _mbp_editfile(file::String, d::Dict{String,String})::String
+	beside = file * ".esf"
+	ef = get(d, "EDITSAVEFILE", "")
+	isempty(ef) && return beside
+	named = startswith(ef, r"[/\\]|.:") ? ef : joinpath(dirname(file), ef)    # MBIO: relative to the swath file
+	# "C:name" is relative to the current folder of drive C, never a place a file was meant to go
+	lost = occursin(r"^.:[^/\\]", ef) || !isfile(named)
+	return lost && isfile(beside) ? beside : ef
+end
+
 # What the selected file's .par says about the bathymetry edits. With no .par, what mbprocess's
 # look-around (mbset -L, which the dialog runs before the first processing) would find: file.esf.
 #
@@ -87,8 +100,7 @@ function _mbp_par_info(file::String)::String
 	par = file * ".par"
 	if isfile(par)
 		d = _mbp_read_par(par)
-		ef = get(d, "EDITSAVEFILE", "")
-		isempty(ef) && (ef = file * ".esf")
+		ef = _mbp_editfile(file, d)
 		keys_ = join(("par.$k=$v\n" for (k, v) in d if !occursin('\n', v)))
 		return "exists=1\neditmode=$(get(d, "EDITSAVEMODE", "0") == "1" ? 1 : 0)\neditfile=$ef\n" * keys_
 	end
@@ -160,6 +172,14 @@ end
 
 function _mbp_process(d::Dict{String,String})::Tuple{Bool,String}
 	file = get(d, "file", "")
+	if isfile(file * ".par")                             # mbprocess must find the edits it is to apply
+		p = _mbp_read_par(file * ".par")
+		ef = _mbp_editfile(file, p)
+		if get(p, "EDITSAVEMODE", "0") == "1" && ef != get(p, "EDITSAVEFILE", "")
+			ok, txt = _mbp_setpar(Dict("file" => file, "format" => get(d, "format", "0"), "editmode" => "1", "editfile" => ef))
+			ok || return false, txt
+		end
+	end
 	args = [_mbp_opt("I", file), "-F$(_mbp_int(d, "format"))"]
 	_mbp_int(d, "force") == 1   && push!(args, "-P")
 	_mbp_int(d, "strip") == 1   && push!(args, "-N")

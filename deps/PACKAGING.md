@@ -161,6 +161,28 @@ Every rebuild after that, same tag, overwrite the asset in place:
 gh release upload dll-latest deps/build/gmtvtk-win64.zip --repo GenericMappingTools/InteractiveGMT --clobber
 ```
 
+### The installers (release `installer-latest`)
+
+**Windows**, `iGMT-setup-win64.exe`: built on this machine, see the header of `deps/installer/make_installer.ps1`.
+
+```
+powershell -ExecutionPolicy Bypass -File deps\installer\make_installer.ps1
+gh release upload installer-latest deps/build/iGMT-setup-win64.exe --clobber
+```
+
+**macOS**, `iGMT-macos-arm64.dmg`: built by GitHub, `.github/workflows/MacDmg.yml`, started by hand only:
+
+```
+gh workflow run MacDmg.yml -r master -f publish=true                    # -f julia=1.14.0 for another Julia
+```
+
+or Actions > MacDmg > Run workflow, with `publish` ticked. It builds the DMG, does a full first start out
+of it and uploads it only if the viewer window opens. Without `publish` the DMG is just an artifact of the run.
+
+The DMG holds only Julia, the launcher and the first-run scripts; GMT.jl, iGMT and the VTK/Qt libraries
+are downloaded at first start. So a new one is needed ONLY for another Julia, or after a change in
+`deps/src/launcher.c` or `deps/installer/mac/`. Push first: the run builds what is on GitHub.
+
 ## 3. How build.jl finds them
 
 - `REPO` const — the GitHub repo.

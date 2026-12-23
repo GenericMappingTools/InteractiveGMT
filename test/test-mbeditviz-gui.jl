@@ -65,6 +65,10 @@ end
 			f = joinpath(d, basename(src))
 			cp(src, f)
 			cp(src * ".inf", f * ".inf")
+			# a .par of an older Windows build: its edit save path is resolved against the current folder
+			stray = joinpath(pwd(), basename(f) * ".esf")
+			write(f * ".par", "EXPLICIT\nFORMAT 57\nINFILE $(basename(f))\nEDITSAVEMODE 1\nEDITSAVEFILE " *
+			      first(splitdrive(pwd())) * basename(f) * ".esf\n")
 			h = ccall(IG._fn(:gmtvtk_open_empty), Ptr{Cvoid}, (Cstring,), "3D Soundings pane test")
 			try
 				IG._start_pump()
@@ -90,6 +94,7 @@ end
 				h = C_NULL
 				pump()
 				@test isfile(f * ".esf") && filesize(f * ".esf") > 0
+				@test !isfile(stray) && !isfile(stray * ".stream")     # beside the data, never here
 			finally
 				h == C_NULL || ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), h)
 				pump()

@@ -56,6 +56,9 @@ end
 	using InteractiveGMT
 	const IG = InteractiveGMT
 	if Sys.iswindows()
+		# Unauthenticated GitHub API = 60 calls/h: spent, the release can't be asked and the zip is re-fetched.
+		isempty(get(ENV, "GITHUB_TOKEN", "")) && Sys.which("gh") !== nothing &&
+			(t = try readchomp(`gh auth token`) catch; "" end; isempty(t) || (ENV["GITHUB_TOKEN"] = t))
 		root = mktempdir()
 		bdir = joinpath(root, "deps", "build")
 		mkpath(bdir)
