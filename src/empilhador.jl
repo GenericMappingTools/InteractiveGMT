@@ -177,6 +177,8 @@ Base.@kwdef mutable struct EmpAtt
 	nbands::Int = 0
 	sds_name::Vector{String} = String[]		# SUBDATASET_n_NAME= values, '=' already stripped
 	sds_desc::Vector{String} = String[]		# the matching SUBDATASET_n_DESC=
+	sds_num::Vector{Int} = Int[]			# and the 'n' itself, which is what 'sdsN' asks for
+	crs::Tuple{String,String,Int} = ("", "", 0)		# proj4, wkt, epsg of what was read
 	all_sds_name::Vector{String} = String[]	# the ROOT file's list, kept when we descend into an SDS
 	all_sds_desc::Vector{String} = String[]
 	meta::Vector{String} = String[]			# every "key=value" line of every metadata domain
@@ -223,10 +225,13 @@ function _emp_wildcard_list(strin::String)::String
 	end
 
 	rest = replace(strip(rest), '\\' => '/')
-	parts = split(rest, r"\s+")
-	pattern = String(parts[1])
-	tcol = (length(parts) >= 2) ? String(parts[2]) : ""
-	scol = (length(parts) >= 3) ? String(parts[3]) : ""
+	# The pattern ends at the first blank AFTER the last slash: folder names may have spaces in them
+	i0 = something(findlast('/', rest), firstindex(rest))
+	iend = something(findnext(isspace, rest, i0), ncodeunits(rest) + 1)
+	pattern = String(rest[1:prevind(rest, iend)])
+	parts = split(rest[iend:end])
+	tcol = (length(parts) >= 1) ? String(parts[1]) : ""
+	scol = (length(parts) >= 2) ? String(parts[2]) : ""
 
 	flist = _emp_expand_wildcard(pattern)
 	isempty(flist) && error("empilhador: the wildcard search '$pattern' returned an empty result.")
@@ -261,6 +266,18 @@ function _emp_expand_wildcard(pattern::String)::Vector{String}
 	return sort!(flist)
 end
 
+# Column 1 of a list line and what follows it. Names may have spaces, so it is the longest piece that
+# names a file that exists. The dialog's EmpilhadorDialog::column1 follows the same rule.
+function _emp_split_line(ln::AbstractString, pato::String)
+	for m in reverse(collect(eachmatch(r"\s+|$", ln)))
+		nm = String(ln[1:prevind(ln, m.offset)])
+		isfile((dirname(nm) == "" && !isempty(pato)) ? joinpath(pato, nm) : nm) &&
+			return nm, String(strip(ln[m.offset:end]))
+	end
+	p = split(ln, r"\s+", limit=2)
+	return String(p[1]), (length(p) > 1) ? String(p[2]) : ""
+end
+
 """
     _emp_parse_list(fname) -> (names, times, sds, opts::EmpOpts)
 
@@ -286,8 +303,8 @@ function _emp_parse_list(fname::String)
 			continue
 		end
 		k += 1
-		parts = split(ln, r"\s+", limit=3)
-		nm = String(parts[1])
+		nm, rest = _emp_split_line(ln, pato)
+		parts = [nm; split(rest, r"\s+", limit=2, keepempty=false)]
 		(dirname(nm) == "" && !isempty(pato)) && (nm = joinpath(pato, nm))
 
 		t, s = string(k), ""
@@ -424,7 +441,7 @@ function _emp_time_from_name(name::String, get_year::Bool=false)::String
 		dt = DateTime(yr, parse(Int, FNAME[5:6]), parse(Int, FNAME[7:8]),
 		              parse(Int, FNAME[9:10]), parse(Int, FNAME[11:12]), parse(Int, FNAME[13:14]))
 		dn = Dates.value(dt - DateTime(yr, 1, 1)) / 86400000.0 + 1.0		# 1-based day of year
-		return @sprintf("%d.%03d%04d", yr, floor(Int, dn), round(Int, (dn - floor(dn)) * 10000))
+		return @sprintf("%d.%03d%04d", yr, floor(Int, dn), floor(Int, (dn - floor(dn)) * 10000))	# truncated, as in Mirone
 	elseif new_naming										# TERRA_MODIS.20181223T234501
 		d1 = dots[1]
 		yr = parse(Int, FNAME[d1+1:d1+4])
@@ -559,7 +576,7 @@ function _emp_att(fname::String)::EmpAtt
 
 	# ---- Sub-datasets. GDAL prints the NAME/DESC pairs, keep them in two parallel vectors.
 	for m in eachmatch(r"SUBDATASET_(\d+)_NAME=([^\n\r]+)", info)
-		push!(att.sds_name, String(m.captures[2]))
+		push!(att.sds_name, String(m.captures[2]));		push!(att.sds_num, parse(Int, m.captures[1]))
 	end
 	for m in eachmatch(r"SUBDATASET_(\d+)_DESC=([^\n\r]+)", info)
 		push!(att.sds_desc, String(m.captures[2]))
@@ -567,7 +584,7 @@ function _emp_att(fname::String)::EmpAtt
 	# The OceanColor netCDF driver also exposes the coordinate vectors as [1xN] singletons. Kill them.
 	if (length(att.sds_desc) == length(att.sds_name))
 		keep = [!occursin("[1x", d) for d in att.sds_desc]
-		att.sds_name = att.sds_name[keep];		att.sds_desc = att.sds_desc[keep]
+		att.sds_name = att.sds_name[keep];		att.sds_desc = att.sds_desc[keep];		att.sds_num = att.sds_num[keep]
 	end
 
 	# ---- Metadata: every indented "key=value" line, whatever domain it lives in.
@@ -697,12 +714,11 @@ function _emp_resolve_sds(att::EmpAtt, sds::String)::EmpAtt
 			      "Use the `sds` keyword or a 3rd column in the list file.")
 		end
 	elseif startswith(lowercase(s), "sds")
-		idx = something(tryparse(Int, s[4:end]), 0)
-		(idx < 1 || idx > length(att.sds_name)) &&
-			error("empilhador: sub-dataset number $(s[4:end]) is not in '$(att.fname)'.")
+		idx = something(findfirst(==(tryparse(Int, s[4:end])), att.sds_num), 0)
+		(idx == 0) && error("empilhador: sub-dataset number $(s[4:end]) is not in '$(att.fname)'.")
 	elseif ((n = tryparse(Int, s)) !== nothing)
-		idx = n
-		(idx < 1 || idx > length(att.sds_name)) &&
+		idx = something(findfirst(==(n), att.sds_num), 0)
+		(idx == 0) &&
 			error("empilhador: sub-dataset number $n is not in '$(att.fname)'.")
 	else
 		(s[1] == '-') && (s = s[2:end])
@@ -854,13 +870,16 @@ really georeferenced.
 function _emp_srcwin(att::EmpAtt, W::Float64, E::Float64, S::Float64, N::Float64)
 	x_min, y_min, dx, dy = att.hdr[1], att.hdr[3], att.hdr[8], att.hdr[9]
 	(dx == 0 || dy == 0) && return "", Float64[]
-	c1 = round(Int, (W - x_min) / dx);		c2 = round(Int, (E - x_min) / dx)
-	r1 = round(Int, (S - y_min) / dy);		r2 = round(Int, (N - y_min) / dy)
-	(c1 < 0 || c2 > att.nx) && error("empilhador: the sub-region West/East is outside the grid's limits.")
-	(r1 < 0 || r2 > att.ny) && error("empilhador: the sub-region South/North is outside the grid's limits.")
-	yoff = att.ny - r2			# Rows count downwards in image space
-	lims = [x_min + c1*dx, x_min + c2*dx, y_min + r1*dy, y_min + r2*dy]
-	return @sprintf("-srcwin %d %d %d %d", c1, max(yoff, 0), max(c2 - c1, 1), max(r2 - r1, 1)), lims
+	# `hdr` holds either the outer edges (GDAL's) or the node centres (some of the metadata ones)
+	ex = (round(Int, (att.hdr[2] - x_min) / dx) == att.nx) ? 0.5 : 0.0
+	ey = (round(Int, (att.hdr[4] - y_min) / dy) == att.ny) ? 0.5 : 0.0
+	# First and last node (0-based) of the region. A limit half way between two nodes takes the inner one.
+	c1 = round(Int, (W - x_min) / dx - ex, RoundNearestTiesUp);		c2 = ceil(Int, (E - x_min) / dx - ex - 0.5 - 1e-6)
+	r1 = round(Int, (S - y_min) / dy - ey, RoundNearestTiesUp);		r2 = ceil(Int, (N - y_min) / dy - ey - 0.5 - 1e-6)
+	(c1 < 0 || c2 >= att.nx || c1 > c2) && error("empilhador: the sub-region West/East is outside the grid's limits.")
+	(r1 < 0 || r2 >= att.ny || r1 > r2) && error("empilhador: the sub-region South/North is outside the grid's limits.")
+	lims = [x_min + c1*dx, x_min + (c2+2ex)*dx, y_min + r1*dy, y_min + (r2+2ey)*dy]
+	return @sprintf("-srcwin %d %d %d %d", c1, att.ny - 1 - r2, c2 - c1 + 1, r2 - r1 + 1), lims	# Rows count downwards
 end
 
 # -------------------------------------------------------------------------------------------------
@@ -886,15 +905,30 @@ end
 _emp_read(name::String, srcwin::String="") =
 	(n = _emp_vsi(name); isempty(srcwin) ? gdaltranslate(n) : gdaltranslate(n, srcwin))
 
+# What GDAL read, seen as [row, col (, layer)] with row 1 = SOUTH, or = the first row in the file when
+# `file_order` (L2 scenes in sensor coordinates). A lazy view: GDAL hands over (nx, ny), row-major.
+function _emp_mat(G, file_order::Bool=false)
+	z = isa(G, GMTgrid) ? G.z : G.image
+	M = (G.layout[2] == 'R') ? PermutedDimsArray(z, (ndims(z) == 3) ? (2,1,3) : (2,1)) : z
+	return ((G.layout[1] == 'T') == file_order) ? M : view(M, size(M,1):-1:1, ntuple(k -> Colon(), ndims(M)-1)...)
+end
+
 """
-    _emp_raw(name::String, srcwin::String) -> Matrix
+    _emp_raw(name::String, srcwin::String, file_order::Bool) -> Array
 
 Read an array through GDAL. Kept in one place so the sub-dataset, the flags array and the
 longitude/latitude arrays all come in the same way.
 """
-function _emp_raw(name::String, srcwin::String="")
-	G = _emp_read(name, srcwin)
-	return isa(G, GMTgrid) ? G.z : G.image
+_emp_raw(name::String, srcwin::String="", file_order::Bool=false) = collect(_emp_mat(_emp_read(name, srcwin), file_order))
+
+# Mirone's handling of .bz2, the one compression GDAL does not read: a decompressed temporary copy,
+# made with the 7z that ships with Julia. Any other name is returned as is.
+function _emp_bunzip(name::String)::String
+	endswith(lowercase(name), ".bz2") || return name
+	out = joinpath(mktempdir(), splitext(basename(name))[1])
+	exe = joinpath(Sys.BINDIR, "..", "libexec", "julia", Sys.iswindows() ? "7z.exe" : "7z")
+	run(pipeline(`$exe e -so $name`, stdout=out, stderr=devnull))
+	return out
 end
 
 """Take the georeferencing of what GDAL actually handed us -- the truth, when the metadata is silent."""
@@ -913,7 +947,7 @@ Mirone's `sanitizeZ`: NaNify the no-data and apply the scaling equation -- but n
 GDAL itself already applies any scale/offset that it managed to see (`att.gdal_scaled`).
 """
 function _emp_sanitize(Z, att::EmpAtt)
-	Zf = (eltype(Z) === Float32) ? Z : Float32.(Z)
+	Zf = Array{Float32}(Z)
 	have_nans = false
 
 	if (!isnan(att.nodata))
@@ -949,7 +983,8 @@ function _emp_getZ(name::String, sds::String, L2::EmpL2, opts::EmpOpts, W, E, S,
 	srcwin, lims = (use_R && !att.needs_georef) ? _emp_srcwin(att, W, E, S, N) : ("", Float64[])
 	target = isempty(att.subds) ? name : att.fname
 	G = _emp_read(target, srcwin)
-	Z = isa(G, GMTgrid) ? G.z : G.image
+	Z = _emp_mat(G, att.needs_georef)
+	att.crs = (G.proj4, G.wkt, G.epsg)
 	if !att.needs_georef			# The L2 branch gets its header from the reinterpolation, later
 		att.meta_hdr ? (!isempty(lims) && (att.hdr[1:4] = lims)) : _emp_adopt_hdr!(att, G)
 		att.nx, att.ny = size(Z, 2), size(Z, 1)
@@ -970,7 +1005,7 @@ function _emp_getZ(name::String, sds::String, L2::EmpL2, opts::EmpOpts, W, E, S,
 		end
 	end
 
-	att.needs_georef || return Zf, att, all(isnan, Zf)
+	att.needs_georef || return Zf, att, false		# "empty" is said of L2 scenes only, as in Mirone
 	return _emp_georef_L2(Zf, att, L2)
 end
 
@@ -997,21 +1032,22 @@ function _emp_georef_L2(Z::Matrix{Float32}, att::EmpAtt, L2::EmpL2)
 		if (flagsID == 0)
 			@warn "empilhador: a l2_flags masking was requested but '$(att.fname)' has no l2_flags array."
 		else
-			Zf = _emp_raw(_emp_trim_sds(att.all_sds_name[flagsID]))
+			Zf = _emp_raw(_emp_trim_sds(att.all_sds_name[flagsID]), "", true)
 			if (size(Zf) == size(Z))
-				mask = UInt32(0)
-				for b in L2.bitflags  mask |= UInt32(1) << (b - 1)  end
+				mask = Int64(0)						# Int64 because the flags are a SIGNED int32 with bit 32 in use
+				for b in L2.bitflags  mask |= Int64(1) << (b - 1)  end
 				if (att.subds == "l2_flags")	# Asked for the flags themselves: grid the mask, not the data
-					@inbounds for k in eachindex(Z)  Z[k] = ((UInt32(Zf[k]) & mask) != 0) ? 1f0 : 0f0  end
+					@inbounds for k in eachindex(Z)  Z[k] = ((Int64(Zf[k]) & mask) != 0) ? 1f0 : 0f0  end
+					L2.ncells = 1				# Retain in-cell values only
 				else
-					@inbounds for k in eachindex(Z);  ((UInt32(Zf[k]) & mask) != 0) && (Z[k] = NaN32)  end
+					@inbounds for k in eachindex(Z);  ((Int64(Zf[k]) & mask) != 0) && (Z[k] = NaN32)  end
 				end
 			end
 		end
 	elseif L2.use_quality
 		qID = _emp_find_sds(att, "qual_sst")
 		if (qID != 0)
-			qual = _emp_raw(_emp_trim_sds(att.all_sds_name[qID]))
+			qual = _emp_raw(_emp_trim_sds(att.all_sds_name[qID]), "", true)
 			if (size(qual) == size(Z))
 				if (L2.quality < 0)			# Mirone: turn the scene into the 0/1 mask of good pixels
 					thr = -L2.quality
@@ -1059,6 +1095,7 @@ function _emp_setgeo!(att::EmpAtt, W, E, S, N, inc, n_rows, n_cols)
 	att.nx = n_cols;	att.ny = n_rows
 	att.needs_georef = false
 	att.nodata = NaN
+	att.crs = ("+proj=longlat +datum=WGS84 +no_defs", "", 0)
 	return att
 end
 
@@ -1073,13 +1110,13 @@ Akima-interpolated up to full width using `cntl_pt_cols`, exactly as `empilhador
 function _emp_lonlat(att::EmpAtt, sz::Tuple{Int,Int})
 	lonID = _emp_find_sds(att, "longitude");	latID = _emp_find_sds(att, "latitude")
 	(lonID == 0 || latID == 0) && return nothing, nothing
-	lon = Float64.(_emp_raw(_emp_trim_sds(att.all_sds_name[lonID])))
-	lat = Float64.(_emp_raw(_emp_trim_sds(att.all_sds_name[latID])))
+	lon = Float64.(_emp_raw(_emp_trim_sds(att.all_sds_name[lonID]), "", true))
+	lat = Float64.(_emp_raw(_emp_trim_sds(att.all_sds_name[latID]), "", true))
 	(size(lon) == sz) && return lon, lat
 
 	cpID = _emp_find_sds(att, "cntl_pt_cols")
 	(cpID == 0) && return nothing, nothing
-	cols = vec(Float64.(_emp_raw(_emp_trim_sds(att.all_sds_name[cpID]))))
+	cols = sort!(vec(Float64.(_emp_raw(_emp_trim_sds(att.all_sds_name[cpID])))))
 	xi = collect(1.0:sz[2])
 	lon_f = Matrix{Float64}(undef, sz);		lat_f = Matrix{Float64}(undef, sz)
 	for r = 1:sz[1]
@@ -1168,11 +1205,12 @@ function _emp_smart_grid(x::Vector{Float64}, y::Vector{Float64}, z::Vector{Float
 	end
 	(G === nothing || isempty(G.z)) && return fill(NaN32, n_rows, n_cols), true
 
-	full && return Float32.(G.z), all(isnan, G.z)
+	z = _zmat(G)
+	full && return Array{Float32}(z), all(isnan, z)
 
 	Zo = fill(NaN32, n_rows, n_cols)
-	nr = min(size(G.z, 1), r2 - r1 + 1);	nc = min(size(G.z, 2), c2 - c1 + 1)
-	Zo[r1:r1+nr-1, c1:c1+nc-1] = Float32.(G.z[1:nr, 1:nc])
+	nr = min(size(z, 1), r2 - r1 + 1);	nc = min(size(z, 2), c2 - c1 + 1)
+	Zo[r1:r1+nr-1, c1:c1+nc-1] = z[1:nr, 1:nc]
 	return Zo, all(isnan, Zo)
 end
 
@@ -1206,6 +1244,10 @@ function _emp_core(names::Vector{String}, times::Vector{String}, sds::Vector{Str
 	(fmt in (:netcdf, :nc, :tiff, :tif, :vtk, :vrt)) ||
 		error("empilhador: unknown `format` :$fmt. Use :netcdf, :tiff, :vtk or :vrt.")
 	(fmt == :nc) && (fmt = :netcdf);	(fmt == :tif) && (fmt = :tiff)
+	if (!isempty(outfile) && outfile == opts.outname)		# -G: a bare name goes beside the data
+		isempty(dirname(outfile)) && (outfile = joinpath(dirname(names[1]), outfile))
+		isempty(splitext(outfile)[2]) && (outfile *= (fmt == :netcdf) ? ".nc" : string('.', fmt))
+	end
 
 	zdim  = haskey(d, :zdim_name)   ? string(pop!(d, :zdim_name))   : "time"
 	zunit = haskey(d, :z_unit)      ? string(pop!(d, :z_unit))      : ""
@@ -1253,11 +1295,13 @@ function _emp_core(names::Vector{String}, times::Vector{String}, sds::Vector{Str
 		q = round(Int, pop!(d, :quality))
 		(-2 <= q <= 2) || error("empilhador: `quality` must be in [-2 2], got $q.")
 		L2.quality = q;		L2.use_quality = true
+		get(d, :bitflags, false) == false && (L2.bitflags = Int[])		# Else the config file's flags would rule
 	end
 	if haskey(d, :bitflags)
 		v = pop!(d, :bitflags)
-		L2.bitflags = isa(v, AbstractString) ? _emp_flagbits(v) :
-		              (v == true) ? _emp_flagbits(L2_DEFAULT_FLAGS) : Int[]
+		L2.bitflags = isa(v, AbstractString) ? _emp_flagbits(v) : (v != true) ? Int[] :
+		              !isempty(L2.bitflags) ? L2.bitflags :				# those of the config file
+		              _emp_flagbits(L2_DEFAULT_FLAGS * ",SSTWARN,SSTFAIL")
 		!isempty(L2.bitflags) && (L2.use_quality = false)	# For SST we don't care about bitflags, and vice-versa
 	end
 	# The GUI/keyword region always wins over the one in L2config.txt
@@ -1276,7 +1320,13 @@ function _emp_core(names::Vector{String}, times::Vector{String}, sds::Vector{Str
 		return outfile
 	end
 
+	if (fmt == :tiff && !isempty(outfile) && !opts.do_append)
+		_emp_multiband(outfile, names, sds, W, E, S, N, got_R, progress)
+		return outfile
+	end
+
 	# ---- read every layer -------------------------------------------------------------------------
+	got_3D = false					# After a 3-D input the 2-D ones are numbered by their place in the stack
 	layers = Matrix{Float32}[]
 	tvals  = Float64[]
 	lnames = String[]
@@ -1287,12 +1337,16 @@ function _emp_core(names::Vector{String}, times::Vector{String}, sds::Vector{Str
 	for k = 1:length(names)
 		progress(k, length(names), names[k])
 		local Z, att, was_empty
+		tmp = ""
 		try
-			Z, att, was_empty = _emp_getZ(names[k], sds[k], L2, opts, W, E, S, N, got_R)
+			tmp = _emp_bunzip(names[k])
+			Z, att, was_empty = _emp_getZ(tmp, sds[k], L2, opts, W, E, S, N, got_R)
 		catch err
 			@tool_error "empilhador: error reading '$(names[k])'. Ignoring it.\n  $err"
 			push!(empties, names[k])
 			continue
+		finally
+			!isempty(tmp) && tmp != names[k] && rm(dirname(tmp), recursive=true, force=true)
 		end
 		if (n_rows == 0)
 			n_rows, n_cols = size(Z, 1), size(Z, 2);	att1 = att
@@ -1302,10 +1356,11 @@ function _emp_core(names::Vector{String}, times::Vector{String}, sds::Vector{Str
 			push!(empties, names[k])
 			continue
 		end
-		was_empty && push!(empties, names[k])
+		was_empty && (push!(empties, names[k]); continue)		# a scene with no data makes no layer
 
 		# A 3-D input contributes all its own layers, and then its internal times rule (Mirone's got_3D)
 		if (ndims(Z) == 3)
+			got_3D = true
 			its = _emp_meta(att.meta, "NETCDF_DIM_time_VALUES")
 			for lay = 1:size(Z, 3)
 				push!(layers, Z[:, :, lay])
@@ -1314,11 +1369,11 @@ function _emp_core(names::Vector{String}, times::Vector{String}, sds::Vector{Str
 			end
 		else
 			push!(layers, Z)
-			push!(tvals, something(tryparse(Float64, times[k]), Float64(length(tvals) + 1)))
+			push!(tvals, something(got_3D ? nothing : tryparse(Float64, times[k]), Float64(length(tvals) + 1)))
 			push!(lnames, names[k])
 		end
 	end
-	isempty(layers) && error("empilhador: not a single layer could be read.")
+	isempty(layers) && error("empilhador: none of the files gave a layer with data.")
 	!isempty(empties) && @info "empilhador: $(length(empties)) of $(length(names)) files gave no data: " *
 	                           join(first(empties, 5), ", ") * (length(empties) > 5 ? ", ..." : "")
 
@@ -1339,9 +1394,42 @@ function _emp_core(names::Vector{String}, times::Vector{String}, sds::Vector{Str
 	if (fmt == :tiff)
 		gdalwrite(outfile, cube)
 	else
-		gdalwrite(cube, outfile, tvals, dim_name=zdim, dim_units=zunit)
+		gdalwrite(cube, outfile, cube.v, dim_name=zdim, dim_units=zunit)
+		if !isempty(desc)					# gdalwrite has no door for a global attribute; a GDAL copy does
+			tmp = outfile * ".tmp.nc"
+			mv(outfile, tmp, force=true)
+			gdaltranslate(tmp, ["-of", "netCDF", "-co", "FORMAT=NC4", "-co", "COMPRESS=DEFLATE", "-co", "ZLEVEL=4",
+			                    "-mo", "NC_GLOBAL#description=" * desc]; dest=outfile)
+			rm(tmp, force=true)
+		end
 	end
 	return outfile
+end
+
+# Mirone's cut2tif: the bands as they are in the files (type, no-data, reference system), one after
+# the other. No scaling and no L2 interpolation here.
+function _emp_multiband(outfile::String, names::Vector{String}, sds::Vector{String}, W, E, S, N, got_R::Bool, progress)
+	local G1
+	bands = []
+	for k = 1:length(names)
+		progress(k, length(names), names[k])
+		f = _emp_bunzip(names[k])
+		try
+			att = _emp_resolve_sds(_emp_att(f), sds[k])
+			G = _emp_read(att.fname, got_R ? _emp_srcwin(att, W, E, S, N)[1] : "")
+			z = isa(G, GMTgrid) ? G.z : G.image
+			isempty(bands) ? (G1 = G) : (size(z)[1:2] != size(bands[1])[1:2]) &&
+				error("empilhador: '$(names[k])' has not the same size as the precedent images.")
+			push!(bands, z)
+		finally
+			(f != names[k]) && rm(dirname(f), recursive=true, force=true)
+		end
+	end
+	z = cat(bands..., dims=3)
+	O = isa(G1, GMTgrid) ? mat2grid(z, G1) : mat2img(z, G1)
+	O.layout = G1.layout
+	gdalwrite(outfile, O)
+	return nothing
 end
 
 """The time of layer `lay` of a 3-D input: the file's own times when we are told to carry them."""
@@ -1370,7 +1458,8 @@ function _emp_build_cube(layers::Vector{Matrix{Float32}}, tvals::Vector{Float64}
 	               inc = [att.hdr[8], att.hdr[9]], registration = round(Int, att.hdr[7]),
 	               nodata = NaN, x = x, y = y, v = tvals, z = Zc, names = lnames,
 	               v_unit = zunit, remark = desc, layout = "BCB", hasnans = 2)
-	(att.hdr[1] >= -360 && att.hdr[2] <= 360 && att.hdr[3] >= -90 && att.hdr[4] <= 90) && (cube.geog = 1)
+	cube.proj4, cube.wkt, cube.epsg = att.crs
+	(isempty(att.crs[1]) || occursin("longlat", att.crs[1])) && (att.hdr[1] >= -360 && att.hdr[2] <= 360 && att.hdr[3] >= -90 && att.hdr[4] <= 90) && (cube.geog = 1)
 	return cube
 end
 
@@ -1383,12 +1472,13 @@ function _emp_append_cube(fname::String, cube::GMTgrid)
 		@tool_error "empilhador: -A was asked for but '$fname' could not be read back ($err). Overwriting it."
 		return cube
 	end
-	(size(old, 1) != size(cube, 1) || size(old, 2) != size(cube, 2)) &&
-		error("empilhador: cannot append -- '$fname' is $(size(old,1))x$(size(old,2)) and the new " *
+	zo = _emp_mat(old)
+	(size(zo, 1) != size(cube, 1) || size(zo, 2) != size(cube, 2)) &&
+		error("empilhador: cannot append -- '$fname' is $(size(zo,1))x$(size(zo,2)) and the new " *
 		      "layers are $(size(cube,1))x$(size(cube,2)).")
-	nold = (ndims(old) == 3) ? size(old, 3) : 1
+	nold = size(zo, 3)
 	Zc = Array{Float32,3}(undef, size(cube, 1), size(cube, 2), nold + size(cube, 3))
-	@inbounds for k = 1:nold  Zc[:, :, k] = (ndims(old) == 3) ? old.z[:, :, k] : old.z  end
+	@inbounds for k = 1:nold  Zc[:, :, k] = view(zo, :, :, k)  end
 	@inbounds for k = 1:size(cube, 3)  Zc[:, :, nold+k] = cube.z[:, :, k]  end
 	oldv = isempty(old.v) ? collect(1.0:nold) : Float64.(old.v)
 	cube.z = Zc
@@ -1491,6 +1581,8 @@ function _on_empilhador(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 	try
 		warm_wait("empilhador")			# never enter GMT twice at once (src/warmup.jl)
 		p = _emp_params(unsafe_string(cparams))
+		# A wildcard typed in the names box: write its list file, so the dialog can show the names
+		haskey(p, "expand") && (_emp_wildcard_list(p["expand"]); return Cint(1))
 		out = get(p, "out", "")
 		isempty(out) && error("Empilhador: no output file name")
 
@@ -1508,9 +1600,8 @@ function _on_empilhador(scene::Ptr{Cvoid}, cparams::Cstring)::Cint
 			v = tryparse(Int, p["ncells"])
 			(v !== nothing && v >= 0) && (kw[:ncells] = v)
 		end
-		# Walk the list in the console, so a long L2 job shows it is alive (the UI thread is blocked
-		# by the compute, exactly as for every other tool here).
-		kw[:progress] = (k, n, nm) -> println("Empilhador: [$k/$n] ", basename(nm))
+		# Walk the dialog's list box: the notice's value is the row (0-based) being processed
+		kw[:progress] = (k, n, nm) -> ccall(_fn(:gmtvtk_progress_update), Cvoid, (Cint,), k - 1)
 
 		files = _emp_file_list(p)
 		if !isempty(files)

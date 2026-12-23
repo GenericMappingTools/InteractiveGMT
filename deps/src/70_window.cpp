@@ -11846,6 +11846,7 @@ public:
 	QStringList oneByOne;			// files picked one by one (Mirone's OneByOneNameList)
 	QString shownList;				// list file whose names the list box shows ("" = one-by-one)
 	QStringList listOrder;			// its column-1 names in dragged order (empty = file's own order)
+	QString headerOut;				// the output name in its header line (-G), if any
 	bool parked = false;
 	bool reallyClose = false;		// the parked row's Delete: the one close that is not a park
 
@@ -11958,7 +11959,7 @@ public:
 		if (l2ConfChk) l2ConfChk->setVisible(false);		// revealed by "L2 magic", as in Mirone
 		if (l2Extra)   l2Extra->setVisible(false);
 		setRegionEnabled(false);
-		if (nCellsEdit && nCellsEdit->text().isEmpty()) nCellsEdit->setText("1");
+		if (nCellsEdit && nCellsEdit->text().isEmpty()) nCellsEdit->setText("2");	// Mirone's -C2
 
 		if (regionChk) QObject::connect(regionChk, &QCheckBox::toggled, d, [this](bool on) { setRegionEnabled(on); });
 
@@ -12008,6 +12009,10 @@ public:
 			fileList->setAcceptDrops(true);
 			fileList->viewport()->setAcceptDrops(true);
 			fileList->viewport()->installEventFilter(drop);
+			QPalette pal = fileList->palette();		// the row in work stays blue while the notice has the focus
+			pal.setColor(QPalette::Inactive, QPalette::Highlight, pal.color(QPalette::Active, QPalette::Highlight));
+			pal.setColor(QPalette::Inactive, QPalette::HighlightedText, pal.color(QPalette::Active, QPalette::HighlightedText));
+			fileList->setPalette(pal);
 			fileList->setToolTip("Drop files here (a list file, or the grids/scenes themselves),\n"
 			                     "or type a list name / filter in the box above.\n"
 			                     "Click-drag a row to change the stacking order.");
@@ -12021,8 +12026,18 @@ public:
 
 		// Typing a name (or a wildcard request) straight into the box and pressing Enter loads it.
 		if (namesEdit) QObject::connect(namesEdit, &QLineEdit::editingFinished, d, [this]() {
-			const QString t = namesEdit->text().trimmed();
-			if (t.isEmpty() || !QFileInfo::exists(t)) return;	// a wildcard is resolved Julia-side
+			QString t = QDir::fromNativeSeparators(namesEdit->text().trimmed());
+			const int iw = t.indexOf(QRegularExpression("[*?]"));
+			if (iw > 0 && g_juliaEmpilhador) {		// wildcard request: Julia writes the list next to the data
+				if (!g_juliaEmpilhador(scn, ("expand=" + t).toUtf8().constData())) {
+					namesEdit->clear();				// before the box below, whose focus change lands here again
+					QMessageBox::warning(dlg, "Empilhador", "No files found for\n\n" + t);
+					return;
+				}
+				t = t.left(t.lastIndexOf('/', iw) + 1) + "automatic_list.txt";
+				namesEdit->setText(t);
+			}
+			if (t.isEmpty() || t == shownList || !QFileInfo::exists(t)) return;
 			oneByOne.clear();
 			showListFile(t);
 		});
@@ -12081,35 +12096,69 @@ public:
 		if (eastEdit)  eastEdit->setEnabled(on);
 	}
 
+	// Column 1 of a list line: the longest piece that names an existing file, since names may have
+	// spaces (same rule as _emp_split_line, empilhador.jl). "" when nothing on the line is a file.
+	static QString column1(const QString &line, const QString &listFile) {
+		const QString dir = QFileInfo(listFile).absolutePath() + "/";
+		for (QString s = line.trimmed(); !s.isEmpty(); ) {
+			if (QFileInfo(s.contains('/') || s.contains('\\') ? s : dir + s).isFile()) return s;
+			const int i = s.lastIndexOf(QRegularExpression("\\s"));
+			s = (i < 0) ? QString() : s.left(i).trimmed();
+		}
+		return QString();
+	}
+
 	// A list file is a text file whose first non-comment line names something that exists.
 	static bool isListFile(const QString &path) {
 		QFile f(path);
 		if (!f.open(QFile::ReadOnly | QFile::Text)) return false;
 		QTextStream ts(&f);
 		for (int k = 0; k < 20 && !ts.atEnd(); ++k) {
-			const QString ln = ts.readLine().trimmed();
+			const QString ln = ts.readLine(4096).trimmed();
+			if (ln.contains(QChar(0)) || ln.contains(QChar::ReplacementCharacter)) return false;	// binary
+			if (ln.startsWith(">include") || ln.startsWith("> include")) return true;
 			if (ln.isEmpty() || ln.startsWith('#') || ln.startsWith('@') || ln.startsWith('>')) continue;
-			const QString first = ln.split(QRegularExpression("\\s+")).value(0);
-			const QFileInfo fi(QFileInfo(path).absolutePath() + "/" + first);
-			return QFileInfo::exists(first) || fi.exists();
+			return !column1(ln, path).isEmpty();
 		}
 		return false;
 	}
 
-	// Show the names a list file holds, so the user sees what Compute will chew on.
+	// Show the names a list file holds, so the user sees what Compute will chew on. A region (-R) in
+	// its header line goes to the region boxes, and an output name (-G) is what Compute will propose.
 	void showListFile(const QString &path) {
 		if (!fileList) return;
 		fileList->clear();
 		shownList = path;
 		listOrder.clear();
+		headerOut.clear();
 		QFile f(path);
 		if (!f.open(QFile::ReadOnly | QFile::Text)) return;
 		QTextStream ts(&f);
-		while (!ts.atEnd()) {
+		for (int k = 0; !ts.atEnd(); ++k) {
 			const QString ln = ts.readLine().trimmed();
-			if (ln.isEmpty() || ln.startsWith('#') || ln.startsWith('@') || ln.startsWith('>')) continue;
-			const QString col1 = ln.split(QRegularExpression("\\s+")).value(0);
-			addRow(QFileInfo(col1).fileName(), col1);	// column 1 as written: Julia resolves it
+			if (k == 0 && ln.startsWith('#')) {
+				const auto g = QRegularExpression("\\s-G(\\S+)").match(ln);
+				if (g.hasMatch()) headerOut = QDir(QFileInfo(path).absolutePath()).filePath(g.captured(1));
+				const QStringList r = QRegularExpression("\\s-R(\\S+)").match(ln).captured(1).split('/');
+				if (r.size() == 4 && regionChk) {
+					regionChk->setChecked(true);
+					westEdit->setText(r[0]);	eastEdit->setText(r[1]);
+					southEdit->setText(r[2]);	northEdit->setText(r[3]);
+				}
+			}
+			QStringList lines(ln);
+			if (ln.startsWith(">include") || ln.startsWith("> include")) {		// the files of that other list
+				lines.clear();
+				QFile fi(ln.mid(ln.startsWith("> ") ? 9 : 8).trimmed());
+				if (fi.open(QFile::ReadOnly | QFile::Text)) lines = QString::fromUtf8(fi.readAll()).split('\n');
+			}
+			for (const QString &l : lines) {
+				const QString t = l.trimmed();
+				if (t.isEmpty() || t.startsWith('#') || t.startsWith('@') || t.startsWith('>')) continue;
+				const QString col1 = column1(t, path);
+				if (col1.isEmpty()) continue;			// names no file: Compute skips it too
+				addRow(QFileInfo(col1).fileName(), col1);	// column 1 as written: Julia resolves it
+			}
 		}
 		tightenListRows(fileList);
 	}
@@ -12156,7 +12205,8 @@ public:
 		                     : isVtk  ? "VTK format (*.vtk)"
 		                     : isTiff ? "(Geo)Tiff format (*.tiff *.tif)"
 		                              : "netCDF grid format (*.nc *.grd)";
-		const QString out = QFileDialog::getSaveFileName(d, "Output file", prefStartDir(isVrt ? "stack.vrt" : QString()),
+		const QString out = QFileDialog::getSaveFileName(d, "Output file",
+			(!list.isEmpty() && list == shownList && !headerOut.isEmpty()) ? headerOut : prefStartDir(isVrt ? "stack.vrt" : QString()),
 		                                                 filter + ";;All files (*.*)");
 		if (out.isEmpty()) return;
 		rememberStartDir(out);
@@ -12198,9 +12248,24 @@ public:
 			if (nCellsEdit && !nCellsEdit->text().trimmed().isEmpty()) p += "ncells=" + nCellsEdit->text().trimmed() + "\n";
 		}
 
+		// The list box walks along with the job, as in Mirone: Julia sets the notice's value to the row
+		// it is working on (gmtvtk_progress_update). The notice is moved off the list.
 		showBusyDialog("Stacking…");
+		if (g_progress && fileList && fileList->count() > 0) {
+			g_progress->setRange(0, fileList->count());
+			fileList->setCurrentRow(0);
+			if (auto *bar = g_progress->findChild<QProgressBar *>())
+				QObject::connect(bar, &QProgressBar::valueChanged, d, [this](int k) {
+					if (k >= 0 && k < fileList->count()) fileList->setCurrentRow(k);
+				});
+			const QRect r = d->frameGeometry();
+			const int h = g_progress->frameGeometry().height();
+			const bool below = !d->screen() || r.bottom() + h < d->screen()->availableGeometry().bottom();
+			g_progress->move(r.left(), below ? r.bottom() + 1 : qMax(0, r.top() - h));
+		}
 		const int ok = g_juliaEmpilhador(scn, p.toUtf8().constData());
 		closeBusyDialog();
+		if (fileList && fileList->count() > 0) fileList->setCurrentRow(0);
 		if (!ok) {
 			QMessageBox::warning(d, "Empilhador", "Stacking failed — see this window's Errors console for details.");
 			return;
