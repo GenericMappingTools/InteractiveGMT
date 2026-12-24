@@ -35,7 +35,9 @@ if [[ -n ${IGMT_CONDA_PREFIX:-} ]]; then
     prefix=$IGMT_CONDA_PREFIX
     # Conda dylibs are named @rpath/libX.dylib: the installed library must keep an rpath to the
     # environment, or the cmake staging script cannot find them. It is deleted again below.
-    set -- -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON "$@"
+    # No OpenMP, as in the Homebrew build: a second libomp inside Julia's process aborts it.
+    set -- -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON "$@"
 else
 command -v brew >/dev/null 2>&1 || {
     printf '%s\n' 'Homebrew not found. Install it from https://brew.sh, then: brew install vtk qttools tbb' >&2
