@@ -3,9 +3,11 @@
 # Windows is still built by hand (deps/build.bat). Linux has both: LinuxBinaries.yml is the CI
 # route, and deps/build.sh under WSL stays as the backup, producing the same two archives.
 #
-# TWO ARCHITECTURES, TWO JOBS. Homebrew bottles are per-arch and Qt/VTK are not universal binaries,
-# so arm64 and x86_64 are separate builds producing separate assets. GitHub retired macos-13 in
-# December 2025; macos-15-intel is the standard Intel runner label that replaces it.
+# TWO ARCHITECTURES, TWO JOBS, TWO PACKAGE SOURCES. Qt/VTK are not universal binaries, so arm64 and
+# x86_64 are separate builds producing separate assets. arm64 takes them from Homebrew. x86_64 takes
+# them from conda-forge: Homebrew stopped making Intel packages in September 2026, so `brew install`
+# there compiles cmake, boost, gcc, Qt and VTK from source and dies on the job's time limit.
+# GitHub drops its Intel runners in 2027; this leg ends with them.
 #
 # BUILD ON THE OLDEST OS YOU SUPPORT. Homebrew bottles are poured per macOS release, so a bundle
 # staged on a newer macOS may not load on an older one. The runner labels below are therefore an
@@ -15,14 +17,8 @@
 # THE TWO ARCHES DO NOT REACH THE SAME FLOOR, and the reason is GitHub's runner catalogue, not us:
 #   arm64  -- macos-15 is the OLDEST standard image still offered (macos-14 was retired in Nov 2026),
 #             so the bundle's floor is 15.x.
-#   x86_64 -- the only standard Intel labels are macos-15-intel and macos-26-intel. There is NO
-#             free macOS 14 Intel runner (macos-14-large is a LARGER, billed runner), so this leg
-#             stays on 15 and its bundle's real floor is 15.x, whatever deps/CMakeLists.txt
-#             declares. Our own objects carry the declared 14.0 minimum; the Homebrew VTK/Qt/TBB
-#             dylibs staged beside them carry the floor of the release their bottle was poured for,
-#             and that is the binding one.
-# Lowering the Intel floor needs either a billed larger runner or Qt+VTK built from source. Do not
-# "fix" the asymmetry by pointing x86_64 at a label that is not in the standard free set.
+#   x86_64 -- conda-forge's dylibs are built for macOS 11, whatever the runner, so the floor is our
+#             own objects' 14.0 (deps/CMakeLists.txt).
 #
 # NOTHING IS PUBLISHED AUTOMATICALLY. A push builds and verifies, and leaves the archives as
 # workflow artifacts. Uploading to a release happens only on a manual run that explicitly asks for
@@ -75,7 +71,7 @@ jobs:
                              # 'macos-14-arm64-us-default' is not supported", job cancelled with no runner)
             arch: arm64
             julia_arch: aarch64
-          - os: macos-15-intel   # no free macOS 14 Intel runner exists; see the header
+          - os: macos-15-intel
             arch: x86_64
             julia_arch: x64
     steps:
@@ -92,8 +88,25 @@ jobs:
       # older documentation mentions was removed from Homebrew in 2019 and is a hard error today.
       # It pulls qtbase+qtdeclarative only, so qttools (which provides Qt6::UiTools, used by every
       # runtime-loaded .ui dialog) and tbb have to be named explicitly.
-      - name: Install dependencies
+      - name: Install dependencies (Homebrew)
+        if: matrix.arch == 'arm64'
         run: brew install vtk qttools tbb ninja
+
+      # Same packages as LinuxBinaries.yml, which says why each one is there.
+      - uses: conda-incubator/setup-miniconda@v3
+        if: matrix.arch == 'x86_64'
+        with:
+          miniforge-version: latest
+          activate-environment: igmt
+          conda-remove-defaults: 'true'
+      - name: Install dependencies (conda-forge)
+        if: matrix.arch == 'x86_64'
+        shell: bash -el {0}
+        run: |
+          conda install -y -c conda-forge --override-channels \
+            vtk-base vtk-io-ffmpeg qt6-main tbb-devel pugixml 'cmake>=3.27' ninja
+          echo "IGMT_CONDA_PREFIX=$CONDA_PREFIX" >> "$GITHUB_ENV"
+          echo "$CONDA_PREFIX/bin" >> "$GITHUB_PATH"
 
       - name: Build + stage the bundle
         run: bash deps/build_mac.sh
@@ -131,6 +144,8 @@ jobs:
 
       # Manual runs only, and only when the run explicitly asked for it. `--clobber` is the point of
       # the rolling asset: one fixed tag whose file is replaced in place, never a new tag per build.
+      # The bundle goes up too, and FIRST, when the published one lacks a file the new library loads
+      # (.dylib_requires): the library alone would leave every user of this arch unable to start.
       - name: Publish
         if: github.event_name == 'workflow_dispatch' && inputs.publish != 'none'
         env:
@@ -139,8 +154,15 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
-          gh release upload dll-latest "${IGMT_MACOS_STAGE}/gmtvtk-macos-${ARCH}.tar.gz" --clobber
-          if [[ $PUBLISH == full ]]; then
-            tag=$(tr -d '[:space:]' < deps/RUNTIME_VERSION)
-            gh release upload "$tag" "${IGMT_MACOS_STAGE}/iGMT-macos-${ARCH}-full.tar.gz" --clobber
+          tag=$(tr -d '[:space:]' < deps/RUNTIME_VERSION)
+          lib="${IGMT_MACOS_STAGE}/gmtvtk-macos-${ARCH}.tar.gz"
+          full="iGMT-macos-${ARCH}-full.tar.gz"
+          gh release download "$tag" -p "$full" -O "$RUNNER_TEMP/published.tar.gz"
+          tar -tzf "$RUNNER_TEMP/published.tar.gz" | sort > "$RUNNER_TEMP/have"
+          tar -xzOf "$lib" deps/build/.dylib_requires | sed -e '/^#/d' -e 's|^|deps/build/|' | sort > "$RUNNER_TEMP/need"
+          missing=$(comm -13 "$RUNNER_TEMP/have" "$RUNNER_TEMP/need")
+          if [[ $PUBLISH == full || -n $missing ]]; then
+            echo "Publishing the full bundle. Missing from the published one: ${missing:-nothing}"
+            gh release upload "$tag" "${IGMT_MACOS_STAGE}/$full" --clobber
           fi
+          gh release upload dll-latest "$lib" --clobber

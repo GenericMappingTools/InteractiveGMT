@@ -7,7 +7,10 @@ set -euo pipefail
 # cadences deps/build.jl already implements for Windows and Linux -- the pinned full bundle and the
 # rolling library-only one.
 #
-# Dependencies are ASSUMED PRESENT, from Homebrew. Nothing here builds or vendors VTK/Qt/TBB.
+# Dependencies are ASSUMED PRESENT. Nothing here builds or vendors VTK/Qt/TBB. Two sources:
+#   * IGMT_CONDA_PREFIX set: that conda-forge environment. The only route on Intel -- Homebrew stopped
+#     making Intel packages in September 2026 and compiles everything from source there.
+#   * otherwise Homebrew (Apple Silicon):
 #   brew install vtk qttools tbb
 # (`vtk` is already built with Qt6 -- the old `--with-qt` option does not exist any more -- but it
 # pulls only qtbase+qtdeclarative, so qttools (Qt6::UiTools) and tbb must be named.)
@@ -28,6 +31,12 @@ bundle_dir=$pkg_dir/deps/build
 archive=$stage_root/iGMT-macos-$arch-full.tar.gz
 lib_archive=$stage_root/gmtvtk-macos-$arch.tar.gz
 
+if [[ -n ${IGMT_CONDA_PREFIX:-} ]]; then
+    prefix=$IGMT_CONDA_PREFIX
+    # Conda dylibs are named @rpath/libX.dylib: the installed library must keep an rpath to the
+    # environment, or the cmake staging script cannot find them. It is deleted again below.
+    set -- -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON "$@"
+else
 command -v brew >/dev/null 2>&1 || {
     printf '%s\n' 'Homebrew not found. Install it from https://brew.sh, then: brew install vtk qttools tbb' >&2
     exit 1
@@ -45,10 +54,10 @@ if [[ -n $missing ]]; then
     printf '%s\n' "  brew install$missing" >&2
     exit 1
 fi
+set -- -DCMAKE_PREFIX_PATH="$prefix;$prefix/opt/vtk;$prefix/opt/qtbase;$prefix/opt/qttools;$prefix/opt/tbb" "$@"
+fi
 
-cmake -S "$here" -B "$cmake_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_PREFIX_PATH="$prefix;$prefix/opt/vtk;$prefix/opt/qtbase;$prefix/opt/qttools;$prefix/opt/tbb" \
-    -DGMTVTK_MACOS_BUNDLE=ON "$@"
+cmake -S "$here" -B "$cmake_dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGMTVTK_MACOS_BUNDLE=ON "$@"
 # By name, not `all`: `all` would also build the dev-only test_mbgrid/test_satellite. igmt is the desktop
 # launcher (deps/src/launcher.c) — the install step below stages it beside the dylib, so it must
 # exist by then. gmtvtk_test is the test-only twin (same source, GMTVTK_TEST_API defined): it is NOT
@@ -130,8 +139,12 @@ while IFS= read -r f; do
     # rpaths of the file DOING the loading, so a Qt framework loading another Qt framework needs its
     # own. Duplicates are harmless; install_name_tool refuses them, hence the || true.
     install_name_tool -add_rpath "$prefix_rel" "$f" 2>/dev/null || true
+    install_name_tool -delete_rpath "$prefix/lib" "$f" 2>/dev/null || true
     otool -L "$f" | tail -n +2 | awk '{print $1}' | while IFS= read -r dep; do
         case $dep in
+            # Conda's VTK/Qt bring their own libc++; ours must use that same one, not the system's
+            # beside it. Without one in the bundle (Homebrew) bundle_rel is empty and nothing changes.
+            /usr/lib/libc++.1.dylib) ;;
             /System/*|/usr/lib/*|@rpath/*|@loader_path/*|@executable_path/*) continue ;;
         esac
         rel=$(bundle_rel "$dep")
@@ -152,12 +165,12 @@ while IFS= read -r f; do
     codesign --force --sign - "$f"
 done < <(macho_files)
 
-# Verification, not decoration: a single surviving absolute Homebrew path means the bundle works on
+# Verification, not decoration: a single surviving absolute Homebrew/conda path means the bundle works on
 # THIS machine (where that path exists) and fails on the user's. That is the exact failure this
 # whole script exists to prevent, so it stops the build.
 leaked=$(macho_files | while IFS= read -r f; do otool -L "$f" | tail -n +2 | grep -F "$prefix/" || true; done | sort -u)
 if [[ -n $leaked ]]; then
-    printf '%s\n' 'Bundle still references Homebrew paths:' >&2
+    printf '%s\n' "Bundle still references $prefix:" >&2
     printf '%s\n' "$leaked" >&2
     exit 1
 fi

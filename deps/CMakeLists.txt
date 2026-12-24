@@ -17,9 +17,8 @@ cmake_minimum_required(VERSION 3.21)  # 3.21+ for install(... RUNTIME_DEPENDENCI
 # 2025). 14.0 is therefore the lowest floor the shipped arm64 bundle actually honours, so it is the
 # number we declare rather than a 13 we could not keep.
 #
-# The x86_64 bundle is a release HIGHER, at 15.x, because the only standard Intel labels are
-# macos-15-intel and macos-26-intel -- there is no free macOS 14 Intel runner. See the header of
-# .github/workflows/MacBinaries.yml.
+# The x86_64 bundle is staged from conda-forge, whose dylibs are built for macOS 11, so there this
+# number is the real floor. See the header of .github/workflows/MacBinaries.yml.
 #
 # Reaching further back -- a Big Sur 11.x machine -- is NOT a flag change: it needs Qt 6.5 LTS plus
 # VTK built from source, Homebrew having poured no bottles for Big Sur since Sonoma. So this floor
