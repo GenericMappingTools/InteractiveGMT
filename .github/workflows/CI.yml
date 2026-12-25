@@ -63,6 +63,25 @@ jobs:
       - name: GMT.jl from master
         run: julia --project=. -e 'using Pkg; Pkg.add(url="https://github.com/GenericMappingTools/GMT.jl", rev="master")'
       - uses: julia-actions/julia-buildpkg@v1
+      # buildpkg installs the PUBLISHED library, which is older than a push that changes the C++: every such
+      # push failed here with "stale build -- export ... is missing". Test the library built from this commit.
+      - name: Viewer library of this commit
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/LinuxBinaries.yml/runs"
+          id=$(gh api "$runs?head_sha=$SHA" --jq '[.workflow_runs[] | select(.conclusion != "cancelled")][0].id // empty')
+          # No C++ change in this commit: the last library built from master is the one that goes with it.
+          [[ -n $id ]] || id=$(gh api "$runs?branch=master&status=success&per_page=1" --jq '.workflow_runs[0].id')
+          echo "Library of LinuxBinaries run $id"
+          gh run watch "$id" --interval 20 --exit-status > /dev/null
+          gh run download "$id" -n gmtvtk-linux-x86_64 -D "$RUNNER_TEMP/lib"
+          for f in iGMT-linux-x86_64-full gmtvtk-linux-x86_64; do
+            tar -xzf "$(find "$RUNNER_TEMP/lib" -name "$f.tar.gz")" -C ~/.julia/gmtvtk_runtime deps/build
+          done
       # GMT picks its FFT backend at runtime, and on Apple silicon it picks Accelerate's vDSP —
       # which SEGFAULTS (signal 11) inside vDSP_fft2d_zip, killing the whole test process:
       #     vDSP_fft2d_zip (libvDSP.dylib) <- gmtfft_2d_vDSP <- GMT_FFT_2D (libgmt.6.7.0.dylib)

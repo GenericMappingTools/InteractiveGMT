@@ -98,3 +98,32 @@ end
 		@test IG._BUNDLE_LIB_ASSET != IG._BUNDLE_FULL_ASSET
 	end
 end
+
+@testitem "deps/build.jl: the repair leaves the rolling library on top of the bundle" tags=[:unit, :selfupdate] begin
+	using InteractiveGMT
+	# The repair itself, on stand-in downloads: the bundle carries an OLD library and an old manifest.
+	src = read(joinpath(pkgdir(InteractiveGMT), "deps", "build.jl"), String)
+	body(name) = (i = findfirst("\nfunction $name()", src).start;  src[i:findnext(r"\nend\r?\n", src, i).stop])
+	m = Module(:BuildRepair);  Core.eval(m, :(using Base))
+	root = mktempdir();  dir = joinpath(root, "deps", "build");  mkpath(dir)
+	Core.eval(m, quote
+		const SHARED_ROOT = $root;  const REQUIRES_MANIFEST = ".so_requires";  const LIB_NAME = "lib.so"
+		const MARKER = joinpath(SHARED_ROOT, "marker");  const DLL_TAG = "rolling"
+		const FULL_ASSET = "full";  const LIB_ASSET = "lib"
+		runtime_tag() = "runtime";  release_url(tag, asset) = asset
+		put(f, s) = write(joinpath(SHARED_ROOT, "deps", "build", f), s)
+		bundle_has_dep = true
+		fetch_and_extract(url, dest) = url == "full" ?
+			(put("lib.so", "old"); put(".so_requires", "a.so\n"); put("a.so", ""); bundle_has_dep && put("new.so", "")) :
+			(put("lib.so", "new"); put(".so_requires", "a.so\nnew.so\n"))
+	end)
+	include_string(m, body("_missing_modules"));  include_string(m, body("_ensure_runtime_complete"))
+	run_repair() = Base.invokelatest(getfield(m, :_ensure_runtime_complete))
+	Core.eval(m, :(fetch_and_extract("lib", SHARED_ROOT)))
+	@test_logs (:warn,) (:info,) run_repair()
+	@test read(joinpath(dir, "lib.so"), String) == "new"
+	# A bundle that still lacks the module is reported, not called repaired.
+	rm(joinpath(dir, "new.so"));  Core.eval(m, :(bundle_has_dep = false))
+	@test_logs (:warn,) (:error,) run_repair()
+	@test read(joinpath(dir, "lib.so"), String) == "new"
+end

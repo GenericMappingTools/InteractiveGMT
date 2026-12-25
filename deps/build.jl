@@ -232,6 +232,9 @@ function _ensure_runtime_complete()
     try
         fetch_and_extract(release_url(runtime_tag(), FULL_ASSET), SHARED_ROOT)
         write(MARKER, runtime_tag())
+        # The bundle carries its OWN, older library and manifest: put the rolling ones back on top. Without
+        # this the repair undid the update, and the check below read the old manifest and found nothing missing.
+        fetch_and_extract(release_url(DLL_TAG, LIB_ASSET), SHARED_ROOT)
     catch e
         @error "InteractiveGMT: could not fetch the runtime bundle -- the viewer will not load." exception=(e,)
         return

@@ -173,8 +173,17 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
-          gh release upload dll-latest "$IGMT_LINUX_STAGE/gmtvtk-linux-x86_64.tar.gz" --clobber
-          if [[ $PUBLISH == full ]]; then
-            tag=$(tr -d '[:space:]' < deps/RUNTIME_VERSION)
-            gh release upload "$tag" "$IGMT_LINUX_STAGE/iGMT-linux-x86_64-full.tar.gz" --clobber
+          # As MacBinaries.yml: the bundle goes up too, and FIRST, when the published one lacks a file the
+          # new library loads (.so_requires). libGLU.so.1 was missing 2026-12-23..25 and every install broke.
+          tag=$(tr -d '[:space:]' < deps/RUNTIME_VERSION)
+          lib="$IGMT_LINUX_STAGE/gmtvtk-linux-x86_64.tar.gz"
+          full="iGMT-linux-x86_64-full.tar.gz"
+          gh release download "$tag" -p "$full" -O "$RUNNER_TEMP/published.tar.gz"
+          tar -tzf "$RUNNER_TEMP/published.tar.gz" | sort > "$RUNNER_TEMP/have"
+          tar -xzOf "$lib" deps/build/.so_requires | sed -e '/^#/d' -e '/^$/d' -e 's|^|deps/build/|' | sort > "$RUNNER_TEMP/need"
+          missing=$(comm -13 "$RUNNER_TEMP/have" "$RUNNER_TEMP/need")
+          if [[ $PUBLISH == full || -n $missing ]]; then
+            echo "Publishing the full bundle. Missing from the published one: ${missing:-nothing}"
+            gh release upload "$tag" "$IGMT_LINUX_STAGE/$full" --clobber
           fi
+          gh release upload dll-latest "$lib" --clobber
