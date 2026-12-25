@@ -37016,6 +37016,9 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 			whenReady([win, s]() { openSynthTerrainDialog(win, s); });
 		});
 	}
+#if __has_include("landscape/landscape.cpp")
+	landscapeMenu(mGridTools, win, s);
+#endif
 
 	// "Terrain Modeling" (port of Mirone src_figs/multiscale.m + the mirblock.c MEX behind it): pick
 	// a moving-window method and a window size, and the chosen quantity is computed for every node.

@@ -80,6 +80,7 @@ const manual = [
     ],
     "Grid Tools" => [
         "Drainage analysis" => "83-drainage.md",
+        "Synthetic landscape" => "83b-landscape.md",
     ],
     "X,Y Plot Tool" => [
         "X,Y Plot Tool" => "40-xyplot.md",

@@ -356,6 +356,7 @@ const _LIB_SYMBOLS = (
 const _LIB_OPTIONAL = (
 	:gmtvtk_shade_pbr_h,         # method 7 with its light and material: Earth models are born with it (volume.jl)
 	:gmtvtk_capture_layer_rect_rgba, # GMT.jl export: ONE raster layer's displayed pixels + coverage alpha (gmtscript.jl)
+	:gmtvtk_set_landscape_callback, :gmtvtk_landscape_stand_h,   # Grid Tools > Synthetic landscape (src/landscape/)
 	:gmtvtk_set_plugin_state,    # a GMT plugin: 0 install / 1 installed / 2 update available (gmtplugin.jl)
 	:gmtvtk_set_plugin_offered,  # is that plugin offered here (Windows: only with GMT_jll) (gmtplugin.jl)
 	:gmtvtk_set_craft_state,     # Plot with GMT.jl: VectorCraft / PhotoCraft install / edit / update (craftapps.jl)

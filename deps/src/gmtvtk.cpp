@@ -77,6 +77,9 @@ static void workspaceShow(Scene *s);   // 77_workspace.cpp (status-corner Worksp
 static void workspaceToggle(Scene *s); // 77_workspace.cpp (that button: show <-> hide)
 static void notebookOpen(Scene *s);    // 86_notebook.cpp (Tools > Notebook > Jupyter)
 static void notebookBasicOpen(Scene *s);   // 86_notebook_basic.cpp (Tools > Notebook > Basic)
+#if __has_include("landscape/landscape.cpp")
+static void landscapeMenu(QMenu *parent, QWidget *win, Scene *s);   // Grid Tools > Synthetic landscape
+#endif
 #include "70_window.cpp"
 #include "71_nodegraph.cpp"
 #include "77_workspace.cpp"
@@ -101,3 +104,6 @@ static void notebookBasicOpen(Scene *s);   // 86_notebook_basic.cpp (Tools > Not
 #include "88_volume.cpp"
 #include "89_tilestream.cpp"
 #include "90_c_api.cpp"
+#if __has_include("landscape/landscape.cpp")       // a self-contained tool: delete the folder to unplug it
+#  include "landscape/landscape.cpp"
+#endif
