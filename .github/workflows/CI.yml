@@ -82,6 +82,18 @@ jobs:
           for f in iGMT-linux-x86_64-full gmtvtk-linux-x86_64; do
             tar -xzf "$(find "$RUNNER_TEMP/lib" -name "$f.tar.gz")" -C ~/.julia/gmtvtk_runtime deps/build
           done
+      # The globe tests drape GMT's @earth_day_06m. GMT tries its data server once, and one failed try
+      # turns downloads off: fetch it here, with retries and from the mirrors too.
+      - name: Earth picture from the GMT data servers
+        run: |
+          mkdir -p ~/.gmt/server/earth/earth_day
+          for f in gmt_data_server.txt gmt_hash_server.txt server/earth/earth_day/earth_day_06m_p.tif; do
+            ok=
+            for s in https://oceania.generic-mapping-tools.org https://fct-gmt.ualg.pt/gmt/data https://generic-mapping-tools.iag.usp.br/gmtdata; do
+              curl -fsSL --connect-timeout 15 --max-time 120 --retry 2 -o ~/.gmt/"$f" "$s/$f" && ok=1 && break
+            done
+            [[ -n $ok ]] || { echo "::error::no GMT data server gave $f"; exit 1; }
+          done
       # GMT picks its FFT backend at runtime, and on Apple silicon it picks Accelerate's vDSP —
       # which SEGFAULTS (signal 11) inside vDSP_fft2d_zip, killing the whole test process:
       #     vDSP_fft2d_zip (libvDSP.dylib) <- gmtfft_2d_vDSP <- GMT_FFT_2D (libgmt.6.7.0.dylib)
