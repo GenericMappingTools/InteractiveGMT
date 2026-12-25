@@ -237,6 +237,7 @@ struct Overlay {
 	vtkMTimeType drapeSrcMTime = 0;          // baseLine's MTime the drape was built from
 	const void  *drapeRoot = nullptr;        // the pyramid it was built against
 	size_t       drapeSig = 0;               // the on-screen tile set its heights were read from
+	int          freeOwner = -2;             // clamped: the layer it belonged to before the ground's took it (-2 = none did)
 	int    stack = 0;                       // draw-order rank in the shared vector pile (higher = on top)
 	std::vector<int> segoff;                 // per-segment start offsets (nseg+1 entries) -> rebuild cells on line<->points toggle
 	int    nseg = 0;                         // segment count (segoff has nseg+1 entries)
@@ -1047,6 +1048,7 @@ struct FlatPic {
 // three slice planes cut out of them. The layer itself is an ordinary mesh extra (isMesh) whose actor
 // draws the slices, so it has its row, its checkbox, its VE, its own axes and its Remove like any mesh.
 // `pin` is declared BEFORE `rg` so the VTK array borrowing the host's buffer goes first.
+static const double kVolumeVE = 0.1;         // the VE a volume opens with: its horizontal layer a hundredth of its width high
 struct VolumeSlices {
 	std::shared_ptr<GridPin> pin;            // the host's pin on the values `rg` reads (null: VTK copied them)
 	vtkSmartPointer<vtkRectilinearGrid> rg;  // the model's nodes, x fastest, then y, then z (z up)
@@ -1088,7 +1090,8 @@ struct VolumeSlices {
 	bool onGlobe = false;
 	double globeZ = 0.0;
 	double hk = 1.0;                  // the CUBE's own height factor (the cone): scales the vertical sections, the block and, in the flat views, the height of the horizontal slice
-	double rve = 1.0;                 // the layer's VE (gizmo) as last drawn: the relief of the horizontal layer's values (1 = flat)
+	double rve = -1.0;                // the layer's VE (gizmo) as last drawn: the relief of the horizontal layer's values, as a grid's. -1 = not drawn yet
+	double rk  = 0.0;                 // ...and what it gives: z units of the planes per unit of value (88_volume.cpp volumeRefresh)
 	// DISPLAY LIMITS on the two horizontal axes (x, y): only the nodes limLo..limHi are drawn (planes, block, cut-away).
 	// limHi < 0 = the whole axis. Dragged with the markers at the ends of the axes (88_volume.cpp VolLimit).
 	int limLo[2] = { 0, 0 }, limHi[2] = { -1, -1 };
@@ -6311,6 +6314,7 @@ static inline void sceneLayerSetVisibleByProp(Scene *s, vtkProp3D *p, bool on) {
 static void globeFrameUpdate(Scene *s, bool visible);   // 70_window.cpp: the graticule, the globe's frame
 static void sceneGlobeSync(Scene *s);                   // below: put the WHOLE scene on the sphere / take it off
 static void volumeSyncGlobe(Scene *s, ExtraObj &ex, bool on);   // 88_volume.cpp: a volume's planes follow the view mode
+static double volumeGroundZ(const VolumeSlices &v, double x, double y);   // 88_volume.cpp: the horizontal surface, relief included
 static ExtraObj *volumeUnderCursor(Scene *s);                     // 88_volume.cpp: the readout of a volume
 static bool volumeReadout(Scene *s, ExtraObj &ex, double lon, double lat, double zBody, double wz, QString &txt);
 static bool volumePickAt(Scene *s, double mx, double my, double w[3]);

@@ -15,6 +15,7 @@ Windows-only (the viewer DLL is a Windows binary).
 module InteractiveGMT
 
 using GMT
+import Pkg
 import GMT: movie, scatter!, orbits, orbits!, bar!
 # ONE NAME PER JOB: these are iGMT's OWN functions with GMT.jl's names and syntax (gmtsyntax.jl). Declared
 # before any include so no file can bind the GMT.jl function of the same name by using it first; GMT.jl's
@@ -59,6 +60,7 @@ include("points.jl")
 include("fv.jl")
 include("dispatch.jl")
 include("recipes.jl")     # iview_recipe: one method teaches iview a foreign type
+include("sphglltools.jl") # SphModel Earth models (src/sphglltools/): maps, cubes and sections through recipes
 include("package_recipes.jl")   # recipe functions for Rasters, ...
 include("xyplot.jl")     # standalone X,Y plot tool (vtkChartXY); evolution of the Profile
 include("xyanalysis.jl") # X,Y Analysis menu (remove mean/trend, derivatives, FFT, autocorr)
@@ -231,6 +233,7 @@ include("s1products.jl") # Satellite > Copernicus > Sentinel-1 SAR products: CDS
 include("s2products.jl") # Satellite > Copernicus > Sentinel-2 MSI products: CDSE search, quicklooks, product/band download, band cube
 include("landsat.jl")    # Satellite > Landsat scenes: USGS M2M or CDSE search, browse pictures, whole/band download, band cube
 include("s1orbits.jl")   # Geophysics > GMTSAR > Sentinel-1 orbits: ESA POEORB/RESORB .EOF per scene (a Remote sensing dialog tool)
+include("sphmodel_dialog.jl") # Geophysics > Seismology > Earth models (SphModel): maps, cubes, sections (a Remote sensing dialog tool)
 include("mbmesh_dialog.jl") # Geophysics > MB-System > 3-D mesh (mbmesh): MB-System's mbmesh on any point data (a Remote sensing dialog tool)
 include("RemoteS/remotes_gui.jl") # Satellite > Remote sensing: the dialogs over that submodule
 include("crsselect.jl")   # the Coordinate Reference System selector (PROJ catalogue; 73_crsselect.cpp)
@@ -305,6 +308,19 @@ end
 			precompile(Tuple{typeof(Core.kwcall), NamedTuple{(:band, :mtl), Tuple{Int, String}}, typeof(fn), String})
 		end
 		##
+
+		# SphModel Earth models (sphglltools.jl): RUN on a tiny model in memory; the file readers are compile only
+		let S = SphGLLTools
+			zone(r1, r2) = S.Zone(r1, r2, 1, [r1, r1, r2, r2], 1, ones(3, 2), zeros(3, 2))
+			m = S._model("", "vs", [zone(0.94, 0.987), zone(0.9, 0.94), zone(0.5462, 0.9)], ones(Float32, 2, 2, 2),
+			             [0.5, 1.0], [5.0, 5.0], [5.0, 5.0])
+			for pert in (false, true)
+				depthcube(m, [10.0, 300.0]; inc=90, pert);  depthcube(m, 100:200:300; inc=90, pert);  depthslice(m, 300; inc=90, pert)
+				section(m, (0.0, 0.0), (90.0, 0.0), [10.0, 300.0]; inc=45, pert)
+			end
+			precompile(SphModel, (String, String))
+			precompile(_rs_sphmodel, (Ptr{Cvoid}, Dict{String,String}, IOBuffer))
+		end
 	end
 end
 ##

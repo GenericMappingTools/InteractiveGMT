@@ -42,6 +42,7 @@ const manual = [
         ],
         "Seismology" => [
             "Seismic stations & waveforms" => "84-seisstations.md",
+            "Earth models (SphModel)"      => "85-sphmodel.md",
         ],
         "MB-System" => [
             "mbgrid"                          => "75-mbgrid.md",

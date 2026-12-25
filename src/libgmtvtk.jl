@@ -328,7 +328,7 @@ const _LIB_SYMBOLS = (
 	:gmtvtk_gsview_set_lib, :gmtvtk_gsview_open, :gmtvtk_gsview_set_ps,       # GSview (gsview.jl)
 	:gmtvtk_gsview_is_alive, :gmtvtk_gsview_close, :gmtvtk_gsview_raise, :gmtvtk_gsview_set_title,
 	:gmtvtk_progress_show, :gmtvtk_progress_show_async, :gmtvtk_progress_update,
-	:gmtvtk_progress_status, :gmtvtk_progress_close,
+	:gmtvtk_progress_status, :gmtvtk_progress_stopped, :gmtvtk_progress_close,
 	:gmtvtk_script_editor_show_h, :gmtvtk_script_editor_text_h,   # File > Plot with GMT.jl editor text
 	:gmtvtk_script_editor_set_text_h, :gmtvtk_nodegraph_show_h,   # ...and its Graph… window (nodescript.jl)
 	:gmtvtk_nodegraph_preview_h,                                   # ...with the figure after each step
@@ -354,6 +354,7 @@ const _LIB_SYMBOLS = (
 # A symbol graduates from here into `_LIB_SYMBOLS` once its C side is on master — at that point every
 # build really does have it, and a library without it really is stale.
 const _LIB_OPTIONAL = (
+	:gmtvtk_shade_pbr_h,         # method 7 with its light and material: Earth models are born with it (volume.jl)
 	:gmtvtk_capture_layer_rect_rgba, # GMT.jl export: ONE raster layer's displayed pixels + coverage alpha (gmtscript.jl)
 	:gmtvtk_set_plugin_state,    # a GMT plugin: 0 install / 1 installed / 2 update available (gmtplugin.jl)
 	:gmtvtk_set_plugin_offered,  # is that plugin offered here (Windows: only with GMT_jll) (gmtplugin.jl)

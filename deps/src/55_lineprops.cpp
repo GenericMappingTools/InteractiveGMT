@@ -1057,8 +1057,7 @@ static double groundZAt(Scene *s, double x, double y) {
 		// On the globe the slice's z is a radius, scaled into the body's units (VolumeSlices::globeZ, the same
 		// factor its planes were given), or the line would be laid at a different radius than the layer it
 		// is clamped to.
-		const double zs = v.rg->GetZCoordinates()->GetTuple1(v.at[2]);
-		return v.onGlobe ? zs * v.globeZ : zs;
+		return volumeGroundZ(v, x, y);
 	}
 	return sampleActiveZ(s, x, y);
 }
@@ -1647,6 +1646,16 @@ static void lineDrapeBuild(Scene *s, Overlay &o) {
 	DrawnSurf ds;
 	const bool have = drawnSurfOf(s, ds);
 	o.drapeSrcMTime = in->GetMTime();
+	// A CLAMPED LINE BELONGS TO THE GROUND IT STANDS ON. Its heights are the active layer's, in that layer's own units, so
+	// that layer's scale draws them. The scale of the layer it was added on put it at another level than the ground.
+	if (sceneHasGround(s)) {
+		const int own = activeOwnerTag(s);
+		if (o.veOwner != own) {
+			if (o.freeOwner == -2) o.freeOwner = o.veOwner;
+			o.veOwner = own;
+			if (o.actor && !s->globe) o.actor->SetScale(s->xfac, 1.0, layerZScale(s, own));
+		}
+	}
 	o.drapeRoot = have ? (const void *)ds.root : nullptr;
 	if (!o.drapePD) o.drapePD = vtkSmartPointer<vtkPolyData>::New();
 
@@ -1770,7 +1779,9 @@ static void sceneRedrapeClamped(Scene *s) {
 	if (!s) return;
 	bool any = false;
 	for (auto &o : s->overlays) if (o.clamped && o.drapePD) { any = true;  break; }
-	const bool polyGround = !s->polys.empty() && sceneHasGround(s);
+	const bool ground = sceneHasGround(s);
+	const bool polyGround = !s->polys.empty() && ground;
+	const int own = activeOwnerTag(s);
 	if (!any && !polyGround) return;
 	DrawnSurf ds;
 	const bool have = drawnSurfOf(s, ds);
@@ -1779,7 +1790,7 @@ static void sceneRedrapeClamped(Scene *s) {
 	std::map<vtkPolyData *, TileLat> cache;
 	for (auto &o : s->overlays) {
 		if (!o.clamped || !o.drapePD || !o.baseLine) continue;
-		if (o.baseLine->GetMTime() != o.drapeSrcMTime || o.drapeRoot != root)
+		if (o.baseLine->GetMTime() != o.drapeSrcMTime || o.drapeRoot != root || (ground && o.veOwner != own))
 			lineDrapeBuild(s, o);
 		else if (o.drapeSig != sig)
 			lineDrapeHeights(s, o, have ? &ds : nullptr, sig, cache);
@@ -1787,8 +1798,23 @@ static void sceneRedrapeClamped(Scene *s) {
 	// A polygon's outline is draped by its own rebuild (polyRebuildLine -> polyDrapeCorners, which reads
 	// the same DrawnSampler): re-run it when the tiles it was laid on have been replaced.
 	if (polyGround)
-		for (auto &pg : s->polys)
-			if (pg.line && pg.drapeSig != sig) { pg.drapeSig = sig;  polyRebuildLine(s, pg); }
+		for (auto &pg : s->polys) {
+			if (!pg.line || (pg.drapeSig == sig && !(pg.clamped && pg.veOwner != own))) continue;
+			pg.drapeSig = sig;
+			if (pg.clamped) {                       // as a clamped line: on the ground's scale, and at the height it has now
+				pg.veOwner = own;
+				if (!s->globe) {
+					pg.line->SetScale(s->xfac, 1.0, layerZScale(s, own));
+					if (pg.fill) pg.fill->SetScale(s->xfac, 1.0, layerZScale(s, own));
+				}
+				if (activeVolumeGround(s))
+					for (auto &q : pg.v) {
+						const double h = groundZAt(s, lonOntoGrid(s, q[0]), q[1]);
+						if (!std::isnan(h)) q[2] = h;
+					}
+			}
+			polyRebuildLine(s, pg);
+		}
 }
 
 // The GROUP half: clamp/unclamp every member of an overlay group at once — "Plate boundaries PB" is
@@ -1836,7 +1862,13 @@ static void lineSetClamped(Scene *s, const LineRef &lr, bool on) {
 			// Drawn from its drape while clamped, from its own geometry once released — through the one
 			// function that seats an overlay's mapper input, so the globe hook moves with it.
 			if (on) lineDrapeBuild(s, o);
-			else  { o.drapePD = nullptr;  o.drapeSrc.clear();  o.drapeZ0.clear(); }
+			else {
+				o.drapePD = nullptr;  o.drapeSrc.clear();  o.drapeZ0.clear();
+				if (o.freeOwner != -2) {                 // its own z again: back on the layer it was added on
+					o.veOwner = o.freeOwner;  o.freeOwner = -2;
+					if (o.actor && !s->globe) o.actor->SetScale(s->xfac, 1.0, layerZScale(s, o.veOwner));
+				}
+			}
 			overlayRefreshSource(s, o);
 			// A draped line is real 3-D geometry that terrain in front of it must HIDE; a flat one is a
 			// map annotation drawn over everything. That rule lives in applyVectorStacking and reads

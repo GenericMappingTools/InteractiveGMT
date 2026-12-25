@@ -41,7 +41,7 @@ function _vw_grid_picture(scene::Ptr{Cvoid}, name::String, G::GMTgrid)::GMTimage
 	isempty(tag) && (tag = String(_default_cmap(G)))
 	zr = _script_zrange(G)
 	zr === nothing && error("the grid has no finite values to draw")
-	C = GMT.makecpt(cmap=Symbol(tag), range=zr, continuous=true)
+	C = GMT.makecpt(cmap=_cmap_arg(Symbol(tag)), range=zr, continuous=true)
 	return GMT.grdimage(G, cmap=C, img_out=true)
 end
 

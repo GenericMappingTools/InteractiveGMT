@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+<class>RemoteSSphmodel</class>
+<widget class="QDialog" name="RemoteSSphmodel">
+ <property name="geometry"><rect><x>0</x><y>0</y><width>520</width><height>543</height></rect></property>
+ <property name="windowTitle"><string>Earth models (SphModel)</string></property>
+<widget class="QGroupBox" name="gb_model">
+ <property name="toolTip"><string>The model shown: where it is on this computer, and which of its parameters.</string></property>
+ <property name="geometry"><rect><x>11</x><y>11</y><width>498</width><height>118</height></rect></property>
+ <property name="title"><string>Model</string></property>
+<widget class="QLabel" name="lbl_dir">
+ <property name="geometry"><rect><x>11</x><y>27</y><width>64</width><height>26</height></rect></property>
+ <property name="text"><string>Folder</string></property>
+</widget>
+<widget class="QLineEdit" name="p_dir">
+ <property name="geometry"><rect><x>81</x><y>27</y><width>378</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The folder of the model: the one that holds the folders mantle, crust and 1D_mean. Without crust the first 80 km are empty; without 1D_mean only absolute values can be shown.</string></property>
+ <property name="refresh" stdset="0"><bool>true</bool></property>
+</widget>
+<widget class="QToolButton" name="browse_p_dir">
+ <property name="geometry"><rect><x>463</x><y>27</y><width>24</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Choose the folder of the model</string></property>
+ <property name="text"><string>...</string></property>
+ <property name="dir" stdset="0"><bool>true</bool></property>
+</widget>
+<widget class="QLabel" name="lbl_prm">
+ <property name="geometry"><rect><x>11</x><y>57</y><width>64</width><height>26</height></rect></property>
+ <property name="text"><string>Parameter</string></property>
+</widget>
+<widget class="QComboBox" name="p_prm">
+ <property name="geometry"><rect><x>81</x><y>57</y><width>120</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The parameters found in the folder: vs, vp (km/s), rho (g/cm3)...</string></property>
+ <property name="refresh" stdset="0"><bool>true</bool></property>
+</widget>
+<widget class="QLabel" name="lbl_val">
+ <property name="geometry"><rect><x>213</x><y>57</y><width>44</width><height>26</height></rect></property>
+ <property name="text"><string>Values</string></property>
+</widget>
+<widget class="QComboBox" name="p_val">
+ <property name="geometry"><rect><x>259</x><y>57</y><width>228</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The difference, in %, from the mean of the model at each depth (needs 1D_mean), or the values themselves.</string></property>
+ <item><property name="text"><string>Difference from the mean (%)</string></property></item>
+ <item><property name="text"><string>Absolute values</string></property></item>
+</widget>
+<widget class="QLabel" name="lbl_nmax">
+ <property name="geometry"><rect><x>11</x><y>87</y><width>64</width><height>26</height></rect></property>
+ <property name="text"><string>Max degree</string></property>
+</widget>
+<widget class="QLineEdit" name="p_nmax">
+ <property name="geometry"><rect><x>81</x><y>87</y><width>60</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Stop the spherical harmonics of the mantle at this degree: a lower number gives a smoother picture. Empty = everything the model has.</string></property>
+ <property name="placeholderText"><string>all</string></property>
+</widget>
+</widget>
+<widget class="QGroupBox" name="gb_what">
+ <property name="toolTip"><string>What to make from the model, and at which depths.</string></property>
+ <property name="geometry"><rect><x>11</x><y>135</y><width>498</width><height>88</height></rect></property>
+ <property name="title"><string>Result</string></property>
+<widget class="QRadioButton" name="p_volume">
+ <property name="geometry"><rect><x>11</x><y>27</y><width>100</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Many depths, in 3-D in this window: three planes (a longitude, a latitude and a depth) that you move with the Volume slices dialog.</string></property>
+ <property name="text"><string>3-D volume</string></property>
+ <property name="checked"><bool>true</bool></property>
+ <property name="refresh" stdset="0"><bool>true</bool></property>
+</widget>
+<widget class="QRadioButton" name="p_map">
+ <property name="geometry"><rect><x>121</x><y>27</y><width>60</width><height>26</height></rect></property>
+ <property name="toolTip"><string>One depth, as a flat grid in this window.</string></property>
+ <property name="text"><string>Map</string></property>
+ <property name="refresh" stdset="0"><bool>true</bool></property>
+</widget>
+<widget class="QRadioButton" name="p_cube">
+ <property name="geometry"><rect><x>191</x><y>27</y><width>130</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Many depths, as a cube in this window: one flat map at a time, changed with the layer slider.</string></property>
+ <property name="text"><string>Stack of maps</string></property>
+ <property name="refresh" stdset="0"><bool>true</bool></property>
+</widget>
+<widget class="QRadioButton" name="p_section">
+ <property name="geometry"><rect><x>331</x><y>27</y><width>150</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Along the great circle between two points. It opens in a window of its own, both axes in km.</string></property>
+ <property name="text"><string>Vertical section</string></property>
+ <property name="refresh" stdset="0"><bool>true</bool></property>
+</widget>
+<widget class="QLabel" name="lbl_depth">
+ <property name="geometry"><rect><x>11</x><y>57</y><width>40</width><height>26</height></rect></property>
+ <property name="text"><string>Depth</string></property>
+</widget>
+<widget class="QLineEdit" name="p_depth">
+ <property name="geometry"><rect><x>55</x><y>57</y><width>60</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The depth of the map, in km.</string></property>
+ <property name="text"><string>100</string></property>
+</widget>
+<widget class="QLabel" name="lbl_z0">
+ <property name="geometry"><rect><x>135</x><y>57</y><width>74</width><height>26</height></rect></property>
+ <property name="text"><string>Depths from</string></property>
+</widget>
+<widget class="QLineEdit" name="p_z0">
+ <property name="geometry"><rect><x>213</x><y>57</y><width>60</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The first depth of the volume, stack or section, in km.</string></property>
+ <property name="text"><string>50</string></property>
+</widget>
+<widget class="QLabel" name="lbl_z1">
+ <property name="geometry"><rect><x>281</x><y>57</y><width>18</width><height>26</height></rect></property>
+ <property name="text"><string>to</string></property>
+</widget>
+<widget class="QLineEdit" name="p_z1">
+ <property name="geometry"><rect><x>301</x><y>57</y><width>60</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The last depth of the volume, stack or section, in km.</string></property>
+ <property name="text"><string>2850</string></property>
+</widget>
+<widget class="QLabel" name="lbl_dz">
+ <property name="geometry"><rect><x>369</x><y>57</y><width>34</width><height>26</height></rect></property>
+ <property name="text"><string>every</string></property>
+</widget>
+<widget class="QLineEdit" name="p_dz">
+ <property name="geometry"><rect><x>407</x><y>57</y><width>60</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The distance between depths, in km.</string></property>
+ <property name="text"><string>50</string></property>
+</widget>
+<widget class="QLabel" name="lbl_km">
+ <property name="geometry"><rect><x>471</x><y>57</y><width>20</width><height>26</height></rect></property>
+ <property name="text"><string>km</string></property>
+</widget>
+</widget>
+<widget class="QGroupBox" name="gb_region">
+ <property name="toolTip"><string>The part of the Earth that the 3-D volume, the map or the stack of maps covers. A vertical section does not use it.</string></property>
+ <property name="geometry"><rect><x>11</x><y>229</y><width>498</width><height>88</height></rect></property>
+ <property name="title"><string>Region of the volume or maps (degrees)</string></property>
+<widget class="QLabel" name="lbl_rg_w">
+ <property name="geometry"><rect><x>11</x><y>27</y><width>14</width><height>26</height></rect></property>
+ <property name="text"><string>W</string></property>
+</widget>
+<widget class="QLineEdit" name="p_rg_w">
+ <property name="geometry"><rect><x>27</x><y>27</y><width>68</width><height>26</height></rect></property>
+ <property name="toolTip"><string>West limit, in degrees.</string></property>
+ <property name="text"><string>-180</string></property>
+</widget>
+<widget class="QLabel" name="lbl_rg_e">
+ <property name="geometry"><rect><x>103</x><y>27</y><width>14</width><height>26</height></rect></property>
+ <property name="text"><string>E</string></property>
+</widget>
+<widget class="QLineEdit" name="p_rg_e">
+ <property name="geometry"><rect><x>119</x><y>27</y><width>68</width><height>26</height></rect></property>
+ <property name="toolTip"><string>East limit, in degrees.</string></property>
+ <property name="text"><string>180</string></property>
+</widget>
+<widget class="QLabel" name="lbl_rg_s">
+ <property name="geometry"><rect><x>195</x><y>27</y><width>14</width><height>26</height></rect></property>
+ <property name="text"><string>S</string></property>
+</widget>
+<widget class="QLineEdit" name="p_rg_s">
+ <property name="geometry"><rect><x>211</x><y>27</y><width>68</width><height>26</height></rect></property>
+ <property name="toolTip"><string>South limit, in degrees.</string></property>
+ <property name="text"><string>-90</string></property>
+</widget>
+<widget class="QLabel" name="lbl_rg_n">
+ <property name="geometry"><rect><x>287</x><y>27</y><width>14</width><height>26</height></rect></property>
+ <property name="text"><string>N</string></property>
+</widget>
+<widget class="QLineEdit" name="p_rg_n">
+ <property name="geometry"><rect><x>303</x><y>27</y><width>68</width><height>26</height></rect></property>
+ <property name="toolTip"><string>North limit, in degrees.</string></property>
+ <property name="text"><string>90</string></property>
+</widget>
+<widget class="QLabel" name="lbl_inc">
+ <property name="geometry"><rect><x>379</x><y>27</y><width>34</width><height>26</height></rect></property>
+ <property name="text"><string>Step</string></property>
+</widget>
+<widget class="QLineEdit" name="p_inc">
+ <property name="geometry"><rect><x>417</x><y>27</y><width>70</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The distance between grid nodes, in degrees.</string></property>
+ <property name="text"><string>1</string></property>
+</widget>
+<widget class="QPushButton" name="drawrect_rgrect">
+ <property name="geometry"><rect><x>11</x><y>57</y><width>130</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Draw a rectangle in the window: its limits become the region. Press again to cancel.</string></property>
+ <property name="text"><string>Draw rectangle</string></property>
+ <property name="needsmap" stdset="0"><bool>true</bool></property>
+ <property name="autoDefault"><bool>false</bool></property>
+</widget>
+<widget class="QPushButton" name="run_global">
+ <property name="geometry"><rect><x>151</x><y>57</y><width>100</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Set the region to the whole Earth.</string></property>
+ <property name="text"><string>Whole Earth</string></property>
+ <property name="autoDefault"><bool>false</bool></property>
+</widget>
+</widget>
+<widget class="QGroupBox" name="gb_section">
+ <property name="toolTip"><string>Only for the result &quot;Vertical section&quot;: a cut of the Earth from the surface down, along the shortest path between two points. These are the longitude and latitude, in degrees, of the points where the cut starts and ends. The other results do not use them.</string></property>
+ <property name="geometry"><rect><x>11</x><y>323</y><width>498</width><height>58</height></rect></property>
+ <property name="title"><string>Vertical section: from where to where (lon, lat, degrees)</string></property>
+<widget class="QLabel" name="lbl_a">
+ <property name="geometry"><rect><x>11</x><y>27</y><width>34</width><height>26</height></rect></property>
+ <property name="text"><string>From</string></property>
+</widget>
+<widget class="QLineEdit" name="p_lon1">
+ <property name="geometry"><rect><x>47</x><y>27</y><width>56</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Longitude of the point where the section starts, in degrees (west is negative).</string></property>
+ <property name="text"><string>-25</string></property>
+</widget>
+<widget class="QLineEdit" name="p_lat1">
+ <property name="geometry"><rect><x>107</x><y>27</y><width>56</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Latitude of the point where the section starts, in degrees (south is negative).</string></property>
+ <property name="text"><string>0</string></property>
+</widget>
+<widget class="QLabel" name="lbl_b">
+ <property name="geometry"><rect><x>173</x><y>27</y><width>18</width><height>26</height></rect></property>
+ <property name="text"><string>to</string></property>
+</widget>
+<widget class="QLineEdit" name="p_lon2">
+ <property name="geometry"><rect><x>193</x><y>27</y><width>56</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Longitude of the point where the section ends, in degrees (west is negative).</string></property>
+ <property name="text"><string>50</string></property>
+</widget>
+<widget class="QLineEdit" name="p_lat2">
+ <property name="geometry"><rect><x>253</x><y>27</y><width>56</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Latitude of the point where the section ends, in degrees (south is negative).</string></property>
+ <property name="text"><string>25</string></property>
+</widget>
+<widget class="QPushButton" name="pickline_line">
+ <property name="geometry"><rect><x>357</x><y>27</y><width>130</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Take the two points from a line in the window instead of typing them. Press this, then click the line (Draw &gt; Line makes one): its first and last points are used, and the result changes to Vertical section. Press again to cancel.</string></property>
+ <property name="text"><string>Pick a line</string></property>
+ <property name="needsmap" stdset="0"><bool>true</bool></property>
+ <property name="autoDefault"><bool>false</bool></property>
+</widget>
+</widget>
+<widget class="QGroupBox" name="gb_get">
+ <property name="geometry"><rect><x>11</x><y>387</y><width>498</width><height>88</height></rect></property>
+ <property name="toolTip"><string>Download a published Earth model to this computer. It then becomes the model of this dialog, now and in the next sessions.</string></property>
+ <property name="title"><string>Get a model: GLAD-M25</string></property>
+<widget class="QLabel" name="lbl_get">
+ <property name="geometry"><rect><x>11</x><y>27</y><width>476</width><height>26</height></rect></property>
+ <property name="toolTip"><string>GLAD-M25 is a model of the whole crust and mantle by Lei et al., 2020, Geophysical Journal International 223, 1-21: vsv, vsh, vpv, vph, eta and rho. Cite that paper if you use it. It comes from github.com/caiociardelli/gladm25.</string></property>
+ <property name="text"><string>Global model of the crust and mantle (Lei et al., 2020), 6 parameters, 310 MB.</string></property>
+</widget>
+<widget class="QLabel" name="lbl_dldir">
+ <property name="geometry"><rect><x>11</x><y>57</y><width>46</width><height>26</height></rect></property>
+ <property name="text"><string>Save in</string></property>
+</widget>
+<widget class="QLineEdit" name="p_dldir">
+ <property name="geometry"><rect><x>61</x><y>57</y><width>288</width><height>26</height></rect></property>
+ <property name="toolTip"><string>The folder where the model is saved, in a folder gladm25 made inside it. Empty = you are asked when you press Download.</string></property>
+ <property name="placeholderText"><string>asked when you press Download</string></property>
+</widget>
+<widget class="QToolButton" name="browse_p_dldir">
+ <property name="geometry"><rect><x>353</x><y>57</y><width>24</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Choose the folder where the model is saved</string></property>
+ <property name="text"><string>...</string></property>
+ <property name="dir" stdset="0"><bool>true</bool></property>
+</widget>
+<widget class="QPushButton" name="run_download">
+ <property name="geometry"><rect><x>387</x><y>57</y><width>100</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Download GLAD-M25 and make it the model of this dialog, now and in the next sessions. Files already there are kept, so an interrupted download goes on from where it stopped.</string></property>
+ <property name="text"><string>Download</string></property>
+ <property name="busy" stdset="0"><string>Downloading GLAD-M25…</string></property>
+ <property name="autoDefault"><bool>false</bool></property>
+</widget>
+</widget>
+<widget class="QLabel" name="lbl_status">
+ <property name="geometry"><rect><x>45</x><y>481</y><width>340</width><height>54</height></rect></property>
+ <property name="text"><string></string></property>
+ <property name="wordWrap"><bool>true</bool></property>
+</widget>
+<widget class="QToolButton" name="tutorial">
+ <property name="geometry"><rect><x>11</x><y>508</y><width>24</width><height>24</height></rect></property>
+ <property name="toolTip"><string>Open the Earth models (SphModel) page of the manual: every field of this dialog explained.</string></property>
+ <property name="text"><string>?</string></property>
+ <property name="page" stdset="0"><string>85-sphmodel</string></property>
+</widget>
+<widget class="QPushButton" name="run_show">
+ <property name="geometry"><rect><x>398</x><y>507</y><width>111</width><height>26</height></rect></property>
+ <property name="toolTip"><string>Compute it and show it.</string></property>
+ <property name="text"><string>Show</string></property>
+ <property name="busy" stdset="0"><string>Computing the Earth model…</string></property>
+ <property name="autoDefault"><bool>false</bool></property>
+</widget>
+</widget>
+<resources/>
+<connections/>
+</ui>

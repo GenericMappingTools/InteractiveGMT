@@ -16905,6 +16905,15 @@ public:
 					                     ? QString("All files (*)") : bt->property("filter").toString();
 					const QString title = bt->toolTip().isEmpty() ? QString("Choose a file") : bt->toolTip();
 					QString fn;
+					if (bt->property("dir").toBool()) {              // the box takes a FOLDER
+						const QString cur = le->text().trimmed();
+						fn = QFileDialog::getExistingDirectory(d, title, QDir(cur).exists() && !cur.isEmpty() ? cur : prefStartDir());
+						if (fn.isEmpty()) return;
+						rememberStartDir(fn + "/x");
+						le->setText(QDir::toNativeSeparators(fn));
+						if (le->property("refresh").toBool()) refresh();
+						return;
+					}
 					if (bt->property("save").toBool())
 						fn = QFileDialog::getSaveFileName(d, title, prefStartDir(), filter);
 					else if (bt->property("multi").toBool())
@@ -36058,6 +36067,8 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 			};
 			QTimer::singleShot(0, win, *step);
 		});
+		// SphModel global tomography models: maps, cubes, sections (src/sphmodel_dialog.jl)
+		mGphy->addAction("Earth models (SphModel)…", [win, s]() { openRemoteSDialog(win, s, "sphmodel"); });
 		mGphy->addSeparator();
 		mGphy->addAction("Focal mechanisms", [win, s, visibleRegion]() {
 			if (!g_juliaFocal) {

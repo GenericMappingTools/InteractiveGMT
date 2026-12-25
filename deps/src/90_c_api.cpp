@@ -1756,6 +1756,11 @@ GMTVTK_API void gmtvtk_progress_status(int value, const char *label) {
 	QApplication::processEvents();
 }
 
+// Did the user close the progress window (its X)? A run that can be stopped asks this and stops.
+GMTVTK_API int gmtvtk_progress_stopped() {
+	return (g_progress && g_progress->wasCanceled()) ? 1 : 0;
+}
+
 // Update the progress value. Does nothing if no dialog is shown.
 GMTVTK_API void gmtvtk_progress_update(int value) {
 	if (g_progress) {
@@ -15797,6 +15802,53 @@ GMTVTK_API int gmtvtk_volume_height_test(void *handle, double hk) {
 	for (auto &e : s->extras) if (e.vol) { e.vol->hk = hk; volumeRefresh(s, e); applyVE(s); return 1; }
 	return 0;
 }
+// Where volume `name` is drawn: out2 = the world z of its lowest and highest points.
+GMTVTK_API int gmtvtk_volume_level_test(void *handle, const char *name, double *out2) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win || !name) return 0;
+	for (auto &e : s->extras) {
+		if (!e.vol || !e.actor || e.name != name) continue;
+		const double *b = e.actor->GetBounds();
+		out2[0] = b[4];  out2[1] = b[5];
+		return 1;
+	}
+	return 0;
+}
+// The gizmo's arrow on the active layer, in one call: its VE set to `ve` and applied, as the drag's MouseMove does (20_gizmo.cpp).
+GMTVTK_API int gmtvtk_volume_ve_test(void *handle, double ve) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win) return 0;
+	double *vp = activeVEPtr(s);
+	if (!vp) return 0;
+	*vp = std::clamp(ve, 1.0e-6, 1.0e6);
+	applyVE(s);
+	return 1;
+}
+// The colours the light bake gave the first volume's planes: out[0] = their mean (0..255), out[1] = how many points have them,
+// out[2] = the mean over the points of the vertical planes alone; out[3], out[4] = method 7's occlusion and shadow switches.
+GMTVTK_API int gmtvtk_volume_shade_test(void *handle, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win) return 0;
+	for (auto &e : s->extras) {
+		auto *m = (e.vol && e.actor) ? vtkPolyDataMapper::SafeDownCast(e.actor->GetMapper()) : nullptr;
+		vtkPolyData *pd = m ? vtkPolyData::SafeDownCast(m->GetInput()) : nullptr;
+		vtkDataArray *c = pd ? pd->GetPointData()->GetArray("hillshade") : nullptr;
+		vtkDataArray *nd = pd ? pd->GetPointData()->GetArray("volnode") : nullptr;
+		if (!c || !nd) return 0;
+		double all = 0.0, wall = 0.0;
+		vtkIdType nw = 0;
+		for (vtkIdType i = 0; i < c->GetNumberOfTuples(); i++) {
+			const double q = (c->GetComponent(i, 0) + c->GetComponent(i, 1) + c->GetComponent(i, 2)) / 3.0;
+			all += q;
+			if (nd->GetComponent(i, 3) != 2.0) { wall += q;  nw++; }
+		}
+		out[0] = all / std::max<vtkIdType>(1, c->GetNumberOfTuples());  out[1] = (double)c->GetNumberOfTuples();
+		out[2] = wall / std::max<vtkIdType>(1, nw);
+		out[3] = s->bakeAO ? 1.0 : 0.0;  out[4] = s->bakeShadows ? 1.0 : 0.0;
+		return 1;
+	}
+	return 0;
+}
 // The frame of the first volume, to be compared: out[0..5] = the axes box's bounds, out[6..11] = the volume actor's world bounds,
 // out[12], out[13] = the layer's own zmin / zmax (ExtraObj), out[14] = its height factor, out[15], out[16] = the smallest / largest
 // Z number drawn, out[17], out[18] = the world z each of those two stands at, out[19] = the number of Volume slices
@@ -17628,8 +17680,7 @@ GMTVTK_API int gmtvtk_add_volume_h(void *handle, const float *v, int nx, int ny,
 	vol->rg->SetZCoordinates(az);
 	vol->rg->GetPointData()->SetScalars(val);
 	vol->n[0] = nx;  vol->n[1] = ny;  vol->n[2] = nz;
-	// All three through the middle: a depth slice at the top would lid the box and hide the other two.
-	vol->at[0] = nx / 2;  vol->at[1] = ny / 2;  vol->at[2] = nz - 1;   // the depth slice starts at the top (z increases upwards)
+	vol->at[0] = nx / 2;  vol->at[1] = ny / 2;  vol->at[2] = volumeTopNode(*vol);   // the depth slice starts at the top
 	vol->label = label ? label : "";
 	return volumeAddLayer(s, vol, val, cz, crgb, ncolor, geog, name);
 }
@@ -17676,8 +17727,9 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 	// THE CUBE'S HEIGHT starts at 4 (VolumeSlices::hk, the Volume slices dialog's height box): at 1 the box
 	// stands a tenth as tall as it is wide (kVEReference) and the vertical slices are thin strips seen edge-on.
 	// The layer's VE (the gizmo) is a different thing, as on every other surface: the relief of the horizontal
-	// layer's values. It starts at 1 = flat.
-	ex.ve     = 1.0;
+	// layer's values, drawn at the scale of any grid (88_volume.cpp volumeRelief). It starts LOW (user order, 2026-12-25):
+	// a model's values fill their palette everywhere, so a grid's tenth of the width stood as a range of mountains.
+	ex.ve     = kVolumeVE;
 	// ITS OWN FRAME, as a grid's: the node box and the depth range. That is what its own vertical
 	// normaliser (sceneZRefForExtra) is measured from, so km of depth stand in proportion to degrees
 	// of footprint instead of being drawn as raw numbers.
@@ -17704,7 +17756,6 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 	ex.actor  = vtkSmartPointer<vtkActor>::New();
 	ex.actor->SetMapper(map);
 	ex.actor->GetProperty()->LightingOff();                // a slice shows the model's values, not a relief
-	ex.actor->SetScale(s->xfac, 1.0, sceneZRefForExtra(s, ex) * ex.ve);
 	ex.actor->SetVisibility(0);
 	s->ren->AddActor(ex.actor);
 	ex.name   = (name && name[0]) ? name : ("Volume " + std::to_string((int)s->extras.size() + 1));
@@ -17723,19 +17774,23 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 	// AN EMPTY LAUNCHER has no 3-D view to go back to: the one it keeps (sav_*) was primed for its 1x1
 	// placeholder, straight down from one unit above it. The adopt that follows leaves flat 2-D through
 	// that saved view and then only re-aims and zooms it, so the model was seen from INSIDE, top-down.
-	// Prime it with a 3-D view: from the SOUTH-WEST (so the longitude AND the latitude slice both face
-	// the user), 35 degrees up, far enough back to take the whole box in -- at the scale the adopt is
+	// Prime it with a 3-D view: from bearing 200, south-south-west (so the longitude AND the latitude
+	// slice both face the user), 35 degrees up, far enough back to take the whole box in -- at the scale the adopt is
 	// about to give this layer (x: cos(mid-lat)).
 	if (s->emptyStart && s->flat2d) {
 		const double xf = geog ? std::max(1e-6, std::cos(0.5 * (fb[2] + fb[3]) * vtkMath::Pi() / 180.0)) : 1.0;
 		const double H  = std::max(std::fabs(fb[1] - fb[0]) * xf, std::fabs(fb[3] - fb[2]));
 		const double zs = std::fabs(fb[5] - fb[4]);
-		const double zf = ((zs > 0.0 && H > 0.0) ? kVEReference * H / zs : 1.0) * s->extras.back().ve;
+		const double zf = (zs > 0.0 && H > 0.0) ? kVEReference * H / zs : 1.0;
 		const double f[3] = { 0.5 * (fb[0] + fb[1]) * xf, 0.5 * (fb[2] + fb[3]), 0.5 * (fb[4] + fb[5]) * zf };
+		// The occlusion radius is a tenth of the scene's diagonal (buildSceneContent), and that scene was the 1x1 placeholder.
+		const double ww = (fb[1] - fb[0]) * xf, hh = fb[3] - fb[2], dd = zs * zf * vol->hk;
+		const double diag = std::sqrt(ww * ww + hh * hh + dd * dd);
+		if (diag > 0.0) { s->ssaoRadius = 0.1 * diag;  s->ssaoBias = 1e-4 * diag; }
 		const double el = 35.0 * vtkMath::Pi() / 180.0, dist = 3.0 * H;
 		for (int i = 0; i < 3; i++) s->sav_foc[i] = f[i];
-		const double h = dist * std::cos(el) / std::sqrt(2.0);
-		s->sav_pos[0] = f[0] - h;  s->sav_pos[1] = f[1] - h;  s->sav_pos[2] = f[2] + dist * std::sin(el);
+		const double h = dist * std::cos(el), az = 200.0 * vtkMath::Pi() / 180.0;
+		s->sav_pos[0] = f[0] + h * std::sin(az);  s->sav_pos[1] = f[1] + h * std::cos(az);  s->sav_pos[2] = f[2] + dist * std::sin(el);
 		s->sav_vup[0] = 0.0;  s->sav_vup[1] = 0.0;  s->sav_vup[2] = 1.0;
 		s->sav_parallel = 0;
 		// ...and the WINDOW's data frame is now the model's box, as gmtvtk_frame_for_image_h makes it the
@@ -17747,6 +17802,9 @@ static int volumeAddLayer(Scene *s, std::shared_ptr<VolumeSlices> vol, vtkDataAr
 		// holding data through the volume extra itself (sceneHasGrid).
 		s->x0 = fb[0];  s->x1 = fb[1];  s->y0 = fb[2];  s->y1 = fb[3];
 	}
+	// Its scale and its layer's relief, from THE function that gives them to every element. Set here by hand, a volume added
+	// to a window that already had one kept a depth scale multiplied by the relief's VE: a tenth of its height.
+	applyVE(s);
 	volHeightEnsure(s);
 	volLimitEnsure(s);                                    // the cube's height handle (88_volume.cpp), once per window
 	applyGridStacking(s);
@@ -18963,7 +19021,7 @@ GMTVTK_API int gmtvtk_open_vtk_h(void *handle, const char *path, const char *nam
 			vol->rg->SetXCoordinates(pos[0]);  vol->rg->SetYCoordinates(pos[1]);  vol->rg->SetZCoordinates(pos[2]);
 			vol->n[0] = vol->n[1] = vol->n[2] = N;
 		}
-		for (int a = 0; a < 3; a++) vol->at[a] = vol->n[a] / 2;
+		vol->at[0] = vol->n[0] / 2;  vol->at[1] = vol->n[1] / 2;  vol->at[2] = volumeTopNode(*vol);
 		vol->label = (L.vval && L.vval->GetName()) ? L.vval->GetName() : "";
 		vol->zname = "Z";  vol->zunit = "";  vol->zdown = false;      // a VTK model's z is a z, not a depth
 		if (!volumeAddLayer(s, vol, L.vval, nullptr, nullptr, 0, /*geog=*/0, nm))
@@ -19338,6 +19396,27 @@ GMTVTK_API void gmtvtk_set_relief_look_h(void *handle, int look, int keepModel) 
 	Scene *s = static_cast<Scene*>(handle);
 	if (!sceneAlive(s)) return;
 	sceneSetReliefLook(s, look, keepModel != 0);
+}
+
+// ILLUMINATION METHOD 7 (Shade PBR) ON THE ACTIVE LAYER with the light and the material given: the same fields the
+// Illumination dialog writes for it, so the dialog opens on them. For a result that is born lit but is not terrain
+// (an Earth model), where the terrain settings give glossy streaks. `ao`: 1/0 = ambient occlusion on/off, a setting of
+// the whole window; -1 = as it is, but off for a volume alone in its window: a model has lows everywhere, and they opened black.
+GMTVTK_API void gmtvtk_shade_pbr_h(void *handle, double azim, double elev, double rough, double metal, int ao) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s)) return;
+	LayerShade &lk = activeLook(s);
+	lk.lightAz   = azim;   lk.lightEl  = elev;
+	lk.roughness = rough;  lk.metallic = metal;
+	lk.pbrBake   = true;   lk.noShade  = false;
+	if (ao >= 0) s->bakeAO = (ao != 0);
+	else {
+		bool other = false;
+		for (vtkActor *a : surfActors(s))
+			if (a && a->GetVisibility()) other = true;
+		if (!other && s->extras.size() == 1 && s->extras[0].vol) s->bakeAO = false;
+	}
+	sceneSetReliefLook(s, RL_PBR);
 }
 
 // Open the Illumination dialog on this window, aimed at one side (`side`: 0 water, 1 land, -1 the

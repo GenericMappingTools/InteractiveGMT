@@ -353,6 +353,7 @@ static void mbnavadjustMenuOpen(QWidget *win, Scene *s);
 // --- F3D-style shading (Tier 1: light rig + post passes, no assets) ----------
 #include <vtkLightKit.h>
 #include <vtkRenderStepsPass.h>
+#include <vtkProbeFilter.h>
 #include <vtkSSAOPass.h>
 #include <vtkToneMappingPass.h>
 #include <vtkOpenGLFXAAPass.h>

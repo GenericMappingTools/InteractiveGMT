@@ -198,15 +198,14 @@ struct ReliefLight {
 // same lights the VTK render is. The key (sun) and the headlight fill are already in ReliefLight; the
 // third light is the gizmo's (20_gizmo.cpp enableGizmo: a directional scene light at 1.4, brighter
 // than the sun), which is on whenever the gizmo exists and cast shadows is off. Only READ here.
-static void reliefLightRig(Scene *s, double ior, ReliefLight &L) {
+static void reliefLightRig(Scene *s, double ior, ReliefLight &L, bool shadows, bool tone) {
 	const double r = (ior > 0.0) ? (ior - 1.0) / (ior + 1.0) : 0.2;
 	L.baseF0 = r * r;                                        // vtkProperty::ComputeReflectanceFromIOR
 	L.Gx = 0.0;  L.Gy = 0.0;  L.Gz = 1.0;  L.gizI = 0.0;
-	L.tone = s ? s->bakeTone : true;
+	L.tone = tone;
 	// Method 1 mutes the gizmo's light while cast shadows are on (applyShading), because it would
 	// flood them. The bake's own shadows get the same rig.
-	if (s && s->bakeShadows) return;
-	if (!s || !s->giz || !s->giz->light || !s->giz->light->GetSwitch()) return;
+	if (!s || shadows || !s->giz || !s->giz->light || !s->giz->light->GetSwitch()) return;
 	double p[3], f[3];
 	s->giz->light->GetPosition(p);
 	s->giz->light->GetFocalPoint(f);
@@ -215,6 +214,10 @@ static void reliefLightRig(Scene *s, double ior, ReliefLight &L) {
 	if (!(len > 0.0)) return;
 	L.Gx = d[0] / len;  L.Gy = d[1] / len;  L.Gz = d[2] / len;
 	L.gizI = s->giz->light->GetIntensity();
+}
+// ...with method 7's own switches, for every bake but method 1's on a volume.
+static void reliefLightRig(Scene *s, double ior, ReliefLight &L) {
+	reliefLightRig(s, ior, L, s && s->bakeShadows, s ? s->bakeTone : true);
 }
 // `ve` is THE LAYER BEING SHADED's own exaggeration (ExtraObj::ve, or Scene::ve for the base), never
 // a window-wide one: a grid drawn at its own VE has to be lit at that same VE or its slopes get
@@ -1237,6 +1240,84 @@ static bool isVolumeSliceActor(Scene *s, vtkActor *act) {
 static inline bool lookBakesPBR(const LayerShade &lk, bool volumeSlice) {
 	return lk.litBake && !lk.useHillshade && (lk.pbrBake || (volumeSlice && lk.picked));
 }
+// AMBIENT OCCLUSION AND CAST SHADOWS ON A VOLUME'S PLANES: reliefOcclusion, the function every grid goes through, run over
+// each plane as the map it is lit as. A plane's relief is its value field (volumeSliceNormals: 0.25 of the plane's longer
+// side over the palette's range), so its heights are the values at that scale and its distances are node steps; the light
+// `L` is the one its normals are lit with. "volnode" (88_volume.cpp volumeAttachNode) says which node, of which plane, each
+// point is. Nothing outside what is drawn of a plane occludes or casts.
+static void volumeOcclusion(const Scene *s, const ExtraObj &ex, const ReliefLight &L, bool wantAO, bool wantShadow,
+                            vtkPolyData *pd, vtkDataArray *nrm, std::vector<float> &ao, std::vector<float> &sunVis) {
+	const VolumeSlices &v = *ex.vol;
+	vtkFloatArray *nd = vtkFloatArray::SafeDownCast(pd->GetPointData()->GetArray("volnode"));
+	const vtkIdType n = pd->GetNumberOfPoints();
+	const double W = std::max(std::fabs(ex.gx1 - ex.gx0) * std::fabs(s->xfac), std::fabs(ex.gy1 - ex.gy0));      // drawn width
+	if (!nd || !nrm || nd->GetNumberOfTuples() != n || !(W > 0.0) || (!wantAO && !wantShadow)) return;
+	struct Plane { int lo[2] = { INT_MAX, INT_MAX }, hi[2] = { -1, -1 };  std::vector<float> z; };
+	std::map<std::pair<int, int>, Plane> planes;                       // (fixed axis, its node) -> what is drawn of it
+	const float *N = nd->GetPointer(0);
+	auto keyOf = [&](vtkIdType i) { const int a = (int)N[4 * i + 3];  return std::make_pair(a, (int)N[4 * i + a]); };
+	auto uwOf = [&](vtkIdType i, int &u, int &w) {
+		const int a = (int)N[4 * i + 3];
+		u = (int)std::lround(N[4 * i + (a == 0 ? 1 : 0)]);  w = (int)std::lround(N[4 * i + (a == 2 ? 1 : 2)]);
+	};
+	for (vtkIdType i = 0; i < n; ++i) {
+		Plane &p = planes[keyOf(i)];
+		int c[2];  uwOf(i, c[0], c[1]);
+		for (int q = 0; q < 2; ++q) { p.lo[q] = std::min(p.lo[q], c[q]);  p.hi[q] = std::max(p.hi[q], c[q]); }
+	}
+	const double span = (v.vmax > v.vmin) ? v.vmax - v.vmin : 1.0;
+	ao.assign((size_t)n, 1.0f);  sunVis.assign((size_t)n, 1.0f);
+	for (auto &kp : planes) {
+		const int a = kp.first.first, au = (a == 0) ? 1 : 0, aw = (a == 2) ? 1 : 2;
+		Plane &p = kp.second;
+		const int nu = p.hi[0] - p.lo[0] + 1, nw = p.hi[1] - p.lo[1] + 1, side = std::max(v.n[au], v.n[aw]);
+		if (nu < 2 || nw < 2) continue;
+		vtkDataArray *val = nullptr;
+		vtkNew<vtkProbeFilter> probe;                                    // no lattice: the values are read on the axes' nodes
+		if (v.ds) {
+			vtkNew<vtkRectilinearGrid> g;
+			vtkDataArray *c[3] = { v.rg->GetXCoordinates(), v.rg->GetYCoordinates(), v.rg->GetZCoordinates() };
+			vtkNew<vtkDoubleArray> one;
+			one->InsertNextValue(c[a]->GetTuple1(kp.first.second));
+			c[a] = one;
+			g->SetDimensions(a == 0 ? 1 : v.n[0], a == 1 ? 1 : v.n[1], a == 2 ? 1 : v.n[2]);
+			g->SetXCoordinates(c[0]);  g->SetYCoordinates(c[1]);  g->SetZCoordinates(c[2]);
+			probe->SetInputData(g);  probe->SetSourceData(v.ds);  probe->Update();
+			vtkDataArray *own = v.ds->GetPointData()->GetScalars();
+			if (own && own->GetName()) val = probe->GetOutput()->GetPointData()->GetArray(own->GetName());
+		}
+		else val = v.rg->GetPointData()->GetScalars();
+		if (!val) continue;
+		vtkDataArray *ok = v.ds ? probe->GetOutput()->GetPointData()->GetArray(probe->GetValidPointMaskArrayName()) : nullptr;
+		p.z.resize((size_t)nu * nw);
+		for (int w = 0; w < nw; ++w)
+			for (int u = 0; u < nu; ++u) {
+				int q[3];
+				q[a] = kp.first.second;  q[au] = u + p.lo[0];  q[aw] = w + p.lo[1];
+				const vtkIdType id = v.ds ? (vtkIdType)q[aw] * v.n[au] + q[au]
+				                          : ((vtkIdType)q[2] * v.n[1] + q[1]) * v.n[0] + q[0];
+				p.z[(size_t)w * nu + u] = (id >= val->GetNumberOfTuples() || (ok && ok->GetTuple1(id) == 0.0))
+				                        ? std::numeric_limits<float>::quiet_NaN() : (float)(val->GetTuple1(id) * 0.25 * side / span);
+			}
+		auto Z = [&](int u, int w) -> double { return p.z[(size_t)w * nu + u]; };
+		BakeOcclusion O;
+		O.ao = wantAO && s->ssaoRadius > 0.0;
+		O.R  = s->ssaoRadius / W * side;                                 // the scene's radius, in this plane's node steps
+		const double top = wantShadow ? gridTopZ(nu, nw, Z) : std::numeric_limits<double>::quiet_NaN();
+		O.shadow = !std::isnan(top);
+		O.hTop   = top / L.fz;
+		vtkSMPTools::For(0, n, [&](vtkIdType b, vtkIdType e) {
+			for (vtkIdType i = b; i < e; ++i) {
+				if (keyOf(i) != kp.first) continue;
+				int u, w;  uwOf(i, u, w);
+				double nv[3], A = 1.0, S = 1.0;
+				nrm->GetTuple(i, nv);
+				reliefOcclusion(L, O, Z, nu, nw, 1.0, 1.0, u - p.lo[0], w - p.lo[1], nv, A, S);
+				ao[(size_t)i] = (float)A;  sunVis[(size_t)i] = (float)S;
+			}
+		});
+	}
+}
 static void hillshadeMapper(Scene *s, vtkActor *act) {
 	if (!act) return;
 	const LayerShade &lk = lookOfActor(s, act);   // THIS layer's own look, never the window's
@@ -1367,21 +1448,26 @@ static void hillshadeMapper(Scene *s, vtkActor *act) {
 	layerZOf(s, act, lzf, lve);                    // THIS actor's own normaliser + VE (VE is what we want)
 	// ...and THIS actor's own LIGHTING reference, from its own z range, in place of the geometry
 	// normaliser: see makeReliefLight. Each layer lights like terrain from its own numbers.
-	// A VOLUME's slice normals are the relief of its VALUE field (88_volume.cpp), shaded with the same drawn-scale
-	// factors the flat map uses. On the globe `lzf` is re-derived from the sphere's geometry and comes out so
-	// large that every normal's tilt is divided away -- a flat, uniform grey, the relief the same method shows on
-	// the flat map gone. So a volume on the globe is lit with ITS OWN flat-map factors: its own normaliser
-	// (a tenth of the model's width over its depth span, as the flat map derives it) and its own VE.
-	if (s->globe)
-		for (auto &ex : s->extras)
-			if (ex.vol && (ex.actor.Get() == act || ex.polarActor.Get() == act) && ex.vol->rg) {
-				double vb[6];                                  // the model's own box, in its own units
-				ex.vol->rg->GetBounds(vb);
-				if (vb[5] > vb[4]) lzf = 0.1 * (vb[1] - vb[0]) / (vb[5] - vb[4]);   // the flat map's normaliser: a tenth of the width over the depth span
-				lve = ex.ve;
-				break;
-			}
-	const ReliefLight L = makeReliefLight(s, lookOfActor(s, act), lzf, lve);
+	// A VOLUME's slice normals are the relief of its VALUE field, already in the plane's own proportions
+	// (volumeSliceNormals): no axis scale may touch them. The layer's normaliser is that of its DEPTH axis, in
+	// degrees per km; it divided the tilt of every normal by ~20 to 80, and no look showed any relief. The gizmo's
+	// VE alone makes that relief stronger or weaker, the same on the flat map and on the globe. At VE = 1 it is as
+	// high as a map's (kVEReference of the width; volumeSliceNormals builds it at 0.25).
+	// Under VE = 1 it is lit as at 1: a layer drawn low (a volume opens at kVolumeVE) keeps a light that shows its values.
+	const ExtraObj *volEx = nullptr;
+	for (auto &ex : s->extras)
+		if (ex.vol && (ex.actor.Get() == act || ex.polarActor.Get() == act)) { volEx = &ex;  lzf = kVEReference / 0.25;  lve = std::max(1.0, ex.ve);  break; }
+	ReliefLight L = makeReliefLight(s, lookOfActor(s, act), lzf, lve);
+	std::vector<float> volAO, volSun;
+	if (volEx) {
+		L.fx = 1.0;
+		// Method 1 on a volume is this same bake (lookBakesPBR), so it takes method 1's own switches; its tone mapping
+		// is the window's pass, which runs over these colours after them.
+		if (!lk.pbrBake) reliefLightRig(s, lk.ior, L, s->useShadows, false);
+		if (pbrB && !perCell)
+			volumeOcclusion(s, *volEx, L, lk.pbrBake ? s->bakeAO : s->useSSAO, lk.pbrBake ? s->bakeShadows : s->useShadows,
+			                pd, nrm, volAO, volSun);
+	}
 
 	const vtkIdType n = perCell ? pd->GetNumberOfCells() : pd->GetNumberOfPoints();
 	// Map EVERY z to its CPT colour in one serial batch: vtkScalarsToColors::MapValue is NOT
@@ -1489,6 +1575,7 @@ static void hillshadeMapper(Scene *s, vtkActor *act) {
 				iy = iy < 0 ? 0 : (iy > gny - 1 ? gny - 1 : iy);
 				reliefOcclusion(L, occ, Zg, gnx, gny, gdx, gdy, ix, iy, nv, ao, sunVis);
 			}
+			if (!volAO.empty()) { ao = volAO[(size_t)i];  sunVis = volSun[(size_t)i]; }
 			applyPBRShade(L, nv, c, ao, sunVis);
 		}
 		// …and THEN the night, as the second factor on whatever colour the lines above decided. Never
@@ -1584,6 +1671,9 @@ static void applyShading(Scene *s) {
 	// facets — the "grey top row"); useHillshade renders UNLIT with baked CPT*shade colours; else
 	// PBR. applySurfStyle runs at setup AND on every shading slider, so it must re-assert the
 	// material each call or a slider would re-clobber it.
+	// The gizmo's light first (why it is muted: below, at the shadow pass): the bakes read whether it is on.
+	if (s->giz && s->giz->light)
+		s->useShadows ? s->giz->light->SwitchOff() : s->giz->light->SwitchOn();
 	for (vtkActor *a : surfActors(s))     // all tiles (tiled grid) or the single surface
 		applySurfStyle(s, a);
 	// Dropped GRID surfaces (extras) are shaded too, so the Shading dock controls them like the
@@ -1643,9 +1733,7 @@ static void applyShading(Scene *s) {
 	// shadow-caster (non-headlight, non-positional) brighter than the sun, shining from a fixed
 	// near-overhead direction, so it floods the sun's cast shadows and bakes a competing second
 	// shadow map -> toggling "Cast shadows" looked like it did nothing. Cast-shadows and the gizmo
-	// light are alternatives: mute the gizmo light while shadows are on, restore it when off.
-	if (s->giz && s->giz->light)
-		s->useShadows ? s->giz->light->SwitchOff() : s->giz->light->SwitchOn();
+	// light are alternatives: the gizmo light is muted while shadows are on (at the top of this function).
 	// IBL — vtkRenderer (9.6) has no env-intensity setter, so bake the gain into
 	// the texture (rebuilt only when the value actually moved, to keep sliders cheap).
 	if (s->useIBL) {
@@ -1665,8 +1753,20 @@ static void applyShading(Scene *s) {
 	// The shadow graph is built ONCE and cached on the Scene (rebuilding passes leaks GPU FBOs):
 	// only keyLight casts (fillLight is a headlight, which the baker skips), so terrain shadows
 	// fall along the sun azimuth/elevation and track the light sliders for free.
+	//
+	// A VOLUME carries its occlusion and its shadows in its own colours (volumeOcclusion, above): with nothing in the window
+	// that VTK lights, the two passes have nothing to do but darken it a second time.
+	bool lit = false, vols = false;
+	for (vtkActor *a : surfActors(s))
+		if (a && a->GetVisibility()) lit = true;
+	for (auto &ex : s->extras) {
+		if (!ex.actor || !ex.actor->GetVisibility() || ex.isImage) continue;
+		if (ex.vol) vols = true;
+		else        lit = true;
+	}
+	const bool volOnly = vols && !lit;
 	vtkSmartPointer<vtkRenderPass> chain;
-	if (s->useShadows) {
+	if (s->useShadows && !volOnly) {
 		if (!s->shadowCam) {
 			// shared opaque sequence (lights + opaque), used by BOTH the depth-map baker and the
 			// shadowed main pass so they rasterise identical geometry.
@@ -1713,7 +1813,7 @@ static void applyShading(Scene *s) {
 	// no SSAO in the flat 2-D map unless asked for there (Scene::ssaoIn2D), and a pass that drops out is
 	// RELEASED, not kept: its buffers otherwise stayed allocated for the life of the window.
 	const bool content = !s->emptyStart;
-	const bool doSSAO  = content && s->useSSAO && (!s->flat2d || s->ssaoIn2D);
+	const bool doSSAO  = content && !volOnly && s->useSSAO && (!s->flat2d || s->ssaoIn2D);
 	const bool doTone  = content && s->useTone;
 	const bool doFXAA  = content && s->useFXAA;
 	auto releasePass = [s](auto &pass) {

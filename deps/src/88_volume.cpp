@@ -98,31 +98,87 @@ static void volumeCutNormals(const VolumeSlices &v, int a, vtkPolyData *sp) {
 // the body's units by v.globeZ, except the HORIZONTAL slice of the plane view, which is the MAP and so
 // stands on the surface itself, whatever depth it was cut at. The planes are made in the model's own
 // coordinates first (the relief normals and the reflectance read those), and only then moved.
-// THE HORIZONTAL LAYER'S RELIEF -- what the gizmo's exaggeration does on every surface: its values stand up.
-// The layer's VE is 1 = flat; above 1 each node rises by its value (about the middle of the palette range), at
-// a tenth of the depth span per unit of excess VE across the palette range. The depth axis is the cube's own
-// (VolumeSlices::hk), not this.
-static void volumeRelief(const VolumeSlices &v, vtkPolyData *sp) {
-	const double kx = v.rve - 1.0;
-	if (kx <= 0.0 || !sp || !sp->GetPoints() || !v.rg || v.n[2] < 2 || !(v.vmax > v.vmin)) return;
+// THE TOPMOST LAYER: the node of the vertical axis that is drawn highest, whichever way the axis is stored or turned over
+// (volumeFlipZ). The depth slice of every volume opens there, and so does the cube mode: never in the middle.
+static int volumeTopNode(const VolumeSlices &v) {
+	vtkDataArray *c = v.rg ? v.rg->GetZCoordinates() : nullptr;
+	const int last = std::max(0, v.n[2] - 1);
+	return (c && c->GetNumberOfTuples() > last && c->GetTuple1(last) < c->GetTuple1(0)) ? 0 : last;
+}
+
+// THE HORIZONTAL LAYER IS A SURFACE LIKE ANY OTHER (SACRED_LAW.md): its values stand up at the grid's own scale
+// (sceneZRefFor over the value range) times the layer's own VE, the number the gizmo's arrow drags (user order,
+// 2026-12-11). In every mode: the depth slice, the top of the block, the top map of the cut-away. The cube's own
+// height is another number, VolumeSlices::hk, set by the cyan cone.
+//
+// The node of the vertical axis that surface stands on, -1 = no horizontal surface is drawn.
+static int volumeReliefNode(const VolumeSlices &v) {
+	const int top = volumeTopNode(v), last = v.n[2] - 1;
+	if (v.cut && !v.ds) return top;
+	if (!v.cube) return v.on[2] ? std::clamp(v.at[2], 0, last) : -1;
+	if (v.cubeAxis != 2) return top;
+	const int k = std::clamp(v.at[2], 0, last);
+	return (v.cubeEnd[2] == (top == last)) ? top : k;             // the block keeps the top side, or ends at the slider
+}
+
+// How high a value stands over its layer, in the z units of the planes as drawn (VolumeSlices::rk, set by
+// volumeRefresh). Held to the palette's range, as the colours are: the lowest colour stands on the layer itself.
+static inline double volumeRise(const VolumeSlices &v, double t) {
+	return std::isnan(t) ? 0.0 : (std::clamp(t, v.vmin, v.vmax) - v.vmin) * v.rk;
+}
+
+// Raise the points of `sp` that stand on the layer of node `kr`. A wall that meets that layer has points on it too, and
+// they rise with it: no gap between the two. `hkAfter`: the piece is still to be stretched by the cube's height.
+static void volumeRelief(const VolumeSlices &v, vtkPolyData *sp, int kr, bool hkAfter) {
+	if (kr < 0 || v.rk <= 0.0 || !sp || !sp->GetPoints() || !v.rg || v.n[2] < 2) return;
 	vtkDataArray *val = sp->GetPointData()->GetScalars();
 	vtkDataArray *cz = v.rg->GetZCoordinates();
 	if (!val || !cz || val->GetNumberOfTuples() != sp->GetNumberOfPoints()) return;
-	const double span = std::fabs(cz->GetTuple1(v.n[2] - 1) - cz->GetTuple1(0));
-	const double mid = 0.5 * (v.vmin + v.vmax), amp = 0.05 * span * kx / (v.vmax - v.vmin);
+	const double z0 = cz->GetTuple1(kr), eps = 1.0e-5 * std::fabs(cz->GetTuple1(v.n[2] - 1) - cz->GetTuple1(0));
+	const double f = (hkAfter && !v.onGlobe && v.hk > 0.0) ? 1.0 / v.hk : 1.0;
 	vtkPoints *p = sp->GetPoints();
 	for (vtkIdType i = 0; i < p->GetNumberOfPoints(); i++) {
-		const double t = val->GetTuple1(i);
-		if (std::isnan(t)) continue;
 		double q[3];
 		p->GetPoint(i, q);
-		q[2] += (t - mid) * amp;
+		if (std::fabs(q[2] - z0) > eps) continue;
+		q[2] = z0 + volumeRise(v, val->GetTuple1(i)) * f;
 		p->SetPoint(i, q);
 	}
 	p->Modified();
 }
 
-static void volumeGlobeZ(const VolumeSlices &v, bool onSurface, vtkPolyData *sp, bool horiz = false) {
+// The same height at any (x, y) of the layer of node `kr`: what a line clamped to it and the cursor's readout stand on.
+static double volumeReliefAt(const VolumeSlices &v, int kr, double x, double y) {
+	if (kr < 0 || v.rk <= 0.0 || v.ds || !v.rg) return 0.0;
+	vtkDataArray *val = v.rg->GetPointData()->GetScalars();
+	if (!val || val->GetNumberOfTuples() != (vtkIdType)v.n[0] * v.n[1] * v.n[2]) return 0.0;
+	auto cell = [](vtkDataArray *c, int n, double p, int &i, double &t) {          // the cell of an increasing axis, and where in it
+		int lo = 0, hi = n - 1;
+		while (hi - lo > 1) {
+			const int m = (lo + hi) / 2;
+			if (c->GetTuple1(m) <= p) lo = m;
+			else hi = m;
+		}
+		const double a = c->GetTuple1(lo), b = c->GetTuple1(hi);
+		i = lo;  t = (b > a) ? std::clamp((p - a) / (b - a), 0.0, 1.0) : 0.0;
+	};
+	int i = 0, j = 0;
+	double tx = 0.0, ty = 0.0;
+	cell(v.rg->GetXCoordinates(), v.n[0], x, i, tx);
+	cell(v.rg->GetYCoordinates(), v.n[1], y, j, ty);
+	auto R = [&](int a, int b) { return volumeRise(v, val->GetTuple1(((vtkIdType)kr * v.n[1] + b) * v.n[0] + a)); };
+	return (1 - ty) * ((1 - tx) * R(i, j) + tx * R(i + 1, j)) + ty * ((1 - tx) * R(i, j + 1) + tx * R(i + 1, j + 1));
+}
+
+// The height of the ground a volume gives at (x, y), in the units a line of its own is drawn in (layerZScale; on the globe
+// the body's): its horizontal surface, relief included.
+static double volumeGroundZ(const VolumeSlices &v, double x, double y) {
+	const int kr = std::max(0, volumeReliefNode(v));
+	const double z = v.rg->GetZCoordinates()->GetTuple1(kr), r = volumeReliefAt(v, kr, x, y);
+	return v.onGlobe ? (z + r) * v.globeZ : z + r / v.hk;
+}
+
+static void volumeGlobeZ(const VolumeSlices &v, bool onSurface, vtkPolyData *sp) {
 	if (!sp || !sp->GetPoints()) return;
 	if (!v.onGlobe && v.hk == 1.0) return;
 	vtkPoints *p = sp->GetPoints();
@@ -154,8 +210,9 @@ static void volumeGlobeZ(const VolumeSlices &v, bool onSurface, vtkPolyData *sp,
 		p->GetPoint(i, q);
 		if (xs != 1.0) q[0] = xo + (q[0] - xa) * xs;
 		if (ys != 1.0) q[1] = yo + (q[1] - ya) * ys;
-		if (!horiz) q[2] *= v.hk;                          // the cube's height: every plane, and the horizontal slice's position too (not on the globe: see the call below)
-		if (v.onGlobe) q[2] = onSurface ? 0.0 : q[2] * v.globeZ;
+		// The cube's height is a thing of the flat views. On the globe a depth is a RADIUS and has one true scale.
+		if (!v.onGlobe) q[2] *= v.hk;
+		else q[2] = onSurface ? 0.0 : q[2] * v.globeZ;
 		p->SetPoint(i, q);
 	}
 	p->Modified();
@@ -180,6 +237,40 @@ static void volumeAttachShade(const VolumeSlices &v, int b, const int ext[6], vt
 				ill->SetValue(p++, q == -128 ? std::numeric_limits<float>::quiet_NaN() : E.iscale * q);
 			}
 	sp->GetPointData()->AddArray(ill);
+}
+
+// WHICH NODE EACH POINT IS, for the bake's ambient occlusion and cast shadows (40_shading.cpp volumeOcclusion): the point
+// array "volnode" = node index along x, y, z and the plane's fixed axis `b`. With `ext`, the plane is the lattice's own
+// (points as in volumeAttachShade); without it (a cut dataset) the indices are where the point stands along the axes.
+static void volumeAttachNode(const VolumeSlices &v, int b, const int *ext, vtkPolyData *sp) {
+	if (!sp || !sp->GetPoints() || !v.rg) return;
+	const vtkIdType np = sp->GetNumberOfPoints();
+	if (ext && (vtkIdType)(ext[1] - ext[0] + 1) * (ext[3] - ext[2] + 1) * (ext[5] - ext[4] + 1) != np) return;
+	vtkNew<vtkFloatArray> nd;
+	nd->SetName("volnode");
+	nd->SetNumberOfComponents(4);
+	nd->SetNumberOfTuples(np);
+	if (ext) {
+		vtkIdType p = 0;
+		for (int k = ext[4]; k <= ext[5]; k++)
+			for (int j = ext[2]; j <= ext[3]; j++)
+				for (int i = ext[0]; i <= ext[1]; i++)
+					nd->SetTuple4(p++, i, j, k, b);
+	}
+	else {
+		vtkDataArray *c[3] = { v.rg->GetXCoordinates(), v.rg->GetYCoordinates(), v.rg->GetZCoordinates() };
+		for (vtkIdType p = 0; p < np; p++) {
+			double q[3], t[3];
+			sp->GetPoint(p, q);
+			for (int a = 0; a < 3; a++) {
+				const double c0 = c[a]->GetTuple1(0), c1 = c[a]->GetTuple1(v.n[a] - 1);
+				t[a] = (a == b) ? std::clamp(v.at[a], 0, v.n[a] - 1)
+				     : (c1 != c0) ? std::clamp((q[a] - c0) / (c1 - c0), 0.0, 1.0) * (v.n[a] - 1) : 0.0;
+			}
+			nd->SetTuple4(p, t[0], t[1], t[2], b);
+		}
+	}
+	sp->GetPointData()->AddArray(nd);
 }
 
 // CUBE MODE: the part of the volume from the active axis' begin up to its slider (or from the slider to
@@ -217,12 +308,14 @@ static vtkSmartPointer<vtkPolyData> volumeCubePD(const VolumeSlices &v) {
 		surf->SetInputData(clip->GetOutput());
 		surf->Update();
 		pd->DeepCopy(surf->GetOutput());
+		if (a == 2 && clip->GetInsideOut()) volumeRelief(v, pd, k, true);      // the cut is the block's top
 		volumeGlobeZ(v, false, pd);
 		return pd;
 	}
 	int lo[3] = { 0, 0, 0 }, hi[3] = { v.n[0] - 1, v.n[1] - 1, v.n[2] - 1 };
 	for (int b = 0; b < 2; b++) volumeLim(v, b, lo[b], hi[b]);
 	if (v.cubeEnd[a]) lo[a] = k; else hi[a] = k;
+	const int kr = volumeReliefNode(v);                           // the block's top is a surface: it has relief
 	vtkNew<vtkAppendPolyData> app;
 	int added = 0;
 	for (int b = 0; b < 3; b++) {
@@ -238,6 +331,8 @@ static vtkSmartPointer<vtkPolyData> volumeCubePD(const VolumeSlices &v) {
 			if (!sp || sp->GetNumberOfPolys() == 0) continue;     // a face with a collapsed side is a line
 			volumeCutNormals(v, b, sp);                           // the faces are shaded by the same relief as a slice
 			volumeAttachShade(v, b, ext, sp);
+			volumeAttachNode(v, b, ext, sp);
+			volumeRelief(v, sp, kr, true);
 			volumeGlobeZ(v, false, sp);                           // a block has real depth on the globe
 			app->AddInputData(sp);
 			added++;
@@ -258,7 +353,12 @@ static void volumeSetMode(VolumeSlices &v, int mode) {
 	if (cur == mode) return;
 	if (cur == 0) for (int a = 0; a < 3; a++) v.onSaved[a] = v.on[a];
 	if (mode == 0) for (int a = 0; a < 3; a++) v.on[a] = v.onSaved[a];
-	else if (mode == 1) { v.cubeAxis = 2;  for (int a = 0; a < 3; a++) v.on[a] = (a == v.cubeAxis); }   // the vertical axis first
+	else if (mode == 1) {                                  // the vertical axis first, at the topmost layer: the whole block
+		v.cubeAxis = 2;
+		for (int a = 0; a < 3; a++) v.on[a] = (a == v.cubeAxis);
+		v.at[2] = volumeTopNode(v);
+		v.cubeEnd[2] = (v.at[2] == 0);
+	}
 	else for (int a = 0; a < 3; a++) v.on[a] = true;
 	v.cube = (mode == 1);
 	v.cut  = (mode == 2);
@@ -279,6 +379,7 @@ static vtkSmartPointer<vtkPolyData> volumeCutawayPD(const VolumeSlices &v) {
 		if (v.cutEnd[a]) { lo[a] = k; hi[a] = L1[a]; }
 		else             { lo[a] = L0[a]; hi[a] = k; }
 	}
+	const int top = volumeTopNode(v);
 	vtkNew<vtkAppendPolyData> app;
 	int added = 0;
 	auto drawPlane = [&](int axis, const int e[6]) {         // one node plane (axis = its fixed axis), as a slice is
@@ -290,6 +391,8 @@ static vtkSmartPointer<vtkPolyData> volumeCutawayPD(const VolumeSlices &v) {
 		if (!sp || sp->GetNumberOfPolys() == 0) return;
 		volumeCutNormals(v, axis, sp);
 		volumeAttachShade(v, axis, e, sp);
+		volumeAttachNode(v, axis, e, sp);
+		volumeRelief(v, sp, top, true);
 		volumeGlobeZ(v, false, sp);                     // real depth, like a block
 		app->AddInputData(sp);
 		added++;
@@ -302,8 +405,7 @@ static vtkSmartPointer<vtkPolyData> volumeCutawayPD(const VolumeSlices &v) {
 		drawPlane(a, e);
 	}
 	// the top map around the hole's footprint (only when the hole reaches the top)
-	const int top = v.n[2] - 1;
-	if (hi[2] >= top) {
+	if (lo[2] <= top && top <= hi[2]) {
 		const int x0 = lo[0], x1 = hi[0], y0 = lo[1], y1 = hi[1], nx = v.n[0], ny = v.n[1];
 		const int rects[4][4] = { { L0[0], x0, L0[1], L1[1] },      // west of the hole, all latitudes
 		                          { x1, L1[0], L0[1], L1[1] },      // east of it
@@ -334,6 +436,8 @@ static vtkSmartPointer<vtkPolyData> volumeCutawayPD(const VolumeSlices &v) {
 static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v) {
 	if (v.cube) return volumeCubePD(v);
 	if (v.cut && !v.ds) return volumeCutawayPD(v);
+	const int kr = volumeReliefNode(v);
+	const bool weld = kr == volumeTopNode(v);               // the vertical slices reach up to the surface when it is the topmost layer
 	vtkNew<vtkAppendPolyData> app;
 	int added = 0;
 	for (int a = 0; a < 3; a++) {
@@ -354,6 +458,8 @@ static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v) {
 			vtkPolyData *sp = cut->GetOutput();
 			if (!sp || sp->GetNumberOfPoints() == 0) continue;
 			volumeCutNormals(v, a, sp);
+			volumeAttachNode(v, a, nullptr, sp);
+			if (a == 2) volumeRelief(v, sp, kr, true);
 			volumeGlobeZ(v, false, sp);                     // real depth: the Depth slider moves the layer radially
 			app->AddInputData(sp);
 			added++;
@@ -369,8 +475,9 @@ static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v) {
 		vtkPolyData *sp = gf->GetOutput();
 		volumeSliceNormals(v, a, sp, ext);
 		volumeAttachShade(v, a, ext, sp);
-		if (a == 2 && !v.cube) volumeRelief(v, sp);
-		volumeGlobeZ(v, false, sp, v.onGlobe && a == 2 && !v.cube);   // real depth: the Depth slider moves the layer radially (the flat views stretch it with the cube)
+		volumeAttachNode(v, a, ext, sp);
+		if (a == 2 || weld) volumeRelief(v, sp, kr, true);
+		volumeGlobeZ(v, false, sp);                          // real depth: the Depth slider moves the layer radially (the flat views stretch it with the cube)
 		app->AddInputData(sp);
 		added++;
 	}
@@ -389,7 +496,13 @@ static void volumeRefresh(Scene *s, ExtraObj &ex) {
 	if (!ex.actor || !ex.vol) return;
 	auto *map = vtkPolyDataMapper::SafeDownCast(ex.actor->GetMapper());
 	if (!map) return;
-	ex.vol->rve = ex.ve;                       // the gizmo's VE as drawn now (applyVE compares against it)
+	{                                          // THE HORIZONTAL LAYER'S SCALE: a grid's own, over the values, times this layer's VE
+		VolumeSlices &v = *ex.vol;
+		v.rve = ex.ve;                         // the gizmo's VE as drawn now (applyVE compares against it)
+		const double zw = v.onGlobe ? v.globeZ * sceneZScale(s) : sceneZRefForExtra(s, ex);      // what the drawing does to a z of the planes
+		v.rk = (ex.ve > 1.0e-6 && zw > 0.0 && v.vmax > v.vmin)                                     // 1e-6 is the gizmo's own floor: flat
+		     ? sceneZRefFor(s, v.vmin, v.vmax, ex.gx0, ex.gx1, ex.gy0, ex.gy1) * ex.ve / zw : 0.0;
+	}
 	// ON THE GLOBE the mapper is fed through the body's filter, which holds a COPY of the old planes. Refilling
 	// the mapper under it leaves that copy standing as "the source" the bake reads and writes, so the baked
 	// colours go into polydata nobody draws and the mapper asks for a colour array that is not there: slices
@@ -452,9 +565,11 @@ static void earthShellSync(Scene *s) {
 // THE VOLUME ON THE GLOBE. The body mapping lifts a point by (z * the base relief's scale) above the
 // sphere, but a volume's z is its own quantity: a DEPTH in km (an Earth model), metres, or a cube's
 // time/level. So the planes are handed to the mapping with their z already in the body's units:
-// physical depth at the Earth's scale (globeR is one Earth radius), times the layer's own VE -- the same
-// number the VE handle edits -- divided by the scale the mapping applies. A z that is not a length (a
-// cube's time or level) has no physical radius: its range is drawn 5 % of the planet's radius deep.
+// PHYSICAL DEPTH AT THE EARTH'S SCALE (globeR is one Earth radius) AND NOTHING ELSE, divided by the scale the
+// mapping applies: 2850 km is 45 % of the way to the centre, for the layer, the sections, the block and the
+// cut-away alike (user order, 2026-12-25). The cube's height (hk) does not enter: it once stretched the sections
+// to 90 % and squeezed the layer to 22 %. A z that is not a length (a cube's time or level) has no physical
+// radius: its range is drawn a fifth of the planet's radius deep.
 // The horizontal slice stands on the surface (volumeGlobeZ), so with the globe up the window shows the
 // MAP of the active level, and the Longitude / Latitude slices are the sections beneath it.
 // Called every frame the globe is up and once on leaving it (sceneGlobeSync): refills the planes only
@@ -466,20 +581,11 @@ static void volumeSyncGlobe(Scene *s, ExtraObj &ex, bool on) {
 	if (on) {
 		const double k = sceneZScale(s);
 		const double kmPer = (v.zunit == "m") ? 1.0e-3 : (v.zunit == "km" || v.zunit.empty()) ? 1.0 : 0.0;
-		if (kmPer > 0.0) {
-			// ...but never so exaggerated that the deepest layer passes the planet's centre: past it the radius
-			// turns negative and every section folds over to the far side of the globe (a 2800 km model at the
-			// volume's default VE of 4 does exactly that). The deepest point stays 10 % of the radius out.
-			double deepest = 0.0;
-			if (v.rg) if (vtkDataArray *c = v.rg->GetZCoordinates())
-				deepest = std::max(std::fabs(c->GetTuple1(0)), std::fabs(c->GetTuple1(v.n[2] - 1))) * kmPer;
-			const double veMax = (deepest > 0.0) ? 0.9 * 6371.0 / deepest : v.hk;
-			gz = (s->globeR / 6371.0) * kmPer * std::min(1.0, veMax / v.hk);   // hk itself is applied in the geometry
-		}
+		if (kmPer > 0.0) gz = (s->globeR / 6371.0) * kmPer;
 		else if (v.rg) {
 			vtkDataArray *c = v.rg->GetZCoordinates();
 			const double span = c ? std::fabs(c->GetTuple1(v.n[2] - 1) - c->GetTuple1(0)) : 0.0;
-			if (span > 0.0) gz = 0.05 * s->globeR / span;
+			if (span > 0.0) gz = 0.2 * s->globeR / span;
 		}
 		gz = (k > 0.0) ? gz / k : 0.0;
 	}
@@ -534,13 +640,15 @@ static bool volumeReadout(Scene *s, ExtraObj &ex, double lon, double lat, double
 		const double sc = ex.actor->GetScale()[2];
 		z = (sc != 0.0) ? wz / sc : zc->GetTuple1(std::clamp(v.at[2], 0, v.n[2] - 1));
 	}
-	// Every plane is drawn at the cube's height factor (hk), the horizontal slice too in the flat views: undo it for every hit.
-	// On the globe the horizontal slice stands at its own depth: a hit that is that slice is read as it is.
-	if (v.hk != 1.0 && v.hk > 0.0) {
-		const double zslice = zc->GetTuple1(std::clamp(v.at[2], 0, v.n[2] - 1));
+	// In the flat views every plane is drawn at the cube's height factor (hk): undo it for every hit.
+	// The horizontal surface has relief: a hit on it is AT its layer, however high the value stands there.
+	{
+		const int kr = volumeReliefNode(v);
+		const double zl = zc->GetTuple1(std::max(0, kr)), rise = volumeReliefAt(v, kr, lon, lat);
+		const double hk = (!v.onGlobe && v.hk > 0.0) ? v.hk : 1.0;            // the globe is at true scale: nothing to undo
 		const double span = std::fabs(zc->GetTuple1(v.n[2] - 1) - zc->GetTuple1(0));
-		const bool horizHit = v.onGlobe && v.on[2] && !v.cube && std::fabs(z - zslice) <= 0.01 * span;
-		if (!horizHit) z /= v.hk;
+		if (kr >= 0 && std::fabs(z - (zl * hk + rise)) <= 0.01 * span * hk + 0.05 * rise) z = zl;
+		else z /= hk;
 	}
 	auto nearest = [](vtkDataArray *c, int n, double x) {              // the node nearest x, on an increasing or decreasing axis
 		int best = 0;
@@ -1392,6 +1500,7 @@ bool polarBuild(PolarPanel &p, ExtraObj &ex) {
 		const int ext[6] = { axis == 0 ? fixedI : j0, axis == 0 ? fixedI : j1, axis == 0 ? j0 : fixedI, axis == 0 ? j1 : fixedI, 0, nz - 1 };
 		volumeSliceNormals(v, axis, p.wedgePD, ext);
 		volumeAttachShade(v, axis, ext, p.wedgePD);
+		volumeAttachNode(v, axis, ext, p.wedgePD);
 	}
 	p.wedgePD->Modified();
 	ex.polarActor = p.wedge;
@@ -2087,7 +2196,7 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 		if (!e) return;
 		VolumeSlices &v = *e->vol;
 		volumeSetMode(v, on ? 1 : 0);
-		dlg->applyMode(v);
+		dlg->retarget(*e);                                 // the mode, and the depth slider where the mode put it
 		volumeRefresh(dlg->s, *e);
 	});
 	// THE EARTH SURFACE: a sphere button (a faint translucent shell at the globe's radius, drawn while the globe is
@@ -2335,7 +2444,7 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 	volumeDlgs().insert(s, dlg);
 	dlg->move(s->win->mapToGlobal(QPoint(40, 60)));
 	dlg->show();
-	{                                                                         // the 3-D view of a volume looks from azimuth 200 (a bearing: the camera stands at 200 deg from north)
+	{                                                                         // the 3-D view of a volume looks from azimuth 200, a COMPASS bearing: the camera stands south-south-west of the model, north is away from the user
 		vtkCamera *cam = s->ren ? s->ren->GetActiveCamera() : nullptr;
 		double p3[3], f3[3];
 		if (cam) {
@@ -2343,12 +2452,12 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 			const double dx = p3[0] - f3[0], dy = p3[1] - f3[1], dz = p3[2] - f3[2], hr = std::sqrt(dx * dx + dy * dy), r = std::sqrt(hr * hr + dz * dz);
 			if (hr > 1e-9 * r && std::atan2(dz, hr) < 85.0 * vtkMath::Pi() / 180.0) {      // a top-down map has no azimuth to turn
 				const double a = 200.0 * vtkMath::Pi() / 180.0;
-				cam->SetPosition(f3[0] + hr * std::sin(a), f3[1] - hr * std::cos(a), p3[2]);
+				cam->SetPosition(f3[0] + hr * std::sin(a), f3[1] + hr * std::cos(a), p3[2]);
 				cam->SetViewUp(0.0, 0.0, 1.0);
 				s->ren->ResetCameraClippingRange();
 				if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
 			}
 		}
 	}
-	dlg->park();                                                              // the dialog opens parked at the top bar, as the "^" button leaves it
+	dlg->raise();  dlg->activateWindow();                                     // the dialog opens ON SCREEN, never parked
 }

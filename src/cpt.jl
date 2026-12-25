@@ -20,7 +20,10 @@ _isgeographic(I::GMTimage)::Bool = try GMT.guessgeog(I) catch; GMT.isgeog(I) end
 # gebcosi / synbath) with cpt == "geo"; only those get the elevation `geo` ramp. Every other grid
 # (computed fields, deformation, gravity, a plain user grid) defaults to `turbo`. Triggered by
 # passing cmap=:auto (the viewer's default); an explicit cmap always wins.
-_default_cmap(G::GMTgrid) = (G.cpt == "geo") ? :geo : :turbo
+# A seismic velocity is tagged with the file of "turbo_r" by who computes it (_sphgll_cpt, sphglltools.jl), a path because
+# GMT.jl hands G.cpt to makecpt, which does not know iGMT's own names: the same ramp run the other
+# way, red = slow, as its volume is drawn (_volume_slow_red, volume.jl).
+_default_cmap(G::GMTgrid) = (G.cpt == "geo") ? :geo : endswith(G.cpt, "turbo_r.cpt") ? :turbo_r : :turbo
 
 # The colormap's NAME, for anything that has to say later which CPT a layer was coloured with —
 # Save Session's recipe params and, through them, the GMT.jl script export (a script needs `cmap=`,

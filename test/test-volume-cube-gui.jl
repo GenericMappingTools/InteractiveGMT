@@ -21,6 +21,7 @@
 	try
 		pump()
 		IG._push_volume(e.h, M, "synthetic dvs");  pump()
+		ccall(_test_fn(:gmtvtk_volume_ve_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 1.0e-6);  pump()   # the gizmo at its floor: the horizontal layer flat, to check where it stands
 		@test ccall(IG._fn(:gmtvtk_volume_slice_at_h), Cint, (Ptr{Cvoid}, Cstring, Cint), e.h, "synthetic dvs", 2) == nz - 1   # a volume opens with its depth slice at the top
 		ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, 4, 2 * 100000 + nz ÷ 2, zeros(24));  pump()   # the depth slice opens at the top: this check stands it in the middle
 		o = cube(e.h, 5)                                    # planes: x, y and z slices
@@ -31,6 +32,10 @@
 		@test o[1] == 1 && o[2] == 2
 		@test o[11] == 4 && o[14] == 4                      # only the z slider live, only z checked
 		@test o[12] == 1 && o[13] == 0                      # begin / end visible, begin checked
+		@test o[3] == 148 && o[4] == 94                     # it starts at the TOPMOST layer, wherever the slider was: the whole block
+		@test o[9] == -120 && abs(o[10]) < 1e-9
+		@test ccall(IG._fn(:gmtvtk_volume_slice_at_h), Cint, (Ptr{Cvoid}, Cstring, Cint), e.h, "synthetic dvs", 2) == nz - 1
+		o = cube(e.h, 4, 2 * 100000 + 2)
 		@test o[3] == 126 && o[4] == 76                     # all six faces of z-nodes 0..2
 		@test o[9] == -120 && o[10] == -40                  # z-nodes 0..2 (-30..-10) at the cube height factor 4
 		# the live axis cannot be unchecked
@@ -90,7 +95,7 @@ end
 		o = zeros(24)
 		ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, 1, 0, o);  pump()
 		o = report(e.h)
-		@test o[15] == o[3] == 126
+		@test o[15] == o[3] == 148                          # the whole block: the cube starts at the topmost layer
 		ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, 1, 0, o);  pump()
 		# Remove illumination: every plane's light is off again
 		@test IG._on_hillshade(e.h, "model=10\ngrid=synthetic dvs") == 1
@@ -156,6 +161,7 @@ end
 	try
 		pump()
 		IG._push_volume(e.h, M, "gvol");  pump()
+		ccall(_test_fn(:gmtvtk_volume_ve_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 1.0e-6);  pump()   # the gizmo at its floor: the horizontal layer flat, to check where it stands
 		ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, 4, 2 * 100000 + nz ÷ 2, zeros(24));  pump()   # the depth slice opens at the top: this check stands it in the middle
 		flat = cube(e.h, 5)
 		@test flat[10] == 0 && flat[9] == -2800             # flat view: z is the depth times the cube height factor (4)
@@ -163,7 +169,10 @@ end
 		pump()
 		g = cube(e.h, 5)
 		@test g[18] ≈ R rtol = 1e-3                         # the surface: the horizontal slice, and the tops of the sections
-		@test g[17] ≈ R * (1 - 4 * 700 / 6371) rtol = 1e-3  # 700 km down at the Earth's scale, times the layer's own VE (4 by default)
+		@test g[17] ≈ R * (1 - 700 / 6371) rtol = 1e-3      # 700 km down at the Earth's true scale: the cube's height does not enter
+		@test ccall(_test_fn(:gmtvtk_volume_height_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 2.0) == 1;  pump()
+		@test cube(e.h, 5)[17] ≈ g[17] rtol = 1e-6
+		@test ccall(_test_fn(:gmtvtk_volume_height_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 4.0) == 1;  pump()
 		# only the horizontal slice: a shell of nothing but the map, ON the surface
 		cube(e.h, 2, 0);  cube(e.h, 2, 1)                   # Longitude and Latitude slices off
 		h = cube(e.h, 5)
@@ -388,6 +397,7 @@ end
 	try
 		pump()
 		IG._push_volume(e.h, M, "cvol"; zaxis = ("Layer", "", false));  pump()
+		ccall(_test_fn(:gmtvtk_volume_ve_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 1.0e-6);  pump()   # the gizmo at its floor: the horizontal layer flat, to check where it stands
 		ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, 4, 2 * 100000 + nz ÷ 2, zeros(24));  pump()   # the depth slice opens at the top: this check stands it in the middle
 		all3 = cube(e.h, 5)
 		@test all3[9] ≈ 4 * 50 && all3[10] ≈ 4 * 350         # the sections: the box is 200..1400
@@ -417,6 +427,7 @@ end
 	try
 		pump()
 		IG._push_volume(e.h, E, "evol");  pump()
+		ccall(_test_fn(:gmtvtk_volume_ve_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 1.0e-6);  pump()   # the gizmo at its floor: the horizontal layer flat, to check where it stands
 		ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, 4, 2 * 100000 + nz ÷ 2, zeros(24));  pump()   # the depth slice opens at the top: this check stands it in the middle
 		cube(e.h, 2, 0);  cube(e.h, 2, 1)
 		h = cube(e.h, 5)
@@ -450,6 +461,7 @@ end
 	try
 		pump()
 		IG._push_volume(e.h, M, "cvol"; zaxis = ("Layer", "", false));  pump()
+		ccall(_test_fn(:gmtvtk_volume_ve_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 1.0e-6);  pump()   # the gizmo at its floor: the horizontal layer flat, to check where it stands
 		ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, 4, 2 * 100000 + nz ÷ 2, zeros(24));  pump()   # the depth slice opens at the top: this check stands it in the middle
 		up = cube(e.h, 5)
 		@test up[23] == 0                                     # a cube's own layers: positive up
@@ -466,6 +478,10 @@ end
 		@test f1[5] < 0 && f1[6] < 0
 		@test f1[16] > 0                                       # the Z numbers are depths (positive) ...
 		@test f1[18] > f1[19]                                  # ... growing DOWNWARDS: the smallest stands higher than the largest
+		tc = cube(e.h, 1)                                     # turned over, the topmost layer is the FIRST node: the cube starts there, whole
+		@test tc[9] ≈ -4 * 350 && tc[10] ≈ -4 * 50 && tc[3] > 2 * nx * ny
+		@test ccall(IG._fn(:gmtvtk_volume_slice_at_h), Cint, (Ptr{Cvoid}, Cstring, Cint), e.h, "cvol", 2) == 0
+		cube(e.h, 1);  cube(e.h, 4, 2 * 100000 + nz ÷ 2)
 		cube(e.h, 2, 0);  cube(e.h, 2, 1)                     # the horizontal slice alone
 		@test cube(e.h, 5)[9] ≈ -4 * 200                      # the middle layer, 200, now 800 below the top of the box
 		ccall(IG._fn(:gmtvtk_set_view_azel_h), Cint, (Ptr{Cvoid}, Cdouble, Cdouble, Cdouble, Cdouble, Cint, Cdouble, Cdouble, Cdouble),
@@ -512,10 +528,13 @@ end
 		try
 			IG._on_cube_volume(f.h, title);  pump()
 			az = zeros(3);  ccall(IG._fn(:gmtvtk_get_view_azel_h), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), f.h, az)
-			@test mod(az[1], 360.0) ≈ 200.0 atol = 0.5       # the 3-D view of a volume looks from azimuth 200
+			# From bearing 200, south-south-west: north is away from the user. gmtvtk_get_view_azel_h counts from the SOUTH
+			# towards east (0 = from the south, 180 = from the north), so bearing 200 reads 180 - 200 = 340 there.
+			@test mod(az[1], 360.0) ≈ 340.0 atol = 0.5
 			@test az[2] < 85.0                                 # ... and is a 3-D view, not the top-down map
 			fr = zeros(24);  ccall(_test_fn(:gmtvtk_volume_frame_test), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), f.h, fr)
-			@test fr[20] == 1                                  # the dialog opened PARKED at the top bar: one parked Volume slices handle
+			@test fr[20] == 0                                  # the dialog opened on screen, not parked
+			ccall(_test_fn(:gmtvtk_volume_ve_test), Cint, (Ptr{Cvoid}, Cdouble), f.h, 1.0e-6);  pump()   # the gizmo at its floor: the horizontal layer flat, to check where it stands
 			o = report(f.h)
 			@test o[23] == (down ? 1 : 0)                     # the tick as the volume opened
 			@test (o[10] < 0) == down                         # down: the box lies below zero
@@ -524,5 +543,139 @@ end
 		finally
 			ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h)
 		end
+	end
+end
+
+@testitem "volume slices: the gizmo exaggerates the horizontal layer as a grid's relief, in every mode" tags=[:gui] setup=[GmtvtkTest] begin
+	# 2026-12-25: the gizmo did nothing in cube mode, nothing below 1, and a small part of a grid's relief above it.
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	pump() = for _ in 1:5; IG._pump_once(); end
+	function cube(h, action, arg = 0)
+		o = zeros(24)
+		@test ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), h, action, arg, o) == 1
+		pump()
+		return o
+	end
+	ve(h, v) = (@test ccall(_test_fn(:gmtvtk_volume_ve_test), Cint, (Ptr{Cvoid}, Cdouble), h, v) == 1; pump(); cube(h, 5))
+	nx, ny, nz = 13, 7, 8
+	M = (x = collect(range(-60.0, 60.0; length = nx)), y = collect(range(-30.0, 30.0; length = ny)),
+	     depth = collect(range(700.0, 0.0; length = nz)), depth_units = "km",
+	     v = Float32[sind(30i) * cosd(20j) for i in 1:nx, j in 1:ny, k in 1:nz][:], title = "g", var = "dvs",
+	     units = "%", long_name = "g")
+	e = iview()
+	try
+		pump()
+		IG._push_volume(e.h, M, "gvol");  pump()
+		born = cube(e.h, 5)
+		for (enter, leave) in ((5, 5), (1, 1), (6, 6))         # the planes, the cube, the cut-away
+			enter == 5 || cube(e.h, enter)
+			flat, half, one, two = ve(e.h, 1.0e-6), ve(e.h, 0.5), ve(e.h, 1.0), ve(e.h, 2.0)
+			@test abs(flat[10]) < 1e-6
+			# VE 1 is a grid's: a tenth of the width. The depth span times its own scale is a tenth of the width too, so 700.
+			@test one[10] ≈ 700 rtol = 0.05
+			@test half[10] ≈ one[10] / 2 rtol = 1e-3
+			@test two[10] ≈ 2 * one[10] rtol = 1e-3
+			@test flat[9] == half[9] == one[9] == two[9] == (enter == 6 ? 0 : -2800)         # the cube's own height is the cone's, not the gizmo's
+			leave == 5 || cube(e.h, leave)
+		end
+		one = ve(e.h, 1.0)[10]
+		@test born[10] ≈ 0.1one rtol = 1e-3                     # a volume opens LOW (user order, 2026-12-25)
+		@test ccall(_test_fn(:gmtvtk_volume_height_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 2.0) == 1;  pump()
+		o = cube(e.h, 5)
+		@test o[9] == -1400 && o[10] ≈ one                 # and the cone does not touch the layer's relief
+		# on the globe: a grid's relief there, 2 % of the radius at VE 1
+		@test ccall(IG._fn(:gmtvtk_set_view_mode_h), Cint, (Ptr{Cvoid}, Cint), e.h, 2) == 1;  pump()
+		R = 180 / pi
+		@test ve(e.h, 1.0)[18] ≈ 1.02R rtol = 2e-3
+		@test ve(e.h, 3.0)[18] ≈ 1.06R rtol = 4e-3
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), e.h)
+	end
+end
+
+@testitem "volume slices: ambient occlusion and cast shadows act on every plane, with methods 1 and 7" tags=[:gui] setup=[GmtvtkTest] begin
+	# 2026-12-25: neither did anything on a volume: the bake skipped its planes, method 1's switches were never read there,
+	# and the occlusion radius was the empty launcher's.
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	pump() = for _ in 1:5; IG._pump_once(); end
+	kv(h, s) = (ccall(IG._fn(:gmtvtk_apply_scene_state), Cvoid, (Ptr{Cvoid}, Cstring), h, ";" * s * ";"); pump())
+	function shade(h)
+		o = zeros(5)
+		@test ccall(_test_fn(:gmtvtk_volume_shade_test), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), h, o) == 1
+		return o
+	end
+	nx, ny, nz = 61, 31, 21
+	M = (x = collect(range(-60.0, 60.0; length = nx)), y = collect(range(-30.0, 30.0; length = ny)),
+	     depth = collect(range(700.0, 0.0; length = nz)), depth_units = "km",
+	     v = Float32[sind(24i) * cosd(24j) * cosd(36k) for i in 1:nx, j in 1:ny, k in 1:nz][:], title = "g", var = "dvs",
+	     units = "%", long_name = "g")
+	e = iview()
+	try
+		pump()
+		IG._push_volume(e.h, M, "gvol");  pump()
+		@test shade(e.h)[3 + 1] == 0                            # a model alone in its window opens without occlusion
+		b = zeros(UInt8, 2000)
+		ccall(IG._fn(:gmtvtk_layer_pbr), Cint, (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Cint), e.h, "gvol", b, 2000)
+		R = parse(Float64, match(r"ssaor=([^;]+)", unsafe_string(pointer(b)))[1])
+		@test 10 < R < 20                                       # a tenth of the drawn diagonal, not of the 1x1 launcher
+		for (method, ao, sh) in ((7, "bakeao", "bakeshadows"), (1, "ssao", "shadows"))
+			method == 1 && kv(e.h, join(["lk_$t=1,0,60,45,2,0.3,1,0,0" for t in 1:4], ";"))
+			kv(e.h, "sunel=20")
+			for mode in (0, 1, 6)                               # the planes, the cube, the cut-away
+				mode == 0 || (@test ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, mode, 0, zeros(24)) == 1; pump())
+				# the cut-away opens with its floor at the top: take it down, so the hole has walls
+				mode == 6 && (@test ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, 4, 200008, zeros(24)) == 1; pump())
+				kv(e.h, "$ao=0;$sh=0");  none = shade(e.h)
+				kv(e.h, "$ao=1;$sh=0");  occ  = shade(e.h)
+				kv(e.h, "$ao=0;$sh=1");  shad = shade(e.h)
+				kv(e.h, "$ao=0;$sh=0");  back = shade(e.h)
+				@test occ[1] < none[1] - 3 && occ[3] < none[3] - 3       # darker, on the horizontal layer and on the walls
+				@test shad[1] < none[1] - 3 && shad[3] < none[3] - 3
+				@test back[1] == none[1] && back[3] == none[3]           # and off is off
+				mode == 0 || (ccall(_test_fn(:gmtvtk_volume_cube_test), Cint, (Ptr{Cvoid}, Cint, Cint, Ptr{Cdouble}), e.h, mode, 0, zeros(24)); pump())
+			end
+		end
+	finally
+		ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), e.h)
+	end
+end
+
+@testitem "volume slices: coastlines stay on the layer when a second model is opened" tags=[:gui] setup=[GmtvtkTest] begin
+	IG = InteractiveGMT
+	_test_fn = GmtvtkTest._test_fn
+	pump() = for _ in 1:5; IG._pump_once(); end
+	model(depth, f) = (x = collect(range(-5.0, 0.0; length = 6)), y = collect(range(40.0, 44.0; length = 5)), depth = depth, depth_units = "km",
+	            v = Float32[f * (sin(i) + cos(j) + k) for i in 1:6, j in 1:5, k in 1:4][:], title = "t", var = "dvs", units = "%", long_name = "dvs")
+	level(h, nm) = (o = zeros(2); @test ccall(_test_fn(:gmtvtk_volume_level_test), Cint, (Ptr{Cvoid}, Cstring, Ptr{Cdouble}), h, nm, o) == 1; o)
+	function line(h)
+		b = zeros(UInt8, 2048)
+		n = ccall(_test_fn(:gmtvtk_overlay_probe_test), Cint, (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Cint), h, "Coastlines", b, 2048)
+		d = Dict(split(p, '=')[1] => parse(Float64, split(p, '=')[2]) for p in split(String(b[1:n]), ';'))
+		return [d["bz0"], d["bz1"]]
+	end
+	flat(h) = (ccall(_test_fn(:gmtvtk_volume_ve_test), Cint, (Ptr{Cvoid}, Cdouble), h, 1.0e-6); pump())
+	A, B = model([400.0, 300.0, 200.0, 100.0], 1), model([600.0, 400.0, 200.0, 50.0], 0.01)
+	alone = iview();  e = iview()
+	try
+		pump();  IG._push_volume(alone.h, B, "B");  pump()
+		IG._push_volume(e.h, A, "A");  pump()
+		IG._add_geo_overlay(e.h, IG.GMT.mat2ds([-4.5 40.5; -2.0 42.0; -0.5 43.5]); name = "Coastlines");  pump()
+		flat(e.h)
+		@test line(e.h) ≈ fill(level(e.h, "A")[2], 2)
+		ccall(_test_fn(:gmtvtk_volume_height_test), Cint, (Ptr{Cvoid}, Cdouble), e.h, 1.5);  pump()		# the first model's own height
+		zA = level(e.h, "A")
+		@test line(e.h) ≈ fill(zA[2], 2)
+		IG._push_volume(e.h, B, "B");  pump()
+		@test level(e.h, "B") ≈ level(alone.h, "B")			# a second model is drawn as it is when alone
+		lo, hi = line(e.h)									# on its relief
+		@test level(e.h, "B")[1] < lo <= hi <= level(e.h, "B")[2] + 1e-9
+		flat(e.h)
+		@test line(e.h) ≈ fill(level(e.h, "B")[2], 2)
+		IG._adopt_new_element(e.h, "A", IG.GMT.mat2ds([-5.0 40.0 -400.0; 0.0 44.0 -100.0]));  pump()		# the first one again
+		@test level(e.h, "A") ≈ zA && line(e.h) ≈ fill(zA[2], 2)
+	finally
+		foreach(f -> ccall(IG._fn(:gmtvtk_close), Cvoid, (Ptr{Cvoid},), f.h), (alone, e))
 	end
 end

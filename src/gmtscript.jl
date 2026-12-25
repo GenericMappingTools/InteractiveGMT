@@ -355,6 +355,10 @@ function _script_cpt!(ctx::ScriptCtx, r::ElementRecipe, G::GMTgrid)
 	tag = String(get(r.params, "cmap", ""))
 	isempty(tag) && (tag = String(_default_cmap(G)))
 	var = _script_var!(ctx, "C", nothing)
+	if tag == "turbo_r"								# iGMT's own name: the script says it in GMT's terms
+		mk = (cmap=:turbo, inverse=:c, range=zr, continuous=true)
+		return DataBind(var, :cpt, "makecpt(cmap=:turbo, inverse=:c, range=$(_lit(mk.range)), continuous=true)", mk)
+	end
 	mk = (cmap=Symbol(tag), range=zr, continuous=true)
 	expr = "makecpt(cmap=$(_lit(mk.cmap)), range=$(_lit(mk.range)), continuous=true)"
 	return DataBind(var, :cpt, expr, mk)

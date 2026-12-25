@@ -216,7 +216,7 @@ end
 # to the palette's middle colour.
 _volume_slow_red(units::AbstractString, texts::AbstractString...) =
 	occursin(r"k?m[./ ]?s-?1|k?m/s", lowercase(units)) ||
-	occursin(r"\bd?(ln)?v[ps]\b|velocit|wave ?speed", lowercase(join(texts, " ")))
+	occursin(r"\bd?(ln)?v[ps][vh]?\b|velocit|wave ?speed", lowercase(join(texts, " ")))
 
 function _volume_cpt(M)
 	finite = filter(isfinite, M.v)
@@ -249,7 +249,7 @@ function volume!(fig::Union{QtFigure,QtFV,QtImage,QtEmpty}, path::AbstractString
                      name::AbstractString="")
 	h  = getfield(fig, :h)
 	nm = _add_volume(h, String(path), String(var), String(name))
-	ccall(_fn(:gmtvtk_volume_slices_h), Cint, (Ptr{Cvoid}, Cstring), h, nm)   # the dialog opens parked: a call to volume! shows it
+	ccall(_fn(:gmtvtk_volume_slices_h), Cint, (Ptr{Cvoid}, Cstring), h, nm)   # shown, also when the window's dialog was parked
 	return fig
 end
 
@@ -307,8 +307,22 @@ function _push_volume(scene::Ptr{Cvoid}, M, name::String; src::Union{GMTgrid,Not
 	_adopt_new_element(scene, nm, bb)
 	zaxis === nothing || ccall(_fn(:gmtvtk_volume_zaxis_h), Cint, (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cint),
 	                           scene, nm, zaxis[1], zaxis[2], Cint(zaxis[3]))
+	src === nothing && _shade_model!(scene)             # an Earth model, not a cube turned into a volume
 	ccall(_fn(:gmtvtk_volume_slices_h), Cint, (Ptr{Cvoid}, Cstring), scene, nm)
 	return nm
+end
+
+# An Earth model is born with illumination method 7 (user order, 2026-12-24) on the layer just adopted. Its relief is
+# that of the VALUES, smooth and steep, so the material is matte: with the terrain settings it came out as glossy plastic.
+# The sun stands on the side of the gizmo's own light (azimuth 56), which is the stronger of the two: from the north-west
+# the two lights filled each other's shadows and the relief was washed out (contrast 0.17 against 0.27).
+# `alone`: the window has nothing else, so its ambient occlusion, which blackens the lows, starts off (the viewer finds that
+# out by itself for a volume). The box in the Illumination dialog turns it on.
+function _shade_model!(scene::Ptr{Cvoid}; alone::Bool=false)
+	haskey(_LIB_FNS, :gmtvtk_shade_pbr_h) || return nothing		# an older library
+	ccall(_fn(:gmtvtk_shade_pbr_h), Cvoid, (Ptr{Cvoid}, Cdouble, Cdouble, Cdouble, Cdouble, Cint),
+	      scene, 60.0, 45.0, 1.0, 0.0, alone ? 0 : -1)
+	return nothing
 end
 
 # ---------------------------------------------------------------------------------------------------
