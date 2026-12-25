@@ -36606,6 +36606,30 @@ static Scene *buildAndShow(vtkSmartPointer<vtkPolyData> pd,
 		mStream->addSeparator();
 		mStream->addAction("Stop streaming", [streamRun]() { streamRun(":stop"); });
 	}
+//	// TRIAL: SEATREE results (examples/seatree_try.jl). No menu where that file is not present.
+//	const QString seatreeFile = QDir(gmtvtkDataDir()).filePath("../examples/seatree_try.jl");
+//	if (QFile::exists(seatreeFile)) {
+//		QMenu *mSeatree = mTools->addMenu("SEATREE (trial)");
+//		const std::pair<const char *, const char *> runs[] = {
+//			{"Mantle flow (HC)", "hc"}, {"Geoid of the mantle flow (HC)", "geoid"},
+//			{"Surface-wave tomography (Larry)", "larry"}, {"3-D mantle tomography (Larry3D, 50000 rays)", "larry3d"},
+//			{"Mantle convection (ConMan)", "conman"}, {"Synthetic ray tomography (Syn2D)", "syn2d"},
+//			{"Earthquake rupture (EQdyna)", "eqdyna"}};
+//		for (const auto &r : runs) {
+//			const QString what = r.second;
+//			mSeatree->addAction(r.first, [win, s, what, seatreeFile]() {
+//				if (!g_juliaEval) return;
+//				const QString code = QString("isdefined(Main, :seatree_menu) || include(raw\"%1\"); "
+//				                             "include_string(Main, \"seatree_menu(Ptr{Cvoid}(UInt(%2)), :%3)\"); nothing")
+//				                         .arg(QDir::cleanPath(seatreeFile)).arg((qulonglong)(quintptr)s).arg(what);
+//				std::vector<char> buf(1 << 14);
+//				showBusyDialog("SEATREE is computing...");
+//				const int n = g_juliaEval(s, code.toUtf8().constData(), buf.data(), (int)buf.size());
+//				closeBusyDialog();
+//				if (n < 0) QMessageBox::warning(win, "SEATREE", QString::fromUtf8(buf.data(), -n));
+//			});
+//		}
+//	}
 	// Notebook > Jupyter / Basic. Jupyter (86_notebook.cpp): a .jl file cut into `# %%` cells, run one by
 	// one through this window's Julia console door (`fig` = this window). Parks like every tool window.
 	// Basic (86_notebook_basic.cpp): the original one -- one editor cut into `# %%` cells, output in its
