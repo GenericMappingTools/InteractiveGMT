@@ -181,8 +181,6 @@ public:
 			});
 		if (auto *b = d->findChild<QPushButton *>("push_compute"))
 			QObject::connect(b, &QPushButton::clicked, d, [this]() { run(); });
-		if (auto *b = d->findChild<QPushButton *>("push_close"))
-			QObject::connect(b, &QPushButton::clicked, d, [d]() { d->close(); });
 		auto browse = [d](const char *button, const char *edit, const char *what, const char *filter) {
 			auto *b = d->findChild<QPushButton *>(button);
 			auto *e = d->findChild<QLineEdit *>(edit);
