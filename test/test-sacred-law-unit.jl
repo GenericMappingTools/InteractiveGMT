@@ -161,7 +161,7 @@
 	#     it — axes AND the colour bar / legend. Both layer setters (the base and the extras) must clear
 	#     the legend intent. 2026-10-30: baseLayerSetVisible cleared the axes only, so opening three bands
 	#     left the first one a CHECKED group with "Color Bar" checked under an unchecked "Image".
-	geo = read(joinpath(root, "deps", "src", "10_geometry.cpp"), String)
+	geo = replace(read(joinpath(root, "deps", "src", "10_geometry.cpp"), String), "\r\n" => "\n")   # a git checkout may write CRLF
 	h = String[]
 	for fn in ("rasterLayerSetVisible", "baseLayerSetVisible")
 		m = match(Regex("static inline void $fn\\(.*?\\n}\\n", "s"), geo)

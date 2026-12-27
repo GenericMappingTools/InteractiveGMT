@@ -311,6 +311,9 @@ protected:
 	}
 };
 
+struct EclipseDialog;
+static EclipseDialog *g_eclipse = nullptr;
+
 struct EclipseDialog {
 	QDialog *dlg = nullptr;
 	Scene *scn = nullptr;
@@ -871,7 +874,7 @@ struct EclipseDialog {
 			closeBusyDialog();
 			name = QString::fromUtf8(buf);
 		}
-		if (!found || !dlg) return;
+		if (!found || g_eclipse != this) return;       // closed (and deleted) during the lookup
 		const QString txt = "My location" + (name.isEmpty() ? QString() : " (" + name + ")");
 		if (place->findText(txt) < 0) place->insertItem(1, txt, QVariant(QPointF(ll[1], ll[0])));
 		place->setCurrentIndex(place->findText(txt));   // sets the lat/lon boxes, saves, redraws
@@ -1153,8 +1156,6 @@ struct EclipseDialog {
 		sideBtn->setToolTip(open ? "Fold the panel away" : "Show the panel");
 	}
 };
-
-static EclipseDialog *g_eclipse = nullptr;
 
 static vtkSmartPointer<vtkBillboardTextActor3D> eclLabel(const QString &txt, int size, const double rgb[3]) {
 	auto a = vtkSmartPointer<vtkBillboardTextActor3D>::New();
