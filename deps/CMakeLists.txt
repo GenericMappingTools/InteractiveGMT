@@ -749,7 +749,7 @@ if(GMTVTK_PACKAGE AND WIN32)
   # deps/ui/*.ui is a hand-ported design reference the running app never reads, not
   # needed on the destination machine. COMPONENT full only — the dll-only zip is just
   # the DLL, the .jl side is already on disk from the git clone.
-  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../src/"  DESTINATION src COMPONENT full)
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../src/"  DESTINATION src COMPONENT full PATTERN ".claude" EXCLUDE)
   # EVERY .ui, by directory. A hand-kept list of file names went stale the moment a dialog was added
   # without being added here too: 39 of the 68 .ui files were listed, so 29 dialogs -- ecmwf_dialog,
   # sentinelhub_dialog, nswing, ecv_dialog among them -- shipped in no bundle at all and could only
