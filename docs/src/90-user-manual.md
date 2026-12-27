@@ -872,6 +872,16 @@ setopacity!(fig, 0.5; layer="observation")
 - **VTKHDF:** .vtkhdf
 - **3-D meshes:** .ply, .obj, .stl, .off, .byu, .gltf, .glb
 
+A 3-D volume (a .vti scan, for example) opens in the **Volume slices** dialog. Its **true volume** button, the
+glowing box on the left of the cube button, shows the whole volume at once instead of slices of it: low values are
+transparent, high ones solid, in the colours of the Color Bar. Three sliders replace the slice rows:
+
+- **From**: the value where the volume starts to be seen.
+- **To**: the value from which it is solid. Put it below *From* to see the low values instead of the high ones.
+- **Density**: how quickly the volume hides what is behind it, from glass to a solid surface.
+
+It works for every volume, Earth models included, on the flat views and on the globe.
+
 A glTF file is a whole scene, so **every** mesh in it is displayed, merged into one layer — and its
 Y-up geometry is rotated upright, because iGMT (like every VTK scene) is Z-up. BYU's other
 extension `.g` is deliberately not claimed — it is BRL-CAD's too, which VTK cannot read.

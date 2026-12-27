@@ -114,6 +114,7 @@ static int volumeTopNode(const VolumeSlices &v) {
 // The node of the vertical axis that surface stands on, -1 = no horizontal surface is drawn.
 static int volumeReliefNode(const VolumeSlices &v) {
 	const int top = volumeTopNode(v), last = v.n[2] - 1;
+	if (v.solid) return -1;
 	if (v.cut && !v.ds) return top;
 	if (!v.cube) return v.on[2] ? std::clamp(v.at[2], 0, last) : -1;
 	if (v.cubeAxis != 2) return top;
@@ -173,8 +174,8 @@ static double volumeReliefAt(const VolumeSlices &v, int kr, double x, double y) 
 // The height of the ground a volume gives at (x, y), in the units a line of its own is drawn in (layerZScale; on the globe
 // the body's): its horizontal surface, relief included.
 static double volumeGroundZ(const VolumeSlices &v, double x, double y) {
-	const int kr = std::max(0, volumeReliefNode(v));
-	const double z = v.rg->GetZCoordinates()->GetTuple1(kr), r = volumeReliefAt(v, kr, x, y);
+	const int kr = v.solid ? volumeTopNode(v) : std::max(0, volumeReliefNode(v));      // the true volume: its top layer, which has no relief
+	const double z = v.rg->GetZCoordinates()->GetTuple1(kr), r = v.solid ? 0.0 : volumeReliefAt(v, kr, x, y);
 	return v.onGlobe ? (z + r) * v.globeZ : z + r / v.hk;
 }
 
@@ -345,14 +346,15 @@ static vtkSmartPointer<vtkPolyData> volumeCubePD(const VolumeSlices &v) {
 	return pd;
 }
 
-// THE MODE THE DIALOG IS IN, as one number: 0 = the planes, 1 = the cube block, 2 = the cut-away. ONE setter,
+// THE MODE THE DIALOG IS IN, as one number: 0 = the planes, 1 = the cube block, 2 = the cut-away, 3 = the true
+// volume. ONE setter,
 // so the planes' own switches are saved when a mode is entered and put back when it is left, whichever mode
 // the user goes to next.
 static void volumeSetMode(VolumeSlices &v, int mode) {
-	const int cur = v.cube ? 1 : v.cut ? 2 : 0;
+	const int cur = v.cube ? 1 : v.cut ? 2 : v.solid ? 3 : 0;
 	if (cur == mode) return;
 	if (cur == 0) for (int a = 0; a < 3; a++) v.onSaved[a] = v.on[a];
-	if (mode == 0) for (int a = 0; a < 3; a++) v.on[a] = v.onSaved[a];
+	if (mode == 0 || mode == 3) for (int a = 0; a < 3; a++) v.on[a] = v.onSaved[a];
 	else if (mode == 1) {                                  // the vertical axis first, at the topmost layer: the whole block
 		v.cubeAxis = 2;
 		for (int a = 0; a < 3; a++) v.on[a] = (a == v.cubeAxis);
@@ -362,6 +364,7 @@ static void volumeSetMode(VolumeSlices &v, int mode) {
 	else for (int a = 0; a < 3; a++) v.on[a] = true;
 	v.cube = (mode == 1);
 	v.cut  = (mode == 2);
+	v.solid = (mode == 3);
 }
 
 // CUT-AWAY: a box taken out of the volume and what that exposes, the figure of a globe with a wedge removed.
@@ -433,7 +436,12 @@ static vtkSmartPointer<vtkPolyData> volumeCutawayPD(const VolumeSlices &v) {
 // them). LATTICE mode: each slice is the rectilinear grid's own node plane at that index -- exact
 // values, no cut. CUT mode (`v.ds`): an axis-aligned plane at the slider's position cuts the dataset,
 // and the values on the cut are interpolated inside the cells it crosses -- the data is never resampled.
+static vtkSmartPointer<vtkPolyData> volumeSolidPD(const VolumeSlices &v);       // below: the true volume view
+static void volumeSolidImage(VolumeSlices &v);
+static bool volumeSolidPickBody(Scene *s, const VolumeSlices &v, double mx, double my, double w[3]);
+
 static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v) {
+	if (v.solid) return volumeSolidPD(v);
 	if (v.cube) return volumeCubePD(v);
 	if (v.cut && !v.ds) return volumeCutawayPD(v);
 	const int kr = volumeReliefNode(v);
@@ -510,6 +518,12 @@ static void volumeRefresh(Scene *s, ExtraObj &ex) {
 	// filter goes back on carrying the finished colours (globeAttachActor copies the point data along).
 	const bool onBody = s->globe && s->globeHooks.count(ex.actor.Get()) > 0;
 	if (onBody) globeAttachActor(s, ex.actor.Get(), false);
+	if (!ex.vol->solid) ex.vol->solidImg = nullptr;
+	else if (!ex.vol->solidImg) {
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		volumeSolidImage(*ex.vol);
+		QApplication::restoreOverrideCursor();
+	}
 	map->SetInputData(volumeSlicesPD(*ex.vol));
 	applySurfStyle(s, ex.actor.Get());   // the new planes go through the layer's own light (THE bake)
 	if (onBody) globeAttachActor(s, ex.actor.Get(), true);
@@ -608,11 +622,16 @@ static ExtraObj *volumeUnderCursor(Scene *s) {
 static bool volumePickAt(Scene *s, double mx, double my, double w[3]) {
 	ExtraObj *ex = volumeUnderCursor(s);
 	if (!ex || !ex->actor || !s->ren) return false;
+	if (ex->vol->solid && ex->vol->onGlobe) return volumeSolidPickBody(s, *ex->vol, mx, my, w);
 	vtkNew<vtkCellPicker> cp;
 	cp->SetTolerance(0.0005);
 	cp->PickFromListOn();
-	cp->AddPickList(ex->actor);
-	if (!cp->Pick(mx, my, 0.0, s->ren) || cp->GetCellId() < 0) return false;
+	vtkVolume *body = ex->vol->solid ? ex->vol->solidProp.Get() : nullptr;      // the true volume: the first thing in it that can be seen
+	if (body) { cp->AddPickList(body);  body->PickableOn(); }
+	else cp->AddPickList(ex->actor);
+	const bool hit = cp->Pick(mx, my, 0.0, s->ren) && cp->GetCellId() >= 0;
+	if (body) body->PickableOff();
+	if (!hit) return false;
 	cp->GetPickPosition(w);
 	return true;
 }
@@ -730,6 +749,9 @@ public:
 	QCheckBox *zdownChk = nullptr;          // upper-left corner: the vertical axis is positive DOWN (a depth) / UP
 	QToolButton *cubeBtn = nullptr;         // upper-right corner: cube mode on/off
 	QToolButton *cutBtn = nullptr;          // ...and its neighbour: the cut-away on/off
+	QToolButton *solidBtn = nullptr;        // ...and, on the cube's left, the true volume on/off
+	QLabel *solidLab[3] = {}, *solidVal[3] = {};      // its rows, in the place of the slices' ones: from, to, density
+	QSlider *solidSl[3] = {};
 	QToolButton *earthBtn = nullptr;        // ...and the Earth-surface sphere
 	QSlider *earthSl = nullptr;             // ...with its opacity
 	static constexpr int kW = 430, kM = 8, kPitch = 28, kSlX = 98, kValX = 334, kHeadW = 0, kDepthW = 156, kPolarW = 24;   // tight: no empty margins or columns
@@ -747,6 +769,17 @@ public:
 		         },
 		         nullptr);
 	}
+	// The true volume's three rows as the volume has them now.
+	void syncSolid(const VolumeSlices &v) {
+		const double span = v.vmax - v.vmin;
+		for (int i = 0; i < 3; i++) {
+			QSignalBlocker b(solidSl[i]);
+			const double q = i ? v.solidHi : v.solidLo;
+			if (i == 2) solidSl[i]->setValue(v.solidDensity);
+			else solidSl[i]->setValue(span > 0.0 ? (int)std::lround(1000.0 * (q - v.vmin) / span) : 0);
+			solidVal[i]->setText(i == 2 ? QString("%1 %").arg(v.solidDensity) : QString::number(q, 'g', 4));
+		}
+	}
 	// The widgets as the volume's mode wants them. Planes: three checkboxes, three sliders. Cube: ONE axis
 	// is live (the checkboxes then behave as radio buttons), the other sliders are dead, and every row
 	// carries its begin / end pair.
@@ -755,7 +788,14 @@ public:
 		  earthBtn->setChecked(s->earthOn);
 		  earthSl->setValue((int)std::lround(s->earthOpacity * 100.0));
 		  earthSl->setEnabled(s->earthOn); }
-		{ QSignalBlocker bc(cubeBtn), bd(cutBtn); cubeBtn->setChecked(v.cube); cutBtn->setChecked(v.cut); }
+		{ QSignalBlocker bc(cubeBtn), bd(cutBtn), be(solidBtn); cubeBtn->setChecked(v.cube); cutBtn->setChecked(v.cut); solidBtn->setChecked(v.solid); }
+		const bool body = v.solid;                   // the true volume: its rows stand where the slices' ones do
+		for (int a = 0; a < 3; a++) {
+			chk[a]->setVisible(!body);  sl[a]->setVisible(!body);  val[a]->setVisible(!body);
+			if (a < 2) polarBtn[a]->setVisible(!body);
+			solidLab[a]->setVisible(body);  solidSl[a]->setVisible(body);  solidVal[a]->setVisible(body);
+		}
+		syncSolid(v);
 		const bool sided = v.cube || v.cut;                 // begin / end rows: both modes take a side per axis
 		for (int a = 0; a < 3; a++) {
 			const bool act = !v.cube || a == v.cubeAxis;      // the cut-away uses all three axes
@@ -805,6 +845,560 @@ protected:
 		QDialog::closeEvent(e);
 	}
 };
+
+// TRUE VOLUME VIEW (VolumeSlices::solid): the whole volume ray cast, see-through where its values are low. The ray caster
+// is fed a 16-bit copy of the values on an evenly spaced lattice (0 = no data), made when the view is switched on and freed
+// when it is left. An even axis keeps its own nodes; an uneven one is interpolated at its finest step; a dataset that is no
+// lattice is sampled on one (200 nodes along its longest side).
+// The graphics card's colour and opacity tables get as wide as the two closest points of a curve ask for (65536 for two
+// neighbouring codes, more than many cards take): the lowest value stands well clear of "no data", and so do all the points.
+static constexpr double kSolidC0 = 256.0, kSolidGap = 64.0;
+static void volumeSolidImage(VolumeSlices &v) {
+	vtkSmartPointer<vtkDataArray> val = v.rg->GetPointData()->GetScalars();
+	vtkSmartPointer<vtkDataArray> co[3] = { v.rg->GetXCoordinates(), v.rg->GetYCoordinates(), v.rg->GetZCoordinates() };
+	int n[3] = { v.n[0], v.n[1], v.n[2] };
+	if (v.ds) {
+		double b[6];
+		v.ds->GetBounds(b);
+		const double L = std::max({ b[1] - b[0], b[3] - b[2], b[5] - b[4] });
+		vtkNew<vtkImageData> lat;
+		double sp[3];
+		for (int a = 0; a < 3; a++) {
+			const double w = b[2 * a + 1] - b[2 * a];
+			n[a] = std::max(2, (int)std::lround(200.0 * w / L));
+			sp[a] = w / (n[a] - 1);
+			vtkNew<vtkDoubleArray> c;
+			for (int i = 0; i < n[a]; i++) c->InsertNextValue(b[2 * a] + i * sp[a]);
+			co[a] = c;
+		}
+		lat->SetDimensions(n);
+		lat->SetOrigin(b[0], b[2], b[4]);
+		lat->SetSpacing(sp);
+		vtkNew<vtkProbeFilter> probe;
+		probe->SetInputData(lat);
+		probe->SetSourceData(v.ds);
+		probe->Update();
+		vtkDataArray *own = v.ds->GetPointData()->GetScalars();
+		vtkPointData *pd = probe->GetOutput()->GetPointData();
+		vtkDataArray *got = (own && own->GetName()) ? pd->GetArray(own->GetName()) : nullptr;
+		vtkDataArray *ok = pd->GetArray(probe->GetValidPointMaskArrayName());
+		if (!got || !ok) return;
+		vtkNew<vtkFloatArray> f;
+		f->SetNumberOfTuples(got->GetNumberOfTuples());
+		for (vtkIdType i = 0; i < got->GetNumberOfTuples(); i++)
+			f->SetValue(i, ok->GetTuple1(i) != 0.0 ? (float)got->GetTuple1(i) : std::numeric_limits<float>::quiet_NaN());
+		val = f;
+	}
+	if (!val || val->GetNumberOfTuples() != (vtkIdType)n[0] * n[1] * n[2]) return;
+	double r[2];
+	val->GetFiniteRange(r);
+	if (!(r[1] > r[0])) r[1] = r[0] + 1.0;
+
+	// Each output node of an axis: the source node below it and how far it stands towards the next one.
+	int m[3];
+	double org[3], len[3];
+	for (int a = 0; a < 3; a++) {
+		const double c0 = co[a]->GetTuple1(0), c1 = co[a]->GetTuple1(n[a] - 1), mean = std::fabs(c1 - c0) / (n[a] - 1);
+		double dmin = mean, dmax = mean;
+		for (int i = 1; i < n[a]; i++) {
+			const double d = std::fabs(co[a]->GetTuple1(i) - co[a]->GetTuple1(i - 1));
+			dmin = std::min(dmin, d);  dmax = std::max(dmax, d);
+		}
+		org[a] = std::min(c0, c1);  len[a] = std::fabs(c1 - c0);
+		m[a] = (dmax - dmin <= 1.0e-3 * mean) ? n[a] : std::max(n[a], (int)std::min(512.0, std::ceil(len[a] / std::max(dmin, len[a] / 512.0)) + 1.0));
+	}
+	const double big = std::cbrt((double)m[0] * m[1] * m[2] / 134217728.0);           // no more than 512^3 nodes in the graphics card
+	std::vector<int> lo[3];
+	std::vector<float> fr[3];
+	for (int a = 0; a < 3; a++) {
+		if (big > 1.0) m[a] = std::max(2, (int)(m[a] / big));
+		const bool up = co[a]->GetTuple1(n[a] - 1) >= co[a]->GetTuple1(0);
+		auto C = [&](int i) { return co[a]->GetTuple1(up ? i : n[a] - 1 - i); };       // always read upwards
+		lo[a].resize(m[a]);  fr[a].resize(m[a]);
+		for (int k = 0, i = 0; k < m[a]; k++) {
+			const double x = org[a] + len[a] * k / (m[a] - 1);
+			while (i < n[a] - 2 && C(i + 1) <= x) i++;
+			double t = std::clamp((x - C(i)) / (C(i + 1) - C(i)), 0.0, 1.0);
+			if (t < 1.0e-3) t = 0.0;
+			if (t > 1.0 - 1.0e-3) t = 1.0;
+			lo[a][k] = up ? i : n[a] - 1 - i;                                          // the node below; the next one is a step up or down in memory
+			fr[a][k] = (float)t;
+		}
+	}
+	const ptrdiff_t stride[3] = { 1, n[0], (ptrdiff_t)n[0] * n[1] };
+	ptrdiff_t step[3];
+	for (int a = 0; a < 3; a++) step[a] = co[a]->GetTuple1(n[a] - 1) >= co[a]->GetTuple1(0) ? stride[a] : -stride[a];
+
+	auto im = vtkSmartPointer<vtkImageData>::New();
+	im->SetDimensions(m);
+	im->SetOrigin(org);
+	im->SetSpacing(len[0] / (m[0] - 1), len[1] / (m[1] - 1), len[2] / (m[2] - 1));
+	im->AllocateScalars(VTK_UNSIGNED_SHORT, 1);
+	unsigned short *out = static_cast<unsigned short *>(im->GetScalarPointer());
+	const double k16 = (65535.0 - kSolidC0) / (r[1] - r[0]);
+	auto fill = [&](auto *src) {
+		vtkSMPTools::For(0, m[2], [&](vtkIdType kb, vtkIdType ke) {
+			for (vtkIdType k = kb; k < ke; k++)
+				for (int j = 0; j < m[1]; j++) {
+					unsigned short *o = out + ((size_t)k * m[1] + j) * m[0];
+					for (int i = 0; i < m[0]; i++) {
+						const ptrdiff_t p = lo[0][i] * stride[0] + lo[1][j] * stride[1] + lo[2][k] * stride[2];
+						const double w[3] = { fr[0][i], fr[1][j], fr[2][k] };
+						double q = 0.0;
+						for (int c = 0; c < 8; c++) {
+							double g = 1.0;
+							ptrdiff_t at = p;
+							for (int a = 0; a < 3; a++) {
+								g *= (c >> a & 1) ? w[a] : 1.0 - w[a];
+								if (c >> a & 1) at += step[a];
+							}
+							if (g > 0.0) q += g * (double)src[at];
+						}
+						o[i] = std::isfinite(q) ? (unsigned short)(kSolidC0 + std::clamp((q - r[0]) * k16, 0.0, 65535.0 - kSolidC0) + 0.5) : 0;
+					}
+				}
+		});
+	};
+	switch (val->GetDataType()) {
+		vtkTemplateMacro(fill(static_cast<VTK_TT *>(val->GetVoidPointer(0))));
+	}
+	v.solidImg = im;
+	v.solidR[0] = r[0];  v.solidR[1] = r[1];
+	if (v.solidLo != v.solidHi) return;                              // the user's own range stays
+
+	// WHAT IS SEEN THROUGH, to begin with: Otsu's threshold parts the background from the body; solid from the top 0.05 %.
+	std::vector<double> h(256, 0.0);
+	const size_t np = (size_t)m[0] * m[1] * m[2];
+	for (size_t i = 0; i < np; i++) if (out[i]) h[out[i] >> 8] += 1.0;
+	double tot = 0.0, mt = 0.0, w = 0.0, mu = 0.0, best = -1.0;
+	for (int i = 0; i < 256; i++) { tot += h[i];  mt += i * h[i]; }
+	int cut = 0, top = 255;
+	for (int i = 0; i < 255; i++) {
+		w += h[i];  mu += i * h[i];
+		if (w <= 0.0 || w >= tot) continue;
+		const double d = mt * w / tot - mu, q = d * d / (w * (tot - w));
+		if (q > best) { best = q;  cut = i; }
+	}
+	double above = 0.0;
+	while (top > cut + 1 && (above += h[top]) < 5.0e-4 * tot) top--;
+	v.solidLo = std::clamp(r[0] + (r[1] - r[0]) * cut / 255.0, v.vmin, v.vmax);
+	v.solidHi = std::clamp(r[0] + (r[1] - r[0]) * top / 255.0, v.vmin, v.vmax);
+	if (v.solidLo == v.solidHi) { v.solidLo = v.vmin;  v.solidHi = v.vmax; }
+}
+
+// THE TRUE VOLUME ON THE BODY (globe or cube). A ray caster only takes a straight box, so its box is the one standing around
+// the volume in the body's own coordinates, and the graphics card takes every point of a ray back to lon, lat, z -- the
+// inverse of THE body mapping (Scene::globeXf) -- and reads the model there, on its own lattice. Nothing is resampled:
+// the Earth's surface, the bottom of the model and the display limits are cut where they are, not along the nodes of a box.
+static const char *kSolidBodyGLSL = R"***(
+vec3 g_body = vec3(0.0);   // where the ray stands on the model's lattice, in nodes
+
+vec2 body_warp(vec2 w)     // the cube's face coordinates -> its gnomonic ones (cubeWarpApply)
+{
+  vec2 A = abs(w);
+  bool swapped = A.y > A.x;
+  if (swapped) A = A.yx;
+  vec2 g = clamp(vec2(A.x, A.x > 0.0 ? A.y / A.x : 0.0), 0.0, 1.0) * 20.0;
+  ivec2 i = min(ivec2(g), ivec2(19));
+  vec2 f = g - vec2(i);
+  int k = i.y * 21 + i.x;
+  vec2 r = mix(mix(in_bodyWarp[k], in_bodyWarp[k + 1], f.x), mix(in_bodyWarp[k + 21], in_bodyWarp[k + 22], f.x), f.y);
+  if (swapped) r = r.yx;
+  return vec2(w.x < 0.0 ? -r.x : r.x, w.y < 0.0 ? -r.y : r.y);
+}
+
+vec3 body_geo(vec3 p)      // the body's coordinates -> lon, lat, z; in_bodyE = radius, drawn size of a unit of z, cube or not
+{
+  vec3 d = p;
+  float L = in_bodyE.x;
+  if (in_bodyE.z > 0.5)
+  {
+    vec3 q = abs(p), n, e1, e2;
+    if (q.x >= q.y && q.x >= q.z)
+    {
+      float s = p.x >= 0.0 ? 1.0 : -1.0;
+      n = vec3(s, 0.0, 0.0);  e1 = vec3(0.0, s, 0.0);  e2 = vec3(0.0, 0.0, 1.0);
+    }
+    else if (q.y >= q.z)
+    {
+      float s = p.y >= 0.0 ? 1.0 : -1.0;
+      n = vec3(0.0, s, 0.0);  e1 = vec3(-s, 0.0, 0.0);  e2 = vec3(0.0, 0.0, 1.0);
+    }
+    else
+    {
+      float s = p.z >= 0.0 ? 1.0 : -1.0;
+      n = vec3(0.0, 0.0, s);  e1 = vec3(0.0, 1.0, 0.0);  e2 = vec3(-s, 0.0, 0.0);
+    }
+    vec2 w = vec2(dot(p, e1), dot(p, e2)) / max(dot(p, n), 1.0e-9);
+    L *= sqrt(1.0 + dot(w, w));
+    w = body_warp(w);
+    d = n + w.x * e1 + w.y * e2;
+  }
+  float h = length(d.xy);
+  float lon = h > 0.0 ? degrees(atan(d.y, d.x)) : 0.0;
+  float lat = (h > 0.0 || d.z != 0.0) ? degrees(atan(d.z, h)) : 0.0;
+  return vec3(lon - 360.0 * floor((lon - in_bodyLim.x) / 360.0), lat, (length(p) - L) / in_bodyE.y);
+}
+
+bool body_out(vec3 q)
+{
+  return q.x > in_bodyLim.y || q.y < in_bodyLim.z || q.y > in_bodyLim.w || q.z < in_bodyZ.x || q.z > in_bodyZ.y;
+}
+
+float body_val(vec3 f)     // the model at a place of its lattice; in_bodyE.w = the nodes of a whole turn, 0 = not a whole turn
+{
+  vec3 t = (f + 0.5) / in_bodyN;
+  if (in_bodyE.w > 0.0)
+  {
+    f.x -= in_bodyE.w * floor(f.x / in_bodyE.w);
+    t.x = (f.x + 0.5) / in_bodyN.x;
+    float past = f.x - (in_bodyN.x - 1.0);
+    if (past > 0.0)        // between the last meridian and the first
+      return mix(texture3D(in_volume[0], vec3((in_bodyN.x - 0.5) / in_bodyN.x, t.yz)).r,
+                 texture3D(in_volume[0], vec3(0.5 / in_bodyN.x, t.yz)).r, clamp(past / (in_bodyE.w - in_bodyN.x + 1.0), 0.0, 1.0));
+  }
+  return texture3D(in_volume[0], t).r;
+}
+
+vec4 computeGradient(in vec3 texPos, in int c, in sampler3D volume, in int index)
+{
+  vec3 p = texPos * in_bodyA + in_bodyB;
+  vec3 f = (texPos == g_dataPos) ? g_body : (body_geo(p) - in_bodyO) * in_bodyS;
+  vec3 a = f + 1.0, b = f - 1.0;
+  if (in_bodyE.w <= 0.0) { a.x = clamp(a.x, 0.0, in_bodyN.x - 1.0);  b.x = clamp(b.x, 0.0, in_bodyN.x - 1.0); }
+  a.yz = clamp(a.yz, vec2(0.0), in_bodyN.yz - 1.0);
+  b.yz = clamp(b.yz, vec2(0.0), in_bodyN.yz - 1.0);
+  vec3 g = vec3(body_val(vec3(a.x, f.yz)) - body_val(vec3(b.x, f.yz)),
+                body_val(vec3(f.x, a.y, f.z)) - body_val(vec3(f.x, b.y, f.z)),
+                body_val(vec3(f.xy, a.z)) - body_val(vec3(f.xy, b.z))) / max(a - b, vec3(1.0e-3)) * in_bodyS;
+  if (in_bodyE.z < 0.5)    // the sphere: the directions of lon, lat and z are known
+  {
+    float r2 = max(dot(p, p), 1.0e-12), h2 = max(dot(p.xy, p.xy), 1.0e-9 * r2), hh = sqrt(h2);
+    return vec4(degrees(g.x / h2 * vec3(-p.y, p.x, 0.0) + g.y / r2 * vec3(-p.z * p.xy / hh, hh)) + g.z / (in_bodyE.y * sqrt(r2)) * p, -1.0);
+  }
+  float h = 2.0e-3 * in_bodyE.x;
+  vec3 r;
+  for (int i = 0; i < 3; ++i)
+  {
+    vec3 e = vec3(0.0);
+    e[i] = h;
+    vec3 q = body_geo(p + e) - body_geo(p - e);
+    q.x -= 360.0 * floor(q.x / 360.0 + 0.5);
+    r[i] = dot(g, q);
+  }
+  return vec4(r, -1.0);
+}
+)***";
+
+static void volumeSolidBody(Scene *s, VolumeSlices &v) {
+	const double zk = v.globeZ * sceneZScale(s);                        // the drawn size of a unit of z
+	const std::vector<double> key = { (double)s->cube, s->globeR, zk, (double)v.limLo[0], (double)v.limHi[0], (double)v.limLo[1], (double)v.limHi[1],
+	                                  (double)v.solidImg->GetMTime() };
+	if (key == v.solidBody) return;
+	v.solidBody = key;
+	double o[3], sp[3], b[6], *lim = v.solidLim;
+	int n[3];
+	v.solidImg->GetOrigin(o);  v.solidImg->GetSpacing(sp);  v.solidImg->GetDimensions(n);  v.solidImg->GetBounds(b);
+	for (int i = 0; i < 4; i++) lim[i] = b[i];
+	if (!v.ds)
+		for (int a = 0; a < 2; a++) {
+			int l0, l1;
+			volumeLim(v, a, l0, l1);
+			vtkDataArray *c = a ? v.rg->GetYCoordinates() : v.rg->GetXCoordinates();
+			lim[2 * a] = std::min(c->GetTuple1(l0), c->GetTuple1(l1));  lim[2 * a + 1] = std::max(c->GetTuple1(l0), c->GetTuple1(l1));
+		}
+	// Nodes that are cell centres leave a wedge open at the date line and a cap at each pole: those are filled (volumeGlobeZ).
+	const double gap = 360.0 - (b[1] - b[0]);
+	const bool round = std::fabs(gap) <= 1.01 * sp[0];
+	if (round && (v.ds || !(v.limLo[0] > 0 || v.limHi[0] >= 0))) lim[1] = lim[0] + 360.0;
+	if (lim[2] == b[2] && b[2] + 90.0 <= 1.01 * sp[1]) lim[2] = -90.0;
+	if (lim[3] == b[3] && 90.0 - b[3] <= 1.01 * sp[1]) lim[3] = 90.0;
+
+	vtkBoundingBox box;
+	const int N = 90;
+	for (int j = 0; j <= N; j++)
+		for (int i = 0; i <= N; i++)
+			for (int k = 4; k < 6; k++) {
+				double w[3];
+				sceneGeoToWorld(s, lim[0] + (lim[1] - lim[0]) * i / N, lim[2] + (lim[3] - lim[2]) * j / N, b[k] * v.globeZ, w);
+				box.AddPoint(w);
+			}
+	const double L = box.GetMaxLength();
+	box.Inflate(1.0e-3 * L);
+	double wb[6], bsp[3];
+	box.GetBounds(wb);
+	float A[3], B[3], O[3], S[3], D[3];
+	for (int a = 0; a < 3; a++) {
+		const double W = wb[2 * a + 1] - wb[2 * a];
+		bsp[a] = W / (n[a] - 1);
+		A[a] = (float)(bsp[a] * n[a]);  B[a] = (float)(wb[2 * a] - 0.5 * bsp[a]);      // a node is the MIDDLE of its texel
+		O[a] = (float)o[a];  S[a] = (float)(1.0 / sp[a]);  D[a] = (float)n[a];
+	}
+	vtkNew<vtkImageData> im;                                                 // the model's own values, in the box around the body
+	im->SetDimensions(n);
+	im->SetOrigin(wb[0], wb[2], wb[4]);
+	im->SetSpacing(bsp);
+	im->GetPointData()->SetScalars(v.solidImg->GetPointData()->GetScalars());
+	auto *m = vtkGPUVolumeRayCastMapper::SafeDownCast(v.solidProp->GetMapper());
+	m->SetInputData(im);
+	v.solidStep = std::clamp(0.5 * sp[2] * zk, L / 2000.0, L / 800.0);
+
+	float warp[441][2];
+	for (int j = 0; j < 21; j++)
+		for (int i = 0; i < 21; i++) {
+			double p = i / 20.0, q = p * j / 20.0;
+			const double u = p, w = q;
+			cubeWarpApply(g_cubeWarpInv, u, w, p, q);
+			warp[j * 21 + i][0] = (float)p;  warp[j * 21 + i][1] = (float)q;
+		}
+	const float E[4] = { (float)s->globeR, (float)zk, s->cube ? 1.0f : 0.0f, round ? (float)(360.0 / sp[0]) : 0.0f };
+	const float Z[2] = { (float)b[4], (float)b[5] }, M[4] = { (float)lim[0], (float)lim[1], (float)lim[2], (float)lim[3] };
+	vtkUniforms *un = v.solidProp->GetShaderProperty()->GetFragmentCustomUniforms();
+	un->SetUniform3f("in_bodyA", A);  un->SetUniform3f("in_bodyB", B);  un->SetUniform3f("in_bodyO", O);
+	un->SetUniform3f("in_bodyS", S);  un->SetUniform3f("in_bodyN", D);  un->SetUniform4f("in_bodyE", E);
+	un->SetUniform4f("in_bodyLim", M);  un->SetUniform2f("in_bodyZ", Z);
+	un->SetUniform2fv("in_bodyWarp", 441, warp);
+}
+
+// The first place under the cursor where the volume on the body has hidden a third of what is behind it.
+static bool volumeSolidPickBody(Scene *s, const VolumeSlices &v, double mx, double my, double w[3]) {
+	if (!v.solidProp || !v.solidImg || !v.solidProp->GetVisibility() || v.solidBody.empty() || !(v.globeZ > 0.0)) return false;
+	double p[2][3], b[6], o[3], sp[3], t0 = 0.0, t1 = 1.0;
+	for (int e = 0; e < 2; e++) {
+		double q[4];
+		s->ren->SetDisplayPoint(mx, my, (double)e);
+		s->ren->DisplayToWorld();
+		s->ren->GetWorldPoint(q);
+		if (q[3] == 0.0) return false;
+		for (int a = 0; a < 3; a++) p[e][a] = q[a] / q[3];
+	}
+	v.solidProp->GetMapper()->GetBounds(b);
+	double len = 0.0;
+	for (int a = 0; a < 3; a++) {
+		const double d = p[1][a] - p[0][a];
+		len += d * d;
+		if (std::fabs(d) < 1.0e-12) {
+			if (p[0][a] < b[2 * a] || p[0][a] > b[2 * a + 1]) return false;
+			continue;
+		}
+		const double u = (b[2 * a] - p[0][a]) / d, q = (b[2 * a + 1] - p[0][a]) / d;
+		t0 = std::max(t0, std::min(u, q));  t1 = std::min(t1, std::max(u, q));
+	}
+	len = std::sqrt(len);
+	if (!(t1 > t0) || !(len > 0.0)) return false;
+	int n[3];
+	v.solidImg->GetOrigin(o);  v.solidImg->GetSpacing(sp);  v.solidImg->GetDimensions(n);
+	const auto *val = static_cast<const unsigned short *>(v.solidImg->GetScalarPointer());
+	vtkPiecewiseFunction *op = v.solidProp->GetProperty()->GetScalarOpacity();
+	const double unit = v.solidProp->GetProperty()->GetScalarOpacityUnitDistance();
+	vtkPlaneCollection *cuts = v.solidProp->GetMapper()->GetClippingPlanes();
+	const int steps = 1500;
+	const double ds = (t1 - t0) * len / steps, zlo = o[2], zhi = o[2] + (n[2] - 1) * sp[2];
+	double seen = 1.0;
+	for (int i = 0; i <= steps; i++) {
+		const double t = t0 + (t1 - t0) * i / steps;
+		double q[3], g[3];
+		for (int a = 0; a < 3; a++) q[a] = p[0][a] + t * (p[1][a] - p[0][a]);
+		bool cut = false;
+		for (int c = 0; cuts && c < cuts->GetNumberOfItems(); c++)
+			cut = cut || vtkPlane::SafeDownCast(cuts->GetItemAsObject(c))->EvaluateFunction(q) < 0.0;
+		if (cut || !sceneWorldToGeo(s, q, g[0], g[1], g[2])) continue;
+		g[2] /= v.globeZ;
+		g[0] -= 360.0 * std::floor((g[0] - v.solidLim[0]) / 360.0);
+		if (g[0] > v.solidLim[1] || g[1] < v.solidLim[2] || g[1] > v.solidLim[3] || g[2] < zlo || g[2] > zhi) continue;
+		size_t at[3];
+		for (int a = 0; a < 3; a++) at[a] = (size_t)std::clamp((int)std::lround((g[a] - o[a]) / sp[a]), 0, n[a] - 1);
+		seen *= std::pow(1.0 - std::min(op->GetValue(val[(at[2] * n[1] + at[1]) * n[0] + at[0]]), 0.9999), ds / unit);
+		if (seen < 0.67) {
+			for (int a = 0; a < 3; a++) w[a] = q[a];
+			return true;
+		}
+	}
+	return false;
+}
+
+// What the layer's actor carries in the true volume view: the volume's box and nothing to see (one triangle without area
+// from corner to corner), so the frame, the axes and the camera fit read their bounds where they always do.
+static vtkSmartPointer<vtkPolyData> volumeSolidPD(const VolumeSlices &v) {
+	double b[6];
+	(v.ds ? static_cast<vtkDataSet *>(v.ds) : static_cast<vtkDataSet *>(v.rg))->GetBounds(b);
+	if (!v.ds)
+		for (int a = 0; a < 2; a++) {
+			int l0, l1;
+			volumeLim(v, a, l0, l1);
+			vtkDataArray *c = a ? v.rg->GetYCoordinates() : v.rg->GetXCoordinates();
+			b[2 * a] = std::min(c->GetTuple1(l0), c->GetTuple1(l1));  b[2 * a + 1] = std::max(c->GetTuple1(l0), c->GetTuple1(l1));
+		}
+	vtkNew<vtkPoints> p;
+	p->InsertNextPoint(b[0], b[2], b[4]);
+	p->InsertNextPoint(b[1], b[3], b[5]);
+	p->InsertNextPoint(b[0], b[2], b[4]);
+	vtkNew<vtkCellArray> tri;
+	const vtkIdType ids[3] = { 0, 1, 2 };
+	tri->InsertNextCell(3, ids);
+	vtkNew<vtkFloatArray> val, nrm;
+	val->SetName("value");
+	nrm->SetName("Normals");
+	nrm->SetNumberOfComponents(3);
+	for (int i = 0; i < 3; i++) { val->InsertNextValue((float)v.vmin);  nrm->InsertNextTuple3(0.0, 0.0, 1.0); }
+	auto pd = vtkSmartPointer<vtkPolyData>::New();
+	pd->SetPoints(p);
+	pd->SetPolys(tri);
+	pd->GetPointData()->SetScalars(val);
+	pd->GetPointData()->SetNormals(nrm);
+	volumeGlobeZ(v, false, pd);
+	return pd;
+}
+
+// Every frame (hhPlace, the renderer's StartEvent): each layer in the true volume view has its ray cast prop, which follows
+// the layer's own actor -- shown or not, scale, opacity, Swipe's cut -- its colours and its light. The prop of a layer that
+// left the view, or the window, is taken out.
+static QElapsedTimer g_volumeWheel;       // since the last turn of the mouse wheel over a view with a volume (hhDrag)
+static void volumeSolidSync(Scene *s) {
+	vtkVolumeCollection *all = s->ren->GetVolumes();
+	for (int i = all->GetNumberOfItems() - 1; i >= 0; i--) {
+		auto *p = vtkVolume::SafeDownCast(all->GetItemAsObject(i));
+		bool used = false;
+		for (auto &ex : s->extras) used = used || (ex.vol && ex.vol->solid && ex.vol->solidProp.Get() == p);
+		if (p && !used) s->ren->RemoveViewProp(p);
+	}
+	for (auto &ex : s->extras) {
+		if (!ex.vol || !ex.actor) continue;
+		VolumeSlices &v = *ex.vol;
+		if (!v.solid || !v.solidImg) { v.solidProp = nullptr;  continue; }
+		if (v.solidProp && (v.onGlobe == v.solidBody.empty() || (v.onGlobe && !(v.globeZ > 0.0)))) {
+			s->ren->RemoveViewProp(v.solidProp);                     // to the globe or back: another mapper
+			v.solidProp = nullptr;
+		}
+		if (v.onGlobe && !(v.globeZ > 0.0)) continue;
+		if (!v.solidProp) {
+			v.solidProp = vtkSmartPointer<vtkVolume>::New();
+			v.solidBody.clear();
+			if (v.onGlobe) {
+				vtkNew<vtkGPUVolumeRayCastMapper> m;
+				m->AutoAdjustSampleDistancesOff();                   // the step is volumeSolidBody's
+				m->UseJitteringOn();
+				v.solidProp->SetMapper(m);
+				vtkShaderProperty *sh = v.solidProp->GetShaderProperty();
+				sh->AddFragmentShaderReplacement("//VTK::ComputeGradient::Dec", true, kSolidBodyGLSL, false);
+				sh->AddFragmentShaderReplacement("//VTK::BinaryMask::Impl", true,
+					"vec3 body_p = g_dataPos * in_bodyA + in_bodyB;\n"
+					"    if (in_bodyE.z < 0.5)\n    {\n      float body_z = (length(body_p) - in_bodyE.x) / in_bodyE.y;\n"
+					"      g_skip = g_skip || body_z < in_bodyZ.x || body_z > in_bodyZ.y;\n    }\n"
+					"    if (!g_skip)\n    {\n      vec3 body_q = body_geo(body_p);\n"
+					"      g_skip = body_out(body_q);\n      g_body = (body_q - in_bodyO) * in_bodyS;\n    }\n    //VTK::BinaryMask::Impl", false);
+				sh->AddFragmentShaderReplacement("texture3D(in_volume[0], g_dataPos)", false, "vec4(body_val(g_body))", true);
+			}
+			else {
+				vtkNew<vtkSmartVolumeMapper> m;
+				m->InteractiveAdjustSampleDistancesOff();            // the step along a ray is measured in the drawn units, not the data's
+				m->AutoAdjustSampleDistancesOn();
+				m->UseJitteringOn();                                 // no wood-grain bands
+				v.solidProp->SetMapper(m);
+			}
+			v.solidProp->PickableOff();
+			v.solidProp->GetProperty()->SetInterpolationTypeToLinear();
+			v.solidKey.clear();
+			s->ren->AddVolume(v.solidProp);
+		}
+		auto *m = vtkVolumeMapper::SafeDownCast(v.solidProp->GetMapper());
+		if (v.onGlobe) volumeSolidBody(s, v);
+		else if (m->GetInput() != v.solidImg.Get()) m->SetInputData(v.solidImg);
+		double sc[3], b[6], ib[6];
+		ex.actor->GetScale(sc);
+		sc[2] *= v.hk;
+		if (v.onGlobe) sc[0] = sc[1] = sc[2] = 1.0;                  // made in the body's own coordinates
+		v.solidProp->SetScale(sc);
+		v.solidProp->SetPosition(ex.actor->GetPosition());
+		v.solidProp->SetVisibility(ex.actor->GetVisibility());
+		vtkPlaneCollection *cuts = ex.actor->GetMapper()->GetClippingPlanes();
+		vtkNew<vtkPlaneCollection> own;
+		if (v.onGlobe && cuts) {                                     // every cut but the one that hides the far side: this is seen through
+			for (int i = 0; i < cuts->GetNumberOfItems(); i++)
+				if (cuts->GetItemAsObject(i) != s->globeClip.Get()) own->AddItem(vtkPlane::SafeDownCast(cuts->GetItemAsObject(i)));
+			cuts = own->GetNumberOfItems() ? own.Get() : nullptr;
+		}
+		m->SetClippingPlanes(cuts);
+		ex.actor->GetMapper()->GetBounds(b);                         // the display limits, as the box was given them
+		m->vtkVolumeMapper::GetBounds(ib);
+		m->SetCroppingRegionPlanes(b[0], b[1], b[2], b[3], ib[4], ib[5]);
+		m->SetCroppingRegionFlagsToSubVolume();
+		m->SetCropping(!v.onGlobe && (v.limLo[0] > 0 || v.limLo[1] > 0 || v.limHi[0] >= 0 || v.limHi[1] >= 0));
+
+		const LayerShade &lk = ex.look;
+		const bool lit = !lk.noShade && (lk.useHillshade || lookBakesPBR(lk, true) || !ex.shadeIn.inten.empty());
+		const bool shade = lit || s->ssao;                           // the occlusion pass asks every volume for normals
+		// Values at `solidHi` are solid after one 256th of the drawn volume, at density 50.
+		const double unit = (std::fabs((ib[1] - ib[0]) * sc[0]) + std::fabs((ib[3] - ib[2]) * sc[1]) + std::fabs((ib[5] - ib[4]) * sc[2]))
+		                  / 768.0 * std::pow(10.0, (50 - v.solidDensity) / 25.0);
+		const std::vector<double> key = { (double)ex.lut->GetMTime(), v.solidLo, v.solidHi, unit, lk.opacity, (double)lit, (double)shade,
+		                                  v.vmin, v.vmax, v.solidR[0], v.solidR[1] };
+		// ON THE GLOBE a frame is heavy for the graphics card. While the mouse is moving the view or a slider the volume is
+		// drawn at a third of the resolution with twice the step, and once in full when that has stopped.
+		if (v.onGlobe) {
+			vtkCamera *cam = s->ren->GetActiveCamera();
+			std::vector<double> now = key;
+			now.insert(now.end(), cam->GetPosition(), cam->GetPosition() + 3);
+			now.insert(now.end(), cam->GetFocalPoint(), cam->GetFocalPoint() + 3);
+			now.insert(now.end(), cam->GetViewUp(), cam->GetViewUp() + 3);
+			now.push_back(cam->GetParallelScale());
+			now.push_back(cam->GetViewAngle());
+			if (now != v.solidView) { v.solidView = now;  v.solidMoved.start(); }
+			const bool mouse = QGuiApplication::mouseButtons() != Qt::NoButton || (g_volumeWheel.isValid() && g_volumeWheel.elapsed() < 400);
+			const bool rough = mouse && v.solidMoved.elapsed() < 250;
+			auto *g = vtkGPUVolumeRayCastMapper::SafeDownCast(m);
+			g->SetSampleDistance((float)(rough ? 2.0 * v.solidStep : v.solidStep));
+			g->SetImageSampleDistance(rough && !s->ssao ? 3.0f : 1.0f);      // the occlusion pass needs every pixel
+			if (rough && s->widget) {
+				QTimer *still = s->widget->findChild<QTimer *>("volumeSolidStill");
+				if (!still) {
+					still = new QTimer(s->widget);
+					still->setObjectName("volumeSolidStill");
+					still->setSingleShot(true);
+					still->setInterval(300);
+					QObject::connect(still, &QTimer::timeout, s->widget, [s]() {
+						if (sceneAlive(s) && s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+					});
+				}
+				still->start();
+			}
+		}
+		if (key == v.solidKey) continue;
+		v.solidKey = key;
+		auto code = [&](double q) { return kSolidC0 + std::clamp((q - v.solidR[0]) / (v.solidR[1] - v.solidR[0]), 0.0, 1.0) * (65535.0 - kSolidC0); };
+		std::vector<double> cz, crgb;
+		const double k0 = code(v.vmin), k1 = std::max(code(v.vmax), k0 + kSolidGap);
+		const int nc = std::clamp((int)((k1 - k0) / kSolidGap), 1, 255);
+		for (int i = 0; i <= nc; i++) {
+			const double c = k0 + (k1 - k0) * i / nc;
+			double rgb[3];
+			ex.lut->GetColor(v.solidR[0] + (v.solidR[1] - v.solidR[0]) * (c - kSolidC0) / (65535.0 - kSolidC0), rgb);
+			cz.push_back(c);
+			crgb.insert(crgb.end(), rgb, rgb + 3);
+		}
+		vtkSmartPointer<vtkColorTransferFunction> col = makeGridCTF(s, cz.data(), crgb.data(), (int)cz.size());
+		// Transparent at `solidLo`, solid at `solidHi`; the two may cross, and then it is the LOW values that are solid.
+		vtkNew<vtkPiecewiseFunction> op;
+		const double c0 = code(v.solidLo), c1 = code(v.solidHi);
+		const double left = c0 <= c1 ? 0.0 : lk.opacity, right = c0 <= c1 ? lk.opacity : 0.0;
+		const double p = std::clamp(std::min(c0, c1), kSolidC0 + kSolidGap, 65535.0 - 2.0 * kSolidGap);
+		const double q = std::clamp(std::max(c0, c1), p + kSolidGap, 65535.0 - kSolidGap);
+		op->AddPoint(0.0, 0.0);                                      // no data
+		op->AddPoint(kSolidC0, left);
+		op->AddPoint(p, left);
+		op->AddPoint(q, right);
+		op->AddPoint(65535.0, right);
+		vtkVolumeProperty *pr = v.solidProp->GetProperty();
+		pr->SetColor(col);
+		pr->SetScalarOpacity(op);
+		pr->SetScalarOpacityUnitDistance(unit);
+		pr->SetShade(shade ? 1 : 0);
+		pr->SetAmbient(lit ? 0.3 : 1.0);
+		pr->SetDiffuse(lit ? 0.7 : 0.0);
+		pr->SetSpecular(lit ? 0.2 : 0.0);
+		pr->SetSpecularPower(20.0);
+	}
+}
 
 // ── THE CUBE'S HEIGHT HANDLE ────────────────────────────────────────────────────────────────────────
 // A cone standing on the TOP of the cube's Z axis (the box edge the Z numbers are drawn on) that sets the
@@ -867,6 +1461,7 @@ void hhPlace(vtkObject *caller, unsigned long, void *clientData, void *) {
 	vtkRenderer *ren = vtkRenderer::SafeDownCast(caller);
 	if (!h || !sceneAlive(h->s) || !ren || !ren->GetActiveCamera()) return;
 	Scene *s = h->s;
+	volumeSolidSync(s);
 	ExtraObj *t = hhTarget(s);
 	h->shown = t && !s->flat2d && !s->globe;                // no height to set on the flat map, and the globe has no Z axis to stand it on
 	for (vtkProp *p : { (vtkProp *)h->cone.Get(), (vtkProp *)h->label.Get() })
@@ -926,6 +1521,11 @@ void hhDrag(vtkObject *caller, unsigned long eid, void *clientData, void *) {
 	vtkRenderWindowInteractor *rwi = vtkRenderWindowInteractor::SafeDownCast(caller);
 	if (!h || !rwi || !sceneAlive(h->s)) return;
 	Scene *s = h->s;
+	if (eid == vtkCommand::MouseWheelForwardEvent || eid == vtkCommand::MouseWheelBackwardEvent) {
+		g_volumeWheel.start();                          // only noted: the zoom is the view's
+		h->dragCmd->SetAbortFlagOnExecute(0);
+		return;
+	}
 	bool handled = false;
 	const int x = rwi->GetEventPosition()[0], y = rwi->GetEventPosition()[1];
 	if (!h->grab && !renIsPoked(rwi, s->ren, x, y)) { h->dragCmd->SetAbortFlagOnExecute(0); return; }
@@ -1012,6 +1612,8 @@ static void volHeightEnsure(Scene *s) {
 	h->dragTags[0] = rwi->AddObserver(vtkCommand::LeftButtonPressEvent, h->dragCmd, 11.0);
 	h->dragTags[1] = rwi->AddObserver(vtkCommand::MouseMoveEvent, h->dragCmd, 11.0);
 	h->dragTags[2] = rwi->AddObserver(vtkCommand::LeftButtonReleaseEvent, h->dragCmd, 11.0);
+	rwi->AddObserver(vtkCommand::MouseWheelForwardEvent, h->dragCmd, 13.0);      // ahead of whoever takes the wheel
+	rwi->AddObserver(vtkCommand::MouseWheelBackwardEvent, h->dragCmd, 13.0);
 	volHeightHandles().insert(s, h);
 	// The window going away takes the handle's record with it (its VTK objects die with the renderer).
 	if (s->win) QObject::connect(s->win, &QObject::destroyed, [s]() {
@@ -2113,6 +2715,7 @@ static void volumeFlipZ(Scene *s, ExtraObj &ex) {
 	for (vtkIdType k = 0; k < az->GetNumberOfTuples(); k++) az->SetTuple1(k, -az->GetTuple1(k));
 	az->Modified();
 	v.rg->Modified();
+	v.solidImg = nullptr;                                                     // made again, the other way up
 	v.zdown = !v.zdown;
 	ex.ax.zNeg = v.zdown;                                                     // ...and its Z numbers: a depth grows downwards
 	const double z0 = ex.zmin;
@@ -2228,7 +2831,7 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 	dlg->earthSl->setObjectName("volumeEarthOpacity");
 	dlg->earthSl->setRange(0, 100);
 	// (The cube's height is no longer a box here: it is the cyan height handle standing in the window, volHeightEnsure.)
-	dlg->earthSl->setGeometry(VolumeSlicesDlg::kHeadW + VolumeSlicesDlg::kDepthW + m + 8, m, VolumeSlicesDlg::kValX - VolumeSlicesDlg::kHeadW - VolumeSlicesDlg::kDepthW - m - 12, 26);
+	dlg->earthSl->setGeometry(VolumeSlicesDlg::kHeadW + VolumeSlicesDlg::kDepthW + m + 8, m, VolumeSlicesDlg::kValX - VolumeSlicesDlg::kHeadW - VolumeSlicesDlg::kDepthW - m - 42, 26);
 	dlg->earthSl->setToolTip(wrappedTooltip(QString("Earth surface opacity (0 = invisible, 100 = solid).")));
 	QObject::connect(dlg->earthBtn, &QToolButton::toggled, dlg, [dlg](bool on) {
 		if (!sceneAlive(dlg->s)) return;
@@ -2281,6 +2884,80 @@ static void volumeSlicesOpen(Scene *s, ExtraObj &ex) {
 		dlg->applyMode(*e->vol);
 		volumeRefresh(dlg->s, *e);
 	});
+	// TRUE VOLUME switch, on the cube's left: every value of the volume seen at once, the low ones see-through.
+	dlg->solidBtn = new QToolButton(dlg);
+	dlg->solidBtn->setObjectName("volumeSolid");
+	dlg->solidBtn->setCheckable(true);
+	dlg->solidBtn->setAutoRaise(false);
+	dlg->solidBtn->setGeometry(VolumeSlicesDlg::kValX - 30, m, 26, 26);
+	{
+		QPixmap pm(40, 40);
+		pm.fill(Qt::transparent);
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		QRadialGradient g(QPointF(20, 21), 13);                              // a body glowing inside a glass box
+		g.setColorAt(0.0, QColor(255, 235, 130));
+		g.setColorAt(0.55, QColor(225, 60, 20));
+		g.setColorAt(1.0, QColor(150, 0, 0, 0));
+		p.setPen(Qt::NoPen);
+		p.setBrush(g);
+		p.drawEllipse(QRectF(7, 8, 26, 26));
+		p.setPen(QPen(QColor(40, 40, 40), 2.0));
+		p.setBrush(Qt::NoBrush);
+		p.drawRect(QRectF(6, 14, 20, 20));
+		p.drawPolygon(QPolygonF({ QPointF(6, 14), QPointF(14, 6), QPointF(34, 6), QPointF(26, 14) }));
+		p.drawPolygon(QPolygonF({ QPointF(26, 14), QPointF(34, 6), QPointF(34, 26), QPointF(26, 34) }));
+		p.end();
+		dlg->solidBtn->setIcon(QIcon(pm));
+		dlg->solidBtn->setIconSize(QSize(20, 20));
+	}
+	dlg->solidBtn->setToolTip(wrappedTooltip(QString("True volume: see the whole volume at once instead of slices of it, the low "
+	                                                 "values transparent and the high ones solid, in the colours of the Color Bar. "
+	                                                 "The rows below then set which values are seen.")));
+	QObject::connect(dlg->solidBtn, &QToolButton::toggled, dlg, [dlg](bool on) {
+		ExtraObj *e = volumeDlgTarget(dlg);
+		if (!e) return;
+		Scene *s = dlg->s;
+		VolumeSlices &v = *e->vol;
+		volumeSetMode(v, on ? 3 : 0);
+		const bool fit = on && v.sameUnits && !v.onGlobe;                // a skull is not a tenth as tall as it is wide: true proportions, the first time
+		if (fit) {
+			v.sameUnits = false;                       // from here on the height is the user's (the cyan cone)
+			v.hk = std::clamp(s->xfac / sceneZRefForExtra(s, *e), kHhMin, kHhMax);
+		}
+		volumeRefresh(s, *e);
+		dlg->applyMode(v);
+		if (!fit) return;
+		applyVE(s);
+		s->ren->ResetCamera(e->actor->GetBounds());
+		if (s->widget && s->widget->renderWindow()) s->widget->renderWindow()->Render();
+	});
+	for (int i = 0; i < 3; i++) {
+		static const char *names[3] = { "From", "To", "Density" };
+		static const char *tips[3] = {
+			"The value where the volume starts to be seen: on this side of it everything is transparent.",
+			"The value from which the volume is solid. Put it below From to see the LOW values instead of the high ones.",
+			"How quickly the volume hides what is behind it: low = glass, high = a solid surface." };
+		const int y = m + pitch * (i + 1);
+		dlg->solidLab[i] = new QLabel(names[i], dlg);
+		dlg->solidLab[i]->setGeometry(m, y, 88, rowH);
+		dlg->solidSl[i] = new QSlider(Qt::Horizontal, dlg);
+		dlg->solidSl[i]->setObjectName(QString("volumeSolid%1").arg(i));
+		dlg->solidSl[i]->setRange(0, i == 2 ? 100 : 1000);
+		dlg->solidSl[i]->setGeometry(VolumeSlicesDlg::kSlX, y, 232, rowH);
+		dlg->solidSl[i]->setToolTip(wrappedTooltip(tips[i]));
+		dlg->solidVal[i] = new QLabel(dlg);
+		dlg->solidVal[i]->setGeometry(VolumeSlicesDlg::kValX, y, W - VolumeSlicesDlg::kValX - m, rowH);
+		QObject::connect(dlg->solidSl[i], &QSlider::valueChanged, dlg, [dlg, i](int k) {
+			ExtraObj *e = volumeDlgTarget(dlg);
+			if (!e) return;
+			VolumeSlices &v = *e->vol;
+			if (i == 2) v.solidDensity = k;
+			else (i ? v.solidHi : v.solidLo) = v.vmin + (v.vmax - v.vmin) * k / 1000.0;
+			dlg->syncSolid(v);
+			if (dlg->s->widget && dlg->s->widget->renderWindow()) dlg->s->widget->renderWindow()->Render();
+		});
+	}
 	for (int a = 0; a < 3; a++) {
 		const int y = m + pitch * (a + 1);
 		dlg->chk[a] = new QCheckBox(dlg);

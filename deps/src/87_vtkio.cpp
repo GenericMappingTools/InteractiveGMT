@@ -706,6 +706,7 @@ static vtkSmartPointer<vtkImageData> vtkioGridToImage(const GridZ &z, int nx, in
 // The polydata actually being rendered for the named object — what a .vtp save must write. Uses the
 // SAME name resolution as the grid case above, then the actor's mapper input (the mesh/cloud/surface
 // as built, so what lands on disk is what is on screen).
+static vtkSmartPointer<vtkPolyData> volumeSlicesPD(const VolumeSlices &v);       // 88_volume.cpp
 static vtkSmartPointer<vtkPolyData> vtkioResolvePolyData(Scene *s, const std::string &name) {
 	if (!s) return nullptr;
 	vtkActor *a = nullptr;
@@ -715,7 +716,15 @@ static vtkSmartPointer<vtkPolyData> vtkioResolvePolyData(Scene *s, const std::st
 	}
 	else {
 		for (auto &ex : s->extras)
-			if (ex.name == name && ex.actor) { a = ex.actor; break; }
+			if (ex.name == name && ex.actor) {
+				if (ex.vol && ex.vol->solid) {               // the true volume view has no surface: its planes are written
+					VolumeSlices v = *ex.vol;
+					v.solid = false;
+					return volumeSlicesPD(v);
+				}
+				a = ex.actor;
+				break;
+			}
 	}
 	if (!a || !a->GetMapper()) return nullptr;
 	return vtkPolyData::SafeDownCast(a->GetMapper()->GetInput());

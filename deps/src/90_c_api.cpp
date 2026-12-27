@@ -15794,6 +15794,58 @@ GMTVTK_API int gmtvtk_volume_cube_test(void *handle, int action, int arg, double
 	{ auto *mc = dlg->findChild<QCheckBox *>("volumeSurfaceMap");  out[23] = mc ? (mc->isEnabled() ? 1.0 : 0.0) : -1.0; }   // the Surface row: enabled for an Earth model only
 	return 1;
 }
+// TRUE VOLUME view of the first volume. action: 0 = just report, 1 = click its button, 2..4 = its From / To / Density slider set to `arg`.
+// out[0] = on, out[1] = volumes in the renderer, out[2] = pixels that change when the layer is hidden (what it draws), out[3] = drawn on
+// the globe, out[4] = the opacity curve's closest pair of points (VTK sizes its lookup table by it), out[5], out[6] = from, to,
+// out[7] = the ground's height for a clamped line at the volume's middle, out[8] = the height of the model's highest node, same units.
+GMTVTK_API int gmtvtk_volume_solid_test(void *handle, int action, int arg, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->win || !s->widget || !out) return 0;
+	auto *dlg = s->win->findChild<QDialog *>("volumeSlicesDlg");
+	auto *btn = dlg ? dlg->findChild<QToolButton *>("volumeSolid") : nullptr;
+	if (!btn) return 0;
+	if (action == 1) btn->click();
+	else if (action >= 2 && action <= 4) {
+		auto *sl = dlg->findChild<QSlider *>(QString("volumeSolid%1").arg(action - 2));
+		if (!sl) return 0;
+		sl->setValue(arg);
+	}
+	vtkRenderWindow *rw = s->widget->renderWindow();
+	for (auto &e : s->extras) {
+		if (!e.vol || !e.actor) continue;
+		VolumeSlices &v = *e.vol;
+		vtkNew<vtkUnsignedCharArray> px[2];
+		for (int i = 0; i < 2; i++) {
+			e.actor->SetVisibility(i ? 0 : 1);
+			rw->Render();
+			rw->GetPixelData(0, 0, rw->GetSize()[0] - 1, rw->GetSize()[1] - 1, 0, px[i]);
+		}
+		e.actor->SetVisibility(1);
+		rw->Render();
+		int nd = 0;
+		const vtkIdType np = std::min(px[0]->GetNumberOfTuples(), px[1]->GetNumberOfTuples());
+		for (vtkIdType k = 0; k < np; k++) {
+			int d = 0;
+			for (int c = 0; c < 3; c++) d = std::max(d, std::abs((int)px[0]->GetValue(3 * k + c) - (int)px[1]->GetValue(3 * k + c)));
+			if (d > 8) nd++;
+		}
+		out[0] = v.solid ? 1.0 : 0.0;
+		out[1] = s->ren->GetVolumes()->GetNumberOfItems();
+		out[2] = nd;
+		out[3] = v.solidBody.empty() ? 0.0 : 1.0;
+		double gap = 1e300, a[4], b[4];
+		vtkPiecewiseFunction *op = v.solidProp ? v.solidProp->GetProperty()->GetScalarOpacity() : nullptr;
+		for (int i = 1; op && i < op->GetSize(); i++) { op->GetNodeValue(i - 1, a);  op->GetNodeValue(i, b);  gap = std::min(gap, b[0] - a[0]); }
+		out[4] = op ? gap : -1.0;
+		out[5] = v.solidLo;  out[6] = v.solidHi;
+		double bb[6];
+		v.rg->GetBounds(bb);
+		out[7] = volumeGroundZ(v, 0.5 * (bb[0] + bb[1]), 0.5 * (bb[2] + bb[3]));
+		out[8] = v.onGlobe ? bb[5] * v.globeZ : bb[5];
+		return 1;
+	}
+	return 0;
+}
 // The cube-height handle's drag, in one call: the first volume's height factor set to `hk`, the planes re-cut and the frame re-fitted
 // exactly as the cone's MouseMove does (88_volume.cpp).
 GMTVTK_API int gmtvtk_volume_height_test(void *handle, double hk) {
@@ -19024,6 +19076,7 @@ GMTVTK_API int gmtvtk_open_vtk_h(void *handle, const char *path, const char *nam
 		vol->at[0] = vol->n[0] / 2;  vol->at[1] = vol->n[1] / 2;  vol->at[2] = volumeTopNode(*vol);
 		vol->label = (L.vval && L.vval->GetName()) ? L.vval->GetName() : "";
 		vol->zname = "Z";  vol->zunit = "";  vol->zdown = false;      // a VTK model's z is a z, not a depth
+		vol->sameUnits = true;
 		if (!volumeAddLayer(s, vol, L.vval, nullptr, nullptr, 0, /*geog=*/0, nm))
 			return fail("the volume could not be added to the window");
 		const std::string vname = s->extras.back().name;

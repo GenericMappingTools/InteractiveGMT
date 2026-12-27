@@ -167,7 +167,7 @@ jobs:
       # the rolling asset: one fixed tag whose file is replaced in place, never a new tag per build.
       # Same two tags, same two file names, as deps/publish_linux.sh sends from WSL.
       - name: Publish
-        if: github.event_name == 'workflow_dispatch' && inputs.publish != 'none'
+        if: github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.publish != 'none'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUBLISH: ${{ inputs.publish }}

@@ -147,7 +147,7 @@ jobs:
       # The bundle goes up too, and FIRST, when the published one lacks a file the new library loads
       # (.dylib_requires): the library alone would leave every user of this arch unable to start.
       - name: Publish
-        if: github.event_name == 'workflow_dispatch' && inputs.publish != 'none'
+        if: github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.publish != 'none'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ARCH: ${{ matrix.arch }}

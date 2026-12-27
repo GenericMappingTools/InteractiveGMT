@@ -238,6 +238,14 @@
 #include <vtkPolyDataWriter.h>
 #include <vtkDataSetSurfaceFilter.h>
 #include <vtkClipDataSet.h>        // 88_volume.cpp: cube mode on a non-lattice volume
+#include <vtkSmartVolumeMapper.h>  // 88_volume.cpp: the true volume view
+#include <vtkGPUVolumeRayCastMapper.h>
+#include <vtkUniforms.h>
+#include <vtkVolume.h>
+#include <vtkVolumeCollection.h>
+#include <vtkVolumeProperty.h>
+#include <vtkPiecewiseFunction.h>
+#include <vtkBoundingBox.h>
 #include <vtkCellArrayIterator.h>
 #include <vtkTriangleFilter.h>
 

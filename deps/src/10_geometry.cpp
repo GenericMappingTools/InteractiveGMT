@@ -1095,6 +1095,21 @@ struct VolumeSlices {
 	// DISPLAY LIMITS on the two horizontal axes (x, y): only the nodes limLo..limHi are drawn (planes, block, cut-away).
 	// limHi < 0 = the whole axis. Dragged with the markers at the ends of the axes (88_volume.cpp VolLimit).
 	int limLo[2] = { 0, 0 }, limHi[2] = { -1, -1 };
+	// TRUE VOLUME VIEW (88_volume.cpp volumeSolidSync): the whole volume ray cast, see-through below `solidLo` and solid
+	// from `solidHi` on. Exclusive with the cube and the cut-away. On the globe the graphics card bends each ray's points onto the lattice.
+	bool solid = false;
+	bool sameUnits = false;           // x, y and z are lengths in one unit (a VTK file): the view opens at true proportions
+	double solidLo = 0.0, solidHi = 0.0;     // in the model's values; equal = not chosen yet
+	int solidDensity = 50;                   // 0..100, a factor of ten each 25
+	vtkSmartPointer<vtkImageData> solidImg;  // what the ray caster is fed, while the view is on
+	double solidR[2] = { 0.0, 1.0 };         // the values its lowest and highest codes stand for
+	vtkSmartPointer<vtkVolume> solidProp;
+	std::vector<double> solidKey;            // what the prop's colours and opacity were last made from
+	std::vector<double> solidBody;           // on the globe: the body and the display limits the prop is bent by; empty = flat
+	double solidLim[4] = { 0.0, 0.0, 0.0, 0.0 };   // those limits, lon and lat
+	double solidStep = 1.0;                  // on the globe: the step along a ray
+	std::vector<double> solidView;           // the camera and the look of its last frame there, and how long ago they changed
+	QElapsedTimer solidMoved;
 };
 
 struct ExtraObj {

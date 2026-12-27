@@ -162,6 +162,7 @@ find_package(VTK REQUIRED COMPONENTS
   FiltersGeometry FiltersCore
   RenderingCore RenderingOpenGL2 RenderingAnnotation RenderingFreeType RenderingLOD
   RenderingContext2D RenderingContextOpenGL2
+  RenderingVolume RenderingVolumeOpenGL2   # 88_volume.cpp: the true volume view (ray casting)
   ChartsCore ViewsContext2D
   InteractionStyle InteractionWidgets
   GUISupportQt)
