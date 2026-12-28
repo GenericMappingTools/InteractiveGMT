@@ -161,7 +161,7 @@ end
 	using InteractiveGMT.GMT
 	# the C runtime's own copy of the environment, which is the one the viewer reads
 	on_cpu(yes) = Sys.iswindows() ? ccall((:_putenv_s, "ucrtbase"), Cint, (Cstring, Cstring), "INTERACTIVEGMT_SPLAT_CPU", yes ? "1" : "") :
-	              ccall(yes ? :setenv : :unsetenv, Cint, (Cstring, Cstring, Cint), "INTERACTIVEGMT_SPLAT_CPU", "1", 1)
+	              yes ? (ENV["INTERACTIVEGMT_SPLAT_CPU"] = "1") : delete!(ENV, "INTERACTIVEGMT_SPLAT_CPU")     # Unix: ENV is that copy
 	mktempdir() do dir
 		path = joinpath(dir, "cloud.splat");  r = UInt32(7)
 		rnd() = (r = r * 0x0019660d + 0x3c6ef35f;  Float32((r >> 8) / 2^24))
