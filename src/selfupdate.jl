@@ -185,10 +185,14 @@ function _update_bundle_source!(root::String, stamp::String)
 		todo = [(p, sha) for (p, sha) in list if !(isfile(joinpath(root, p)) && blob(joinpath(root, p)) == sha)]
 		isempty(todo) && (println("InteractiveGMT: source already up to date."); return nothing)
 		println("InteractiveGMT: downloading $(length(todo)) changed file(s) of master $(commit[1:8])...")
-		asyncmap(todo; ntasks = 8) do (p, _)
+		asyncmap(todo; ntasks = 8) do (p, sha)
 			f = joinpath(root, p)
 			mkpath(dirname(f))
-			GMT.Downloads.download("https://raw.githubusercontent.com/$_GH_REPO/$commit/$(_url_path(p))", f * ".new-$stamp")
+			for k in 1:3                  # a file can arrive damaged: only the one GitHub listed goes in
+				GMT.Downloads.download("https://raw.githubusercontent.com/$_GH_REPO/$commit/$(_url_path(p))", f * ".new-$stamp")
+				blob(f * ".new-$stamp") == sha && break
+				k == 3 && (rm(f * ".new-$stamp"); error("$p arrived damaged three times"))
+			end
 			mv(f * ".new-$stamp", f; force = true)
 		end
 		println("InteractiveGMT: source updated, $(length(todo)) file(s) replaced in $root.")
