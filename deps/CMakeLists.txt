@@ -159,6 +159,7 @@ find_package(VTK REQUIRED COMPONENTS
   # vtkIOExportGL2PS, vtkRenderingGL2PSOpenGL2, vtkgl2ps, vtklibharu, vtkRenderingVtkJS,
   # vtkRenderingSceneGraph, vtkDomainsChemistry, vtkjsoncpp.
   IOExport IOExportPDF IOExportGL2PS RenderingGL2PSOpenGL2 libharu
+  zlib   # 87_vtkio.cpp: the gzip inside a .spz
   FiltersGeometry FiltersCore
   RenderingCore RenderingOpenGL2 RenderingAnnotation RenderingFreeType RenderingLOD
   RenderingContext2D RenderingContextOpenGL2

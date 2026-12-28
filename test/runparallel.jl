@@ -22,7 +22,8 @@
 
 const TESTDIR = @__DIR__
 const SERIAL  = ["test-aquamoto-transport-gui.jl",          # real OS mouse input: run alone
-                 "test-fault-demo.jl"]                      # real OS cursor position
+                 "test-fault-demo.jl",                      # real OS cursor position
+                 "test-splat-pick-gui.jl"]                  # the same
 # Files that talk to outside servers, or size their work by the machine's free memory: run in their own
 # chunk after the shards, in ONE process, so neither six processes' requests nor their memory can fail them.
 const QUIET   = ["test-gmtplugin-unit.jl", "test-hls-unit.jl", "test-hydrology-gui.jl", "test-landsat-unit.jl",

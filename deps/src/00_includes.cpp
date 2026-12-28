@@ -182,6 +182,11 @@
 #include <vtkPDFExporter.h>                 // the X,Y plot's vector exports (xyExportFigure)
 #include <vtkPDFContextDevice2D.h>
 #include <vtk_libharu.h>
+#include <vtk_zlib.h>
+#include <QLibrary>
+#include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
+#include <QPointer>
 #include <vtkContextActor.h>
 #include <vtkRendererCollection.h>
 #include <vtkSVGExporter.h>
@@ -231,6 +236,14 @@
 #include <vtkOFFReader.h>
 #include <vtkBYUReader.h>
 #include <vtkGLTFReader.h>
+#include <vtkGLTFTexture.h>
+#include <atomic>
+#include <mutex>
+#include <vtkAssemblyPath.h>
+#include <vtkOpenGLIndexBufferObject.h>
+#include <vtkOpenGLPointGaussianMapper.h>         // .splat (87_vtkio.cpp)
+#include <vtkOpenGLPointGaussianMapperHelper.h>
+#include <vtksys/SystemTools.hxx>
 #include <vtkXMLImageDataWriter.h>
 #include <vtkXMLPolyDataWriter.h>
 #include <vtkXMLStructuredGridWriter.h>

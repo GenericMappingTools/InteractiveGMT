@@ -585,7 +585,7 @@ end
 # gain an extension together or a file routes here that the C side will not read.
 const _VTK_EXTS = Set{String}([".vtk", ".vti", ".vtr", ".vts", ".vtp", ".vtu", ".vtm", ".vtmb",
                                ".pvti", ".pvtr", ".pvts", ".pvtp", ".pvtu", ".vtkhdf",
-                               ".ply", ".obj", ".stl", ".off", ".byu", ".gltf", ".glb"])
+                               ".ply", ".obj", ".stl", ".off", ".byu", ".gltf", ".glb", ".splat", ".spz"])
 
 # Is this path (or "file?var" spec) a VTK-format file? Splits on '?' first for the same reason
 # `_cube_probe` does: splitext of "…nc?var" yields ".nc?var", never ".nc".

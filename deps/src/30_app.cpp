@@ -2430,7 +2430,9 @@ static void ensureApp() {
 	// Qt install. Must run BEFORE the QApplication ctor below.
 	QString modDir = gmtvtkModuleDir();
 	if (!modDir.isEmpty()) QCoreApplication::addLibraryPath(modDir);
-	QSurfaceFormat::setDefaultFormat(QVTKOpenGLNativeWidget::defaultFormat());
+	QSurfaceFormat gl = QVTKOpenGLNativeWidget::defaultFormat();
+	gl.setVersion(4, 3);                       // the card sorts Gaussian splats with it; Qt gives the best there is below it
+	QSurfaceFormat::setDefaultFormat(gl);
 	g_app = new QApplication(s_argc, s_argv);
 #ifdef Q_OS_MACOS
 	// macOS: the Dock icon is set by COCOA, never through QGuiApplication::setWindowIcon.

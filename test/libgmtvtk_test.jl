@@ -159,6 +159,9 @@ const _TEST_SYMBOLS = (
 	:gmtvtk_colorbar_fonts_test,      # the fonts the bar on screen is drawn with, off its own text actors
 	:gmtvtk_colorbar_fonts_set_test,  # the bar's fonts set through its row's "Fonts…" or a right-click on it
 	:gmtvtk_remotes_close_test,       # a Remote sensing dialog's X: parked or deleted
+	:gmtvtk_cursor_at_test,            # the real cursor on a true point, for 'c'
+	:gmtvtk_play_test,                 # the status bar's Play button of an animated model
+	:gmtvtk_splat_sort_test,           # who sorted the Gaussian splats: the card or the processor
 )
 
 function _load_test_library()

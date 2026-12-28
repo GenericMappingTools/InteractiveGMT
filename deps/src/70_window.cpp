@@ -31304,6 +31304,9 @@ static QIcon makeWorkspaceIcon();           // small table for the status-bar Wo
 static QIcon makeConsoleIcon();             // terminal window ">>" for the status-bar console button (ditto)
 static QIcon makeCubeAxesIcon();            // ticked box for the status-bar Cube Axes button (ditto)
 static QIcon makeGizmoIcon();               // two orbiting arrows for the status-bar Gizmo button (ditto)
+static QIcon makePlayIcon(bool playing);    // triangle / two bars for the status-bar Play button (ditto)
+static bool meshAnimShown(Scene *s);        // is an animated model on screen? (87_vtkio.cpp)
+static void meshAnimStep(Scene *s, double dt);
 
 // ============================================================================
 //  The status bar: [readout ............ | console workspace profile | ...... CRS bubble]
@@ -31487,6 +31490,24 @@ static void buildIGStatusBar(Scene *s, QMainWindow *win) {
 		s->gizBtn->setChecked(s->giz->visible);
 	});
 	s->gizBtn = gzb;
+
+	// Play / pause of an animated model (a glTF with an animation); there only while one is on screen.
+	QToolButton *plb = panelBtn("igPlayBtn", makePlayIcon(false), "Play / pause the model's animation");
+	QTimer *animTimer = new QTimer(plb);
+	animTimer->setInterval(33);
+	auto clock = std::make_shared<QElapsedTimer>();
+	QObject::connect(animTimer, &QTimer::timeout, plb, [s, plb, clock]() {
+		if (!sceneAlive(s)) return;
+		if (!meshAnimShown(s)) { plb->setChecked(false); return; }
+		meshAnimStep(s, clock->restart() / 1000.0);
+	});
+	QObject::connect(plb, &QToolButton::toggled, plb, [plb, animTimer, clock](bool on) {
+		plb->setIcon(makePlayIcon(on));
+		clock->start();
+		on ? animTimer->start() : animTimer->stop();
+	});
+	plb->setVisible(false);
+	s->playBtn = plb;
 	// Their state changes from many places — the view-mode switch, 'x', a raster's own Axes row, an
 	// empty window being filled — so the buttons read it off the scene rather than being told: a
 	// light poll that touches a button only when what it shows is out of date.
@@ -31500,6 +31521,8 @@ static void buildIGStatusBar(Scene *s, QMainWindow *win) {
 		if (s->gizBtn->isVisibleTo(s->gizBtn->parentWidget()) != (in3D && s->giz)) s->gizBtn->setVisible(in3D && s->giz);
 		if (s->axesBtn->isChecked() != axOn) s->axesBtn->setChecked(axOn);
 		if (s->gizBtn->isChecked() != gzOn) s->gizBtn->setChecked(gzOn);
+		const bool anim = meshAnimShown(s);
+		if (s->playBtn->isVisibleTo(s->playBtn->parentWidget()) != anim) s->playBtn->setVisible(anim);
 		if (s->veChip) {                            // the active layer's VE, as the readout prints it
 			if (s->veChip->isVisibleTo(s->veChip->parentWidget()) != in3D) s->veChip->setVisible(in3D);
 			const QString t = QString::fromUtf8("VE \xC3\x97%1").arg(activeVE(s), 0, 'f', 2);

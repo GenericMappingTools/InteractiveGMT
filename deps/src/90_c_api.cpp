@@ -9540,6 +9540,23 @@ GMTVTK_API int gmtvtk_view_key_test(void *scene, int qtKey) {
 	return 1;
 }
 
+static void testBorrowScene(Scene *s);   // below
+// test hook: put the REAL cursor on the world point (x, y, z) -- 'c' aims by it. 1 = put.
+GMTVTK_API int gmtvtk_cursor_at_test(void *scene, double x, double y, double z) {
+	Scene *s = static_cast<Scene*>(scene);
+	if (!s) return 0;
+	testBorrowScene(s);                  // the window belongs to the production library
+	if (!s->widget) return 0;
+	double d[3];
+	s->ren->SetWorldPoint(x, y, z, 1.0);
+	s->ren->WorldToDisplay();
+	s->ren->GetDisplayPoint(d);
+	const double r = s->widget->devicePixelRatioF();
+	QCursor::setPos(s->widget->mapToGlobal(QPoint(int(d[0] / r), int((s->widget->renderWindow()->GetSize()[1] - d[1]) / r))));
+	QApplication::processEvents();
+	return 1;
+}
+
 // test hook: set a colour bar's labels THE USER'S WAY — a left click on the "Color Bar" row (the
 // first one at all when `group` is empty, else the one inside the group row called `group`), then
 // "Labels…" from the menu that opens, then the two boxes of the dialog filled with `xl` / `yl` and
@@ -15794,6 +15811,42 @@ GMTVTK_API int gmtvtk_volume_cube_test(void *handle, int action, int arg, double
 	{ auto *mc = dlg->findChild<QCheckBox *>("volumeSurfaceMap");  out[23] = mc ? (mc->isEnabled() ? 1.0 : 0.0) : -1.0; }   // the Surface row: enabled for an Earth model only
 	return 1;
 }
+// The Play button of an animated model. click != 0 clicks it. out[0] = button there, out[1] = playing,
+// out[2] = the time it is at, out[3] = the sum of the mesh's coordinates (it changes with the pose).
+GMTVTK_API int gmtvtk_play_test(void *handle, int click, double *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->playBtn || !out) return 0;
+	if (click) s->playBtn->click();
+	out[0] = s->playBtn->isVisibleTo(s->playBtn->parentWidget());
+	out[1] = s->playBtn->isChecked();
+	out[2] = out[3] = 0;
+	if (s->anims.empty() || !s->anims[0].actor) return 1;
+	out[2] = s->anims[0].t;
+	vtkPolyData *pd = vtkPolyData::SafeDownCast(s->anims[0].actor->GetMapper()->GetInputDataObject(0, 0));
+	for (vtkIdType i = 0; pd && i < pd->GetNumberOfPoints(); i++) {
+		const double *p = pd->GetPoint(i);
+		out[3] += p[0] + p[1] + p[2];
+	}
+	return 1;
+}
+// Who made the last far-to-near order of the window's Gaussian splats. out[0] = 1 the graphics card, 2 the
+// processor, 0 nobody yet; out[1] = the OpenGL version the window really got, 43 = 4.3 (0 = OpenGL ES).
+GMTVTK_API int gmtvtk_splat_sort_test(void *handle, int *out) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!s || !s->widget || !out) return 0;
+	const QOpenGLContext *gl = s->widget->context();
+	if (!gl) return 0;
+	const auto v = gl->format().version();
+	out[1] = gl->isOpenGLES() ? 0 : 10 * v.first + v.second;
+	std::vector<vtkActor *> layers = { s->surf };
+	for (auto &e : s->extras) layers.push_back(e.actor);
+	for (vtkActor *a : layers)
+		if (a && a->GetMapper() && a->GetMapper()->IsA("SplatMapper")) {      // made by the production library: by name
+			out[0] = static_cast<SplatMapper *>(a->GetMapper())->sorted_on;
+			return 1;
+		}
+	return 0;
+}
 // TRUE VOLUME view of the first volume. action: 0 = just report, 1 = click its button, 2..4 = its From / To / Density slider set to `arg`.
 // out[0] = on, out[1] = volumes in the renderer, out[2] = pixels that change when the layer is hidden (what it draws), out[3] = drawn on
 // the globe, out[4] = the opacity curve's closest pair of points (VTK sizes its lookup table by it), out[5], out[6] = from, to,
@@ -19009,6 +19062,31 @@ GMTVTK_API void gmtvtk_set_aqua_window_h(void *handle, int on) {
 	sceneSetAquaWindow(s, on != 0);
 }
 
+// Dress a mesh layer just built with its file's own picture (vtkioGltfPicture): the file's texture
+// coordinates and normals on the geometry, the picture on the actor. Twice, because VTK reads one
+// under the plain look and the other under PBR, and the Shading dock switches between them.
+static void meshWearPicture(vtkActor *a, const VtkIoLoad &L) {
+	auto *m = a ? vtkPolyDataMapper::SafeDownCast(a->GetMapper()) : nullptr;
+	if (!m || !L.pic || !L.picPD) return;
+	m->Update();
+	vtkNew<vtkPolyData> pd;
+	pd->ShallowCopy(L.picPD);
+	if (vtkPolyData *old = m->GetInput(); old && old->GetNumberOfPoints() == pd->GetNumberOfPoints()) {
+		if (vtkDataArray *z = old->GetPointData()->GetArray("z")) pd->GetPointData()->AddArray(z);
+		if (!pd->GetPointData()->GetNormals()) pd->GetPointData()->SetNormals(old->GetPointData()->GetNormals());
+	}
+	m->SetInputData(pd);
+	vtkNew<vtkTexture> tex[2];
+	for (auto &t : tex) {
+		t->SetInputData(L.pic);
+		t->InterpolateOn();
+		t->MipmapOn();
+	}
+	tex[1]->UseSRGBColorSpaceOn();
+	a->SetTexture(tex[0]);
+	a->GetProperty()->SetBaseColorTexture(tex[1]);
+}
+
 // Open a VTK-readable file (.vtp/.vti/.vtr/.vts/.vtu/.vtm/.vtk/.vtkhdf and the .pvt* parallel forms,
 // plus the 3-D mesh-exchange formats .ply/.obj/.stl/.off/.byu/.gltf/.glb)
 // INTO this window. Neither GMT nor GDAL can parse these, so Julia's `_open_spec_into` catches the
@@ -19119,8 +19197,20 @@ GMTVTK_API int gmtvtk_open_vtk_h(void *handle, const char *path, const char *nam
 			: gmtvtk_add_mesh_h(handle, L.xyz.data(), nv, L.sides.data(), nfaces, L.indices.data(),
 			                    frgb, vrgb, nullptr, nullptr, 0, /*geog=*/0, /*zscale=*/1.0, nm);
 		if (!ok) return fail("the mesh could not be displayed");
+		vtkActor *actor = promote ? s->surf.Get() : s->extras.back().actor.Get();
+		meshWearPicture(actor, L);
+		if (L.splat) splatWear(s, actor, L.splat);
+		if (L.anim) {
+			L.anim->EnableAnimation(0);              // a file with several: its first
+			s->anims.push_back({ L.anim, actor, 0.0, L.anim->GetAnimationDuration(0) });
+		}
 		// SACRED_LAW.md raster-own-axes law: EACH raster/mesh creates ITS OWN axes, UNCONDITIONALLY.
 		gmtvtk_show_new_element_h(handle, nm, L.x0, L.x1, L.y0, L.y1, L.z0, L.z1, 1, 0);
+		// The fit above is by WIDTH, right for a relief: a tall model lost its head and feet. ALL of it here.
+		s->ren->GetActiveCamera()->SetViewAngle(30.0);
+		s->ren->ResetCamera(s->viewBounds);
+		s->ren->ResetCameraClippingRange();
+		s->widget->renderWindow()->Render();
 		return 1;
 	}
 

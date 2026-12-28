@@ -1611,12 +1611,20 @@ struct MovieAnno {
 };
 
 // ---- scene we hang onto for the callbacks / menu actions --------------------
+// An animated model (glTF) on screen: its reader gives the pose at any time `t`, 0..dur seconds.
+struct MeshAnim {
+	vtkSmartPointer<vtkGLTFReader> reader;
+	vtkWeakPointer<vtkActor> actor;          // gone = its layer was removed
+	double t = 0.0, dur = 0.0;
+};
+
 struct Scene {
 	vtkSmartPointer<vtkRenderer>          ren;
 	vtkSmartPointer<vtkActor>             surf;
 	// What a RECENTRE gesture (middle-click, 'c') may land on, when the window's content is not one
 	// base surface — the Fault plane demo's two blocks. Empty = the base surface, the ordinary case.
 	std::vector<vtkProp *>                pickTargets;
+	vtkSmartPointer<vtkActor>             splatPick;     // ...of a window with Gaussian splats (87_vtkio.cpp)
 	// Tiled render (plain grid): the surface is split into tile actors held by `surfGroup`
 	// (a vtkAssembly) so ONE transform (base scale + VE) drives them all and GetBounds unions
 	// them. `tiles` lists the parts for per-actor ops (material / edges / colour map). Empty +
@@ -2276,6 +2284,8 @@ struct Scene {
 	QToolButton *profBtn  = nullptr;   // status-bar centre: profile toggle (hidden until a profile exists)
 	QToolButton *axesBtn  = nullptr;   // status-bar centre: cube axes on/off (3-D views only)
 	QToolButton *gizBtn   = nullptr;   // status-bar centre: gizmo on/off (3-D views only)
+	QToolButton *playBtn  = nullptr;   // status-bar centre: play / pause (only while an animated model is shown)
+	std::vector<MeshAnim> anims;       // the animated models of this window
 	QToolButton *veChip   = nullptr;   // status-bar corner: "VE ×n" of the active layer, opens its dialog (3-D only)
 	QTableView *dataTable       = nullptr;   // LAST floating table popped for this window by
 	                                         // gmtvtk_set_table (show_table). Kept only so

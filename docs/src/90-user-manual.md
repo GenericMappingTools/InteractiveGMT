@@ -62,7 +62,8 @@ The window opens immediately. The REPL stays usable.
 **Left panel:** Scene Objects (all elements in your scene) — it can be dragged to the right edge
 **Status bar, middle:** three buttons, each opening/closing its panel (pressed while open) — Julia
 Console (type commands; `fig` is this window), Workspace (the session's variables) and Profile
-(shown only once a profile exists); in the 3-D views also Cube Axes and Gizmo
+(shown only once a profile exists); in the 3-D views also Cube Axes and Gizmo, and **Play / pause**
+beside them while an animated model (a glTF file with an animation) is on screen
 **Status corner (bottom-right):** CRS chip (`EPSG:4326`, `EPSG:000` = unreferenced) + Messages
 button — the speech bubble opens the Messages dock (execution messages); a red dot = unread
 
@@ -871,6 +872,7 @@ setopacity!(fig, 0.5; layer="observation")
 - **VTK legacy:** .vtk (any dataset type)
 - **VTKHDF:** .vtkhdf
 - **3-D meshes:** .ply, .obj, .stl, .off, .byu, .gltf, .glb
+- **3-D Gaussian splats:** .splat, .spz
 
 A 3-D volume (a .vti scan, for example) opens in the **Volume slices** dialog. Its **true volume** button, the
 glowing box on the left of the cube button, shows the whole volume at once instead of slices of it: low values are
@@ -887,8 +889,17 @@ Y-up geometry is rotated upright, because iGMT (like every VTK scene) is Z-up. B
 extension `.g` is deliberately not claimed — it is BRL-CAD's too, which VTK cannot read.
 
 A mesh keeps **its own colours** when the file carries them, per vertex (PLY red/green/blue, glTF
-COLOR_0) or per face, and a file with none is shaded by height as before. Materials and UV textures
-(glTF PBR, an OBJ's `.mtl`) are not read.
+COLOR_0) or per face, and a file with none is shaded by height as before. A glTF file with **colour
+textures** is shown with them, glowing (emissive) parts included. Its other material pictures (normal,
+metallic-roughness, occlusion), its transparency and an OBJ's `.mtl` are not read.
+
+A glTF file with an **animation** opens still, with a **Play** button in the middle of the status bar, beside the
+Gizmo button. It plays round and round until you press it again, and stops at that pose. A file with several
+animations plays its first one.
+
+A **Gaussian splat** scene (.splat, .spz) is a place or an object rebuilt from many photos as a cloud of soft, coloured,
+see-through blobs. It has no surface: tools that need a mesh or a grid do not work on it.
+A .spz file can also store how each colour changes with the viewing angle; that part is not read.
 
 What the file holds decides how it is shown, using the same display paths as any other source:
 

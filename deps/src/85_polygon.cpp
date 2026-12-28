@@ -357,6 +357,22 @@ static QIcon makeGizmoIcon() {
 	p.end(); return QIcon(pm);
 }
 
+// Play / pause icon (status bar centre, beside the Gizmo): what a click will do.
+static QIcon makePlayIcon(bool playing) {
+	QPixmap pm = iconCanvas();
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing, true);
+	p.setPen(Qt::NoPen);
+	p.setBrush(QColor(70, 70, 75));
+	if (playing) {
+		p.drawRect(QRectF(6.5, 5.0, 4.0, 14.0));
+		p.drawRect(QRectF(13.5, 5.0, 4.0, 14.0));
+	}
+	else
+		p.drawPolygon(QPolygonF() << QPointF(7.0, 4.5) << QPointF(19.0, 12.0) << QPointF(7.0, 19.5));
+	p.end(); return QIcon(pm);
+}
+
 // Julia Console icon (status bar centre, beside the Workspace table): a terminal window -- frame,
 // title strip and a ">>" prompt -- MATLAB's Command Window mark, in the same grey as the bubble.
 static QIcon makeConsoleIcon() {
