@@ -18150,6 +18150,106 @@ GMTVTK_API int gmtvtk_volume_polar_scale_h(void *handle, double kr) {
 	return 1;
 }
 
+// What the window's visible volume layer SHOWS, for File > Plot with GMT.jl (volume.jl). `name` gets the layer's name (up to
+// `cap` bytes). iv[14] = the mode (0 planes, 1 cube, 2 cut-away, 3 true volume); 1 = no node lattice (cut planes through a
+// dataset); the three slices' switches; the three slice nodes; the cube's axis; the end (1) / begin (0) switch of each axis
+// (cube or cut-away); 1 = on the globe; 1 = z is shown as a depth. lim[4] = the displayed node range of x and of y.
+// dv[3] = the palette's range, and the z of the last node less that of the first, as drawn. Returns 1, 0 without a visible volume.
+GMTVTK_API int gmtvtk_volume_view_state_h(void *handle, char *name, int cap, int *iv, int *lim, double *dv) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name || cap <= 0 || !iv || !lim || !dv) return 0;
+	for (auto &e : s->extras) {
+		if (!e.vol || !e.actor || !e.actor->GetVisibility()) continue;
+		const VolumeSlices &v = *e.vol;
+		std::snprintf(name, (size_t)cap, "%s", e.name.c_str());
+		iv[0] = v.cube ? 1 : v.cut ? 2 : v.solid ? 3 : 0;
+		iv[1] = v.ds ? 1 : 0;
+		for (int a = 0; a < 3; a++) {
+			iv[2 + a] = v.on[a] ? 1 : 0;
+			iv[5 + a] = v.at[a];
+			iv[9 + a] = (v.cube ? v.cubeEnd[a] : v.cutEnd[a]) ? 1 : 0;
+		}
+		iv[8]  = v.cubeAxis;
+		iv[12] = v.onGlobe ? 1 : 0;
+		iv[13] = v.zdown ? 1 : 0;
+		for (int a = 0; a < 2; a++) volumeLim(v, a, lim[2 * a], lim[2 * a + 1]);
+		dv[0] = e.cz.empty() ? v.vmin : e.cz.front();
+		dv[1] = e.cz.empty() ? v.vmax : e.cz.back();
+		dv[2] = v.rg->GetZCoordinates()->GetTuple1(v.n[2] - 1) - v.rg->GetZCoordinates()->GetTuple1(0);
+		return 1;
+	}
+	return 0;
+}
+
+// The visible volume `name` as it is DRAWN on the flat view, point by point, for File > Plot with GMT.jl (volume.jl): 8 numbers
+// each = the node along x, y, z; the plane's fixed axis; how far the point stands over its node (the relief of the horizontal
+// layer, in the z of the planes); and the lit colour, r g b 0..255 (-1 without a light: the palette's own). Returns the number
+// of points, and fills `out` (up to `cap` numbers) when given.
+GMTVTK_API int gmtvtk_volume_drawn_h(void *handle, const char *name, float *out, int cap) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &e : s->extras) {
+		if (!e.vol || !e.actor || e.name != name || e.vol->onGlobe) continue;
+		auto *map = vtkPolyDataMapper::SafeDownCast(e.actor->GetMapper());
+		vtkPolyData *pd = map ? map->GetInput() : nullptr;
+		vtkDataArray *nd = pd ? pd->GetPointData()->GetArray("volnode") : nullptr;
+		if (!nd) return 0;
+		const vtkIdType n = pd->GetNumberOfPoints();
+		if (!out) return (int)n;
+		vtkDataArray *col = map->GetColorMode() == VTK_COLOR_MODE_DIRECT_SCALARS ? pd->GetPointData()->GetArray("hillshade") : nullptr;
+		vtkDataArray *cz = e.vol->rg->GetZCoordinates();
+		const double hk = e.vol->hk > 0.0 ? e.vol->hk : 1.0;
+		for (vtkIdType i = 0; i < n && 8 * (i + 1) <= cap; i++) {
+			double p[3];
+			pd->GetPoint(i, p);
+			float *q = out + 8 * i;
+			for (int c = 0; c < 4; c++) q[c] = (float)nd->GetComponent(i, c);
+			q[4] = (float)(p[2] / hk - cz->GetTuple1((vtkIdType)q[2]));
+			for (int c = 0; c < 3; c++) q[5 + c] = col ? (float)col->GetComponent(i, c) : -1.0f;
+		}
+		return (int)n;
+	}
+	return 0;
+}
+
+// The palette the volume `name` wears now, node by node: value, r, g, b (0..1). Returns the number of nodes, and fills `out`
+// (up to `cap` numbers) when given.
+GMTVTK_API int gmtvtk_volume_palette_h(void *handle, const char *name, double *out, int cap) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return 0;
+	for (auto &e : s->extras) {
+		if (!e.vol || e.name != name) continue;
+		auto *ctf = vtkColorTransferFunction::SafeDownCast(e.lut);
+		const int n = ctf ? ctf->GetSize() : 0;
+		for (int i = 0; out && i < n && 4 * (i + 1) <= cap; i++) {
+			double v[6];
+			ctf->GetNodeValue(i, v);
+			std::copy(v, v + 4, out + 4 * i);
+		}
+		return n;
+	}
+	return 0;
+}
+
+// The height of the ground of the volume `name` (its horizontal surface, relief included) under `n` points `xy`, in the z a line
+// is drawn in. Returns 1 when the line or polygon `line` is CLAMPED to that ground, else 0; -1 without that volume.
+GMTVTK_API int gmtvtk_volume_ground_h(void *handle, const char *name, const char *line, const double *xy, double *z, int n) {
+	Scene *s = static_cast<Scene*>(handle);
+	if (!sceneAlive(s) || !name) return -1;
+	for (auto &e : s->extras) {
+		if (!e.vol || e.name != name) continue;
+		for (int i = 0; xy && z && i < n; i++) z[i] = volumeGroundZ(*e.vol, xy[2 * i], xy[2 * i + 1]);
+		if (line)
+			for (auto &o : s->overlays)
+				if (o.name == line) return o.clamped ? 1 : 0;
+		if (line)
+			for (auto &pg : s->polys)
+				if (pg.name == line) return pg.clamped ? 1 : 0;
+		return 0;
+	}
+	return -1;
+}
+
 // Name the vertical axis of the volume layer `name`, as its slices dialog shows it: `zname` ("Time",
 // "Level", "Depth"), `zunit` ("days", "km", ""), `zdown` != 0 = the axis is a depth (z = -depth, shown
 // as the depth). Without this call a volume shows z as an Earth model's depth in km. Call it before

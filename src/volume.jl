@@ -721,7 +721,7 @@ function _volume_section_script(scene::Ptr{Cvoid}, name::AbstractString, axis::I
 	println(io, "const REG     = (S.range[1], S.range[2], S.range[3], S.range[4])    # xmin, xmax, ymin, ymax")
 	println(io, "const FIGSIZE = 15                                   # width in cm")
 	println(io, "const RANGE   = ", (r4(lo), r4(hi)), "    # colour range")
-	slow_red = _volume_slow_red(String(G.z_unit), String(G.rem), String(G.title))
+	slow_red = _volume_slow_red(String(G.z_unit), String(G.remark), String(G.title))
 	println(io, slow_red ? "C = makecpt(cmap = :turbo, range = RANGE, inverse = :c, D = true)    # red = slow (seismic velocity)" :
 	                       "C = makecpt(cmap = :turbo, range = RANGE, D = true)    # the viewer's default palette")
 	println(io)
@@ -790,9 +790,8 @@ end
 
 # The script of the polar section this window is SHOWING, or nothing when its polar panel is not open: the panel's
 # volume, slice, slice position, radial scale, palette range, annotation steps and light, read from the window.
-# File > Plot with GMT.jl calls this first (`_script_open_editor`), so a window with a polar section exports that
-# section instead of stopping at "no exportable layer" (a volume is not one of the raster layers the generic export
-# rebuilds), and the figure is the panel's.
+# File > Plot with GMT.jl asks for it first (`_volume_window_script`), so a window with a polar section exports that
+# section (a volume is not one of the raster layers the generic export rebuilds), and the figure is the panel's.
 function _volume_polar_window_script(scene::Ptr{Cvoid})::Union{Nothing,String}
 	buf = Vector{UInt8}(undef, 1024)
 	axis = Ref{Cint}(0);  kr = Ref{Cdouble}(1.0)
@@ -811,6 +810,505 @@ function _volume_polar_window_script(scene::Ptr{Cvoid})::Union{Nothing,String}
 	mapgeo = ccall(_fn(:gmtvtk_volume_polar_map_state_h), Cint, (Ptr{Cvoid}, Ptr{Cdouble}), scene, mg) == 1 ? Tuple(mg) : nothing
 	return _volume_section_script(scene, name, Int(axis[]), Int(at) + 1, kr[];
 	                              cmin = cmin[], cmax = cmax[], dstep = dstep[], astep = astep[], shade = lit, map = mapgeo)
+end
+
+# What the window's visible volume SHOWS (gmtvtk_volume_view_state_h, 90_c_api.cpp), nodes 1-based; nothing without one.
+function _volume_view_state(scene::Ptr{Cvoid})
+	haskey(_LIB_FNS, :gmtvtk_volume_view_state_h) || return nothing		# an older library
+	buf = zeros(UInt8, 1024);  iv = zeros(Cint, 14);  lim = zeros(Cint, 4);  dv = zeros(Cdouble, 3)
+	ccall(_fn(:gmtvtk_volume_view_state_h), Cint, (Ptr{Cvoid}, Ptr{UInt8}, Cint, Ptr{Cint}, Ptr{Cint}, Ptr{Cdouble}),
+	      scene, buf, Cint(length(buf)), iv, lim, dv) == 1 || return nothing
+	return (name = GC.@preserve(buf, unsafe_string(pointer(buf))), mode = Int(iv[1]), lattice = iv[2] == 0,
+	        on = (iv[3] == 1, iv[4] == 1, iv[5] == 1), at = (Int(iv[6]) + 1, Int(iv[7]) + 1, Int(iv[8]) + 1),
+	        axis = Int(iv[9]) + 1, fin = (iv[10] == 1, iv[11] == 1, iv[12] == 1), globe = iv[13] == 1, zdown = iv[14] == 1,
+	        lim = ((Int(lim[1]) + 1, Int(lim[2]) + 1), (Int(lim[3]) + 1, Int(lim[4]) + 1)),
+	        range = (dv[1], dv[2]), zrun = dv[3])
+end
+
+# A flat piece of a volume: the node range of each axis (x, y, z); the one with equal ends is the axis it stands on.
+const _VolPatch = NTuple{3,NTuple{2,Int}}
+_patch_axis(p::_VolPatch)::Int = findfirst(r -> r[1] == r[2], p)
+
+# The pieces the window draws, as 88_volume.cpp cuts them: the planes, the visible faces of the cube block, or the
+# cut-away. `up`: which way (+1 / -1) each axis' nodes run towards the viewer.
+function _volume_patches(v, nz::Int, top::Int, up::NTuple{3,Int})::Vector{_VolPatch}
+	full = (v.lim[1], v.lim[2], (1, nz))
+	at = ntuple(a -> clamp(v.at[a], full[a]...), 3)
+	flat(box, a, k) = _VolPatch(ntuple(b -> b == a ? (k, k) : box[b], 3))
+	out = _VolPatch[]
+	if v.mode == 1
+		a0 = v.axis
+		box = ntuple(b -> b != a0 ? full[b] : v.fin[b] ? (at[b], full[b][2]) : (full[b][1], at[b]), 3)
+		for a in 1:3
+			push!(out, flat(box, a, up[a] > 0 ? box[a][2] : box[a][1]))
+		end
+	elseif v.mode == 2
+		hole = ntuple(b -> v.fin[b] ? (at[b], full[b][2]) : (full[b][1], at[b]), 3)
+		for a in 1:3
+			push!(out, flat(hole, a, at[a]))
+		end
+		if hole[3][1] <= top <= hole[3][2]
+			(x0, x1), (y0, y1) = hole[1], hole[2]
+			for (rx, ry) in (((full[1][1], x0), full[2]), ((x1, full[1][2]), full[2]),
+			                 ((x0, x1), (full[2][1], y0)), ((x0, x1), (y1, full[2][2])))
+				push!(out, (rx, ry, (top, top)))
+			end
+		else
+			push!(out, flat(full, 3, top))
+		end
+	else
+		for a in 1:3
+			v.on[a] && push!(out, flat(full, a, at[a]))
+		end
+	end
+	return filter(p -> count(r -> r[1] == r[2], p) == 1, out)          # a piece with a collapsed side is a line
+end
+
+# Pieces that cross are cut along each other, then ordered from the farthest to the nearest: GMT paints, it has no depth.
+# `raised`: a horizontal piece with relief stands above its layer, so it can hide what starts at that layer.
+function _volume_paint_order(patches::Vector{_VolPatch}, up::NTuple{3,Int}, raised = p -> false)::Vector{_VolPatch}
+	inside(k, r) = r[1] < k < r[2]
+	todo = copy(patches);  cut = _VolPatch[]
+	while !isempty(todo)
+		p = popfirst!(todo);  a = _patch_axis(p)
+		q = findfirst(patches) do q
+			b = _patch_axis(q)
+			b != a && inside(q[b][1], p[b]) && inside(p[a][1], q[a]) &&
+				max(p[6-a-b][1], q[6-a-b][1]) < min(p[6-a-b][2], q[6-a-b][2])
+		end
+		if q === nothing
+			push!(cut, p)
+		else
+			b = _patch_axis(patches[q]);  k = patches[q][b][1]
+			push!(todo, Base.setindex(p, (p[b][1], k), b), Base.setindex(p, (k, p[b][2]), b))
+		end
+	end
+	# p can hide q unless, along some axis, all of p is on the far side of q
+	hides(p, q) = !any(b -> !(b == 3 && raised(p)) && (up[b] > 0 ? p[b][2] <= q[b][1] : p[b][1] >= q[b][2]), 1:3)
+	out = _VolPatch[]
+	while !isempty(cut)
+		k = something(findfirst(p -> !any(q -> q != p && hides(p, q), cut), cut), 1)
+		push!(out, popat!(cut, k))
+	end
+	return out
+end
+
+# One flat piece of a volume as the window draws it: x, y and z of its nodes (z with the relief), their colours (r, g, b;
+# empty without a light) and values, along its two free axes (`free`), and the axis it stands on. `raised`: it has relief.
+struct _VolPiece
+	axis::Int
+	free::NTuple{2,Int}
+	c::NTuple{2,Vector{Float64}}          # the coordinates of the nodes along the free axes
+	at::Float64                           # where it stands on its own axis
+	rise::Matrix{Float64}                 # how far each node stands over that place, along z
+	val::Matrix{Float64}
+	rgb::Array{Float64,3}
+	raised::Bool
+end
+
+# What the window's volume draws, seen from `view` (azimuth, elevation): its pieces, from the farthest to the nearest when one has relief.
+# The light, the relief and the colours are the window's own (gmtvtk_volume_drawn_h). z is up, as drawn.
+function _volume_pieces(scene::Ptr{Cvoid}, view::NTuple{2,Real})::Vector{_VolPiece}
+	v = _volume_view_state(scene)
+	v === nothing && error("This window shows no volume.")
+	G = _find_object(scene, :grid, v.name)
+	(G isa GMTgrid && length(G.v) > 1) || error("\"$(v.name)\" is not a volume.")
+	nx, ny, nz = length(G.x), length(G.y), length(G.v)
+	z = vec(G.z)
+	length(z) == nx * ny * nz || error("\"$(v.name)\": the volume's buffer does not match its axes.")
+	cs = (Vector{Float64}(G.x), Vector{Float64}(G.y), _volume_zdrawn(v, G))
+	zup = cs[3][end] > cs[3][1] ? 1 : -1
+	up = (sind(view[1]) >= 0 ? 1 : -1, cosd(view[1]) >= 0 ? 1 : -1, zup)
+	drawn = Dict{NTuple{4,Int},NTuple{4,Float64}}()        # (axis, node) -> relief, r, g, b
+	R = _volume_drawn(scene, v.name)
+	for i in axes(R, 2)
+		drawn[(Int(R[4, i]) + 1, Int(R[1, i]) + 1, Int(R[2, i]) + 1, Int(R[3, i]) + 1)] = (R[5, i], R[6, i], R[7, i], R[8, i])
+	end
+	lit = !isempty(R) && all(>=(0), @view R[6, :])
+	patches = _volume_patches(v, nz, zup > 0 ? nz : 1, up)
+	view[2] > 89 && filter!(p -> _patch_axis(p) == 3, patches)
+	high = Set(k[4] for (k, q) in drawn if k[1] == 3 && q[1] > 0)          # the layers that have relief
+	raised(p) = _patch_axis(p) == 3 && p[3][1] in high
+	any(raised, patches) && (patches = _volume_paint_order(patches, up, raised))      # flat pieces alone: `cubeplot` orders them
+	map(patches) do p
+		a = _patch_axis(p)
+		free = a == 1 ? (2, 3) : a == 2 ? (1, 3) : (1, 2)
+		# the nodes from the farthest to the nearest, so that a relief hides what is behind it
+		r = map(b -> up[b] > 0 ? (p[b][1]:p[b][2]) : (p[b][2]:-1:p[b][1]), free)
+		n = length.(r)
+		rise, val, rgb = zeros(n), zeros(n), zeros((lit ? n : (0, 0))..., 3)
+		for (j, w) in enumerate(r[2]), (i, u) in enumerate(r[1])
+			k = a == 1 ? (p[1][1], u, w) : a == 2 ? (u, p[2][1], w) : (u, w, p[3][1])
+			val[i, j] = z[((k[3] - 1) * ny + k[2] - 1) * nx + k[1]]
+			q = get(drawn, (a, k...), nothing)
+			q === nothing && continue
+			rise[i, j] = q[1]
+			lit && (rgb[i, j, :] .= q[2:4])
+		end
+		_VolPiece(a, free, (cs[free[1]][r[1]], cs[free[2]][r[2]]), cs[a][p[a][1]], rise, val, rgb, raised(p))
+	end
+end
+
+# The z of the volume's layers as they are drawn: turned over in the dialog ("Z positive down") or not.
+_volume_zdrawn(v, G::GMTgrid)::Vector{Float64} = (v.zrun * (G.v[end] - G.v[1]) < 0 ? -1.0 : 1.0) .* Vector{Float64}(G.v)
+
+function _volume_drawn(scene::Ptr{Cvoid}, name::AbstractString)::Matrix{Float32}
+	haskey(_LIB_FNS, :gmtvtk_volume_drawn_h) || return zeros(Float32, 8, 0)
+	ask(b, n) = ccall(_fn(:gmtvtk_volume_drawn_h), Cint, (Ptr{Cvoid}, Cstring, Ptr{Cfloat}, Cint), scene, name, b, n)
+	R = zeros(Float32, 8, max(0, ask(C_NULL, 0)))
+	isempty(R) || ask(R, length(R))
+	return R
+end
+
+# The place of `m` along the coordinates `c` (either way round): the node before it, and how far to the next one.
+function _volume_place(c::Vector{Float64}, m::Float64)
+	j = clamp(searchsortedlast(c, m; rev = c[end] < c[1]), 1, length(c) - 1)
+	return j, clamp((m - c[j]) / (c[j+1] - c[j]), 0.0, 1.0)
+end
+_volume_mix(M, (j, t), (k, q)) = (1 - q) * ((1 - t) * M[j, k] + t * M[j+1, k]) + q * ((1 - t) * M[j, k+1] + t * M[j+1, k+1])
+
+# The slices this window's volume shows, as pictures for GMT.jl's `cubeplot`: groups of its walls (image, x, y, z), in the
+# order they are painted, the farthest from `view` first. A horizontal layer with relief is not a flat wall: it comes between
+# the groups as (grid, image) for `grdview`. Colours: with the window's light on them, or through the palette `C` when the
+# slices have no light. z is up, as drawn; `depth`: the z of the first group counts downwards. `size`: the plot's sides.
+function _volume_walls(scene::Ptr{Cvoid}, view::NTuple{2,Real}, size::NTuple{3,Real}, depth::Bool, C::GMTcpt)::Vector{Any}
+	ps = _volume_pieces(scene, view)
+	v = _volume_view_state(scene)
+	G = _find_object(scene, :grid, v.name)
+	zc = _volume_zdrawn(v, G)
+	ext = (abs(G.x[v.lim[1][2]] - G.x[v.lim[1][1]]), abs(G.y[v.lim[2][2]] - G.y[v.lim[2][1]]), maximum(zc) - minimum(zc))
+	out = Any[]
+	for (m, p) in enumerate(ps)
+		b = extrema.(p.c)
+		n = map(i -> clamp(round(Int, 800 * size[p.free[i]] * (b[i][2] - b[i][1]) / ext[p.free[i]]), 2, 2000), (1, 2))
+		if p.raised && view[2] <= 89
+			push!(out, _volume_relief(ps, m, n, C))
+			continue
+		end
+		k = (:x, :y, :z)
+		down = depth && length(out) <= 1 && !(!isempty(out) && out[1] isa Tuple)      # the group `cubeplot` draws
+		sides = map(i -> k[p.free[i]] => (down && p.free[i] == 3 ? (-b[i][2], -b[i][1]) : b[i]), (1, 2))
+		pic = _volume_picture(p, b, n, C)
+		w = (; image = view[2] > 89 ? GMT.mat2img(pic; x = [b[1]...], y = [b[2]...]) : GMT.mat2img(pic), k[p.axis] => (down && p.axis == 3 ? -p.at : p.at), sides...)
+		isempty(out) || out[end] isa Tuple ? push!(out, NamedTuple[w]) : push!(out[end], w)
+	end
+	return out
+end
+
+# The walls in front of a relief, drawn as `cubeplot` draws its own: a second `cubeplot!` would draw the frame over the model.
+function _volume_walls!(W::Vector, REG::NTuple{6,Real}, proj::String, zsize::Real)::Nothing
+	for w in W
+		k = findfirst(c -> w[c] isa Real, (:x, :y, :z))
+		span(i) = (c = (:x, :y, :z)[i];  i == k ? (0.0, 1.0) : Tuple((w[c] .- REG[2i-1]) ./ (REG[2i] - REG[2i-1])))
+		o = GMT.sideplot(; proj, region = REG, plane = (:x, :y, :z)[k], vsize = zsize, depth = w[(:x, :y, :z)[k]], xspan = span(1), yspan = span(2), zspan = span(3))
+		GMT.side_image!(GMT.cube_wrap(w.image), o, "0")
+	end
+end
+
+# The colours of a piece as a picture of `n` (columns, rows) over the limits `b`: left = the lowest x (or y), top = the highest y (or z).
+function _volume_picture(p::_VolPiece, b, n::NTuple{2,Int}, C::GMTcpt)::Array{UInt8,3}
+	I = Array{UInt8,3}(undef, n[2], n[1], 3)
+	at = map(i -> [_volume_place(p.c[i], b[i][1] + (b[i][2] - b[i][1]) * (k - 0.5) / n[i]) for k in 1:n[i]], (1, 2))
+	for i in 1:n[1], j in 1:n[2]
+		s, t = at[1][i], at[2][n[2]+1-j]
+		if isempty(p.rgb)
+			val = _volume_mix(p.val, s, t)
+			isnan(val) && (val = p.val[s[1] + (s[2] >= 0.5), t[1] + (t[2] >= 0.5)])           # beside a hole: the nearest node
+			c = 255 .* _volume_colour(C, val)
+		else
+			c = ntuple(k -> _volume_mix(@view(p.rgb[:, :, k]), s, t), 3)
+		end
+		I[j, i, :] .= round.(UInt8, clamp.(c, 0, 255))
+	end
+	return I
+end
+
+# The colour (0..1) of a value in a palette.
+function _volume_colour(C::GMTcpt, val::Float64)::NTuple{3,Float64}
+	isnan(val) && return Tuple(C.bfn[3, 1:3])
+	k = clamp(searchsortedlast(@view(C.range[:, 1]), val), 1, size(C.range, 1))
+	t = clamp((val - C.range[k, 1]) / (C.range[k, 2] - C.range[k, 1]), 0.0, 1.0)
+	return ntuple(i -> (1 - t) * C.cpt[k, i] + t * C.cpt[k, i+3], 3)
+end
+
+# The horizontal layer with its relief (or the part of it that is piece `m` of `ps`): its surface and the picture draped on it.
+# Where the layer ends, the surface comes down to the layer's level, so that it closes on the walls. Where it goes on in
+# another piece it reaches a little under / over that one, unless a wall drawn before stands between them: no slits.
+function _volume_relief(ps::Vector{_VolPiece}, m::Int, n::NTuple{2,Int}, C::GMTcpt)
+	p = ps[m]
+	layer = [k for k in eachindex(ps) if ps[k].raised && ps[k].at == p.at]
+	owner(x, y) = findfirst(k -> all(i -> min(ps[k].c[i][1], ps[k].c[i][end]) <= (x, y)[i] <= max(ps[k].c[i][1], ps[k].c[i][end]), (1, 2)), layer)
+	b = extrema.(p.c)
+	d = map(i -> 2 * (b[i][2] - b[i][1]) / max(4, n[i] ÷ 2), (1, 2))
+	function reach(i, hi)                                    # how far this side goes over its neighbours
+		e = hi ? b[i][2] + d[i] : b[i][1] - d[i]
+		q = [i == 1 ? owner(e, y) : owner(y, e) for y in range(b[3-i]...; length = 50)]
+		any(isnothing, q) && return 0.0
+		wall = any(w -> w.axis == i && w.at == b[i][1+hi] && maximum(w.c[2]) > p.at, ps)
+		return wall && any(k -> layer[k] < m, q) ? 0.0 : d[i]
+	end
+	b = map(i -> (b[i][1] - reach(i, false), b[i][2] + reach(i, true)), (1, 2))
+	x, y = map(i -> collect(range(b[i]...; length = max(5, n[i] ÷ 2))), (1, 2))
+	out(c, i, t) = c[i] + (i <= 2 ? -t : i >= length(c) - 1 ? t : 0.0)
+	Z = fill(Float32(p.at), length(y), length(x))
+	for (i, xi) in enumerate(x), (j, yj) in enumerate(y)
+		owner(out(x, i, d[1]), out(y, j, d[2])) === nothing && continue
+		q = ps[layer[something(owner(xi, yj), findfirst(==(m), layer))]]
+		Z[j, i] += _volume_mix(q.rise, _volume_place(q.c[1], xi), _volume_place(q.c[2], yj))
+	end
+	prj = "+proj=eqc +ellps=WGS84 +units=m"                # the same on both, never used: GMT.jl drapes no image without one
+	I = GMT.mat2img(_volume_picture(p, b, n, C); x = [b[1]...], y = [b[2]...], proj4 = prj)
+	return GMT.mat2grid(Z; x = x, y = y, proj4 = prj), I
+end
+
+# Is the point `q` (x, y, z as drawn) in sight, or behind / under a piece? `d`: the way to the viewer, in data units.
+function _volume_in_sight(ps::Vector{_VolPiece}, q::NTuple{3,Float64}, d::NTuple{3,Float64}, tol::Float64)::Bool
+	inside(c, m) = min(c[1], c[end]) <= m <= max(c[1], c[end])
+	for p in ps
+		if p.axis == 3
+			top = p.at + (p.raised ? maximum(p.rise) : 0.0)
+			(d[3] <= 0 || q[3] >= top - tol) && continue
+			t0, t1 = max(0.0, (p.at - q[3]) / d[3]), (top - q[3]) / d[3]
+			n = p.raised ? 60 : 0                                       # under the relief anywhere on the way up?
+			for i in 0:n
+				t = n == 0 ? t1 : t0 + (t1 - t0) * i / n
+				x, y = q[1] + t * d[1], q[2] + t * d[2]
+				(inside(p.c[1], x) && inside(p.c[2], y)) || continue
+				q[3] + t * d[3] < p.at + _volume_mix(p.rise, _volume_place(p.c[1], x), _volume_place(p.c[2], y)) - tol && return false
+				n == 0 && return false
+			end
+		else
+			b = p.free[1]
+			d[p.axis] == 0 && continue
+			t = (p.at - q[p.axis]) / d[p.axis]
+			t * d[3] > tol || continue
+			m, h = q[b] + t * d[b], q[3] + t * d[3]
+			inside(p.c[1], m) || continue
+			s = _volume_place(p.c[1], m)
+			ends = map(k -> p.c[2][k] + (1 - s[2]) * p.rise[s[1], k] + s[2] * p.rise[s[1]+1, k], (1, length(p.c[2])))
+			min(ends...) < h < max(ends...) && return false
+		end
+	end
+	return true
+end
+
+# What is drawn over the model (a line, polygons, symbols), as it stands in the 3-D view: on the model's horizontal surface when
+# it is clamped to it or has no height of its own, and without the parts that are behind the slices. `D`: its data, with a z
+# column or not (`has_z`); `kind`: :line, :area (kept whole) or :points; `view`: azimuth, elevation; `size`: the plot's sides.
+function _volume_over(scene::Ptr{Cvoid}, name::AbstractString, D::Vector{<:GMTdataset}, has_z::Bool, kind::Symbol,
+                      view::NTuple{2,Real}, size::NTuple{3,Real})
+	v = _volume_view_state(scene)
+	v === nothing && error("This window shows no volume.")
+	G = _find_object(scene, :grid, v.name)
+	zc = _volume_zdrawn(v, G)
+	ext = (G.x[v.lim[1][2]] - G.x[v.lim[1][1]], G.y[v.lim[2][2]] - G.y[v.lim[2][1]], maximum(zc) - minimum(zc))
+	d = (sind(view[1]) * cosd(view[2]) * ext[1] / size[1], cosd(view[1]) * cosd(view[2]) * ext[2] / size[2], sind(view[2]) * ext[3] / size[3])
+	ps = _volume_pieces(scene, view)
+	on_ground = _volume_ground!(scene, v.name, name, zeros(2, 0), Float64[]) || (!has_z && kind !== :line)
+	out = GMTdataset{Float64,2}[]
+	for s in D
+		M = Matrix{Float64}(s.data)
+		has_z || (M = hcat(M[:, 1:2], zeros(Base.size(M, 1)), M[:, 3:end]))
+		on_ground && kind !== :points && (M = _volume_densify(M, ext ./ 200))
+		if on_ground
+			z = zeros(Base.size(M, 1))
+			_volume_ground!(scene, v.name, name, permutedims(M[:, 1:2]), z)
+			M[:, 3] = z
+		end
+		keep = kind === :area ? trues(Base.size(M, 1)) :
+		       [_volume_in_sight(ps, (M[i, 1], M[i, 2], M[i, 3]), d, 0.004 * ext[3]) for i in axes(M, 1)]
+		box = kind === :points ? [extrema(G.x[[v.lim[1]...]]), extrema(G.y[[v.lim[2]...]])] : []
+		for (c, b) in enumerate(box)
+			keep .&= b[1] .<= M[:, c] .<= b[2]
+		end
+		i = 1
+		while (i = something(findnext(keep, i), 0)) > 0                    # one segment per run of points in sight
+			k = something(findnext(!, keep, i), length(keep) + 1) - 1
+			if kind !== :line || k > i
+				o = kind === :points ? findall(keep) : (i:k)
+				q = GMT.mat2ds(M[o, :])
+				q.header = s.header
+				isempty(s.text) || (q.text = s.text[o])
+				push!(out, q)
+			end
+			i = kind === :points ? length(keep) + 1 : k + 1
+		end
+	end
+	return out
+end
+
+# `z` = the height of the volume's horizontal surface under the points `xy`; true when the line `line` is clamped to it.
+function _volume_ground!(scene::Ptr{Cvoid}, vol::AbstractString, line::AbstractString, xy::Matrix{Float64}, z::Vector{Float64})::Bool
+	return ccall(_fn(:gmtvtk_volume_ground_h), Cint, (Ptr{Cvoid}, Cstring, Cstring, Ptr{Cdouble}, Ptr{Cdouble}, Cint),
+	             scene, vol, line, xy, z, Cint(length(z))) == 1
+end
+
+# Points added along a line so that none of its steps is longer than `step` in x or y: it can then follow the relief.
+function _volume_densify(M::Matrix{Float64}, step)::Matrix{Float64}
+	rows = [M[1:1, :]]
+	for i in 2:size(M, 1)
+		n = clamp(ceil(Int, max(abs(M[i, 1] - M[i-1, 1]) / step[1], abs(M[i, 2] - M[i-1, 2]) / step[2])), 1, 1000)
+		push!(rows, [M[i-1, c] + (M[i, c] - M[i-1, c]) * k / n for k in 1:n, c in axes(M, 2)])
+	end
+	return reduce(vcat, rows)
+end
+
+# The palette the volume wears now, as the text of a GMT call over lo..hi: its turbo by name; any other one by its colours,
+# as few as say it exactly; one with uneven levels as a palette of its own.
+function _volume_cpt_text(scene::Ptr{Cvoid}, name::AbstractString, lo::Real, hi::Real, slow_red::Bool)::String
+	turbo = "makecpt(cmap = :turbo, range = RANGE, " * (slow_red ? "inverse = :c, " : "") * "D = true)"
+	haskey(_LIB_FNS, :gmtvtk_volume_palette_h) || return turbo
+	ask(b, n) = ccall(_fn(:gmtvtk_volume_palette_h), Cint, (Ptr{Cvoid}, Cstring, Ptr{Cdouble}, Cint), scene, name, b, n)
+	P = zeros(4, max(0, ask(C_NULL, 0)))
+	size(P, 2) < 2 && return turbo
+	ask(P, length(P))
+	return _volume_cpt_text(P, lo, hi, turbo, slow_red)
+end
+function _volume_cpt_text(P::Matrix{Float64}, lo::Real, hi::Real, turbo::String, slow_red::Bool)::String
+	z = P[1, :]
+	colour(x) = ((j, t) = _volume_place(z, x);  (1 - t) .* P[2:4, j] .+ t .* P[2:4, j+1])
+	same(f) = all(x -> maximum(abs.(f(x) .- colour(x))) < 0.012, range(z[1], z[end]; length = 256))
+	cz, crgb, n = _cpt_nodes_range(Float64(lo), Float64(hi), :turbo)
+	if n > 1
+		T = reshape(crgb, 3, n)
+		slow_red && (T = T[:, end:-1:1])
+		same(x -> ((j, t) = _volume_place(cz, x);  (1 - t) .* T[:, j] .+ t .* T[:, j+1])) && return turbo
+	end
+	txt(c) = join((round(Int, 255 * clamp(q, 0, 1)) for q in c), '/')
+	for m in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 21, 26, 31, 33, 51, 64)
+		e = collect(range(z[1], z[end]; length = m))
+		c = colour.(e)
+		same(x -> ((j, t) = _volume_place(e, x);  (1 - t) .* c[j] .+ t .* c[j+1])) &&
+			return "makecpt(cmap = \"" * join(txt.(c), ",") * "\", range = RANGE, continuous = true)"
+	end
+	m = length(z) - 1
+	col, far = permutedims(P[2:4, 1:m]), permutedims(P[2:4, 2:m+1])
+	return "GMTcpt($(col), $(zeros(m)), $(hcat(z[1:m], z[2:m+1])), $([z[1], z[end]]), $([1.0 1.0 1.0; 0.0 0.0 0.0; 0.5 0.5 0.5]), " *
+	       "Cint(24), NaN, $(hcat(col, far)), 0, String[], String[], \"rgb\", String[])"
+end
+
+# The calls for what is drawn over the volume: the steps every window's vectors are exported with (`_script_vector_steps!`),
+# as text. In 3-D each one is then put where it stands on the model (`_volume_over`), a coastline too: GMT's `coast` would lay
+# it on the floor of the box. `box` = the region with z up, and the plot's sides relative to its width.
+function _volume_over_text(scene::Ptr{Cvoid}, region::NTuple{4,Float64}, geog::Bool, figsize::Real,
+                           view::Union{Nothing,NTuple{2,Float64}}, size::NTuple{3,Float64}, stf)::String
+	ctx = ScriptCtx(scene, region, geog, nothing, Float64(figsize), view, nothing, false, Dict{String,Int}(), String[], false, 0, 96.0)
+	ctx.dpi = _script_dpi(scene, stf)
+	recipes = get(_SESSION_LOG, scene, ElementRecipe[])
+	view === nothing || (recipes = filter(r -> !(r.kind in (:geography, :contour)), recipes))
+	steps = _script_vector_steps!(ctx, scene, recipes)
+	view === nothing || (steps = ScriptStep[_volume_over_step(scene, s, view, size) for s in steps])
+	filter!(s -> !(s.pos isa ScriptVar) || s.pos.value !== nothing, steps)
+	isempty(steps) && return ""
+	txt = _script_render_text(steps, ctx)
+	return txt[first(findfirst("# ── ", txt)):first(findlast("showfig()", txt))-1]
+end
+
+# One of those steps in 3-D. Beachballs lie on the level of the model's top.
+function _volume_over_step(scene::Ptr{Cvoid}, s::ScriptStep, view::NTuple{2,Float64}, size::NTuple{3,Float64})::ScriptStep
+	zup = Pair{Symbol,Any}[:region => ScriptVar(:REG, nothing), :JZ => ScriptVar(:ZSIZE, nothing)]      # `cubeplot` may have left a depth axis
+	if !(s.mod in (:plot, :plot3, :text)) || isempty(s.binds)
+		lvl = maximum(_volume_zdrawn(_volume_view_state(scene), _find_object(scene, :grid, _volume_view_state(scene).name)))
+		return ScriptStep(s.comment, s.binds, s.mod, s.pos, vcat(s.kw, [:view => (view..., lvl)], zup), s.bang)
+	end
+	b = s.binds[1]
+	key(k) = any(p -> p[1] === k, s.kw)
+	m = match(r"_layer\([^\"]*(\"(?:[^\"\\]|\\.)*\")", b.expr)
+	name = m === nothing ? "\"\"" : String(m[1])
+	val = b.var.value isa GMTdataset ? [b.var.value] : b.var.value
+	kind = (key(:S) || key(:marker) || s.mod === :text) ? :points : (key(:fill) || any(d -> occursin("-G", d.header), val)) ? :area : :line
+	D = _volume_over(scene, Meta.parse(name), val, s.mod === :plot3, kind, view, size)
+	var = ScriptVar(b.var.name, isempty(D) ? nothing : D)
+	expr = string("InteractiveGMT._volume_over(Ptr{Nothing}(UInt(", UInt(scene), ")), ", name, ", ", b.expr, ", ",
+	              s.mod === :plot3, ", :", kind, ",\n    ", view, ", ", size, ")")
+	kw = vcat(filter(p -> p[1] !== :region, s.kw), zup)
+	kind === :points && push!(kw, :noclip => true)                        # what stands on the relief is above the box
+	s.mod === :text && push!(kw, :Z => true)                              # each text at its own height
+	return ScriptStep(s.comment, [DataBind(var, b.tier, expr, b.mk)], s.mod === :text ? :text : :plot3, var, kw, s.bang)
+end
+
+# The script of the volume this window shows IN 3-D: the planes, the cube block or the cut-away as they stand, from the side
+# they are seen (GMT.jl's `cubeplot`; a layer with relief by `grdview`), with their light, relief and palette, and what is drawn over them. Nothing when there is no volume or GMT cannot draw its view (true volume, globe, seen
+# from below): the generic export then takes a picture of the window.
+function _volume_cube_script(scene::Ptr{Cvoid}; figsize::Real = 15.0)::Union{Nothing,String}
+	v = _volume_view_state(scene)
+	(v === nothing || v.mode == 3 || v.globe || !v.lattice) && return nothing
+	G = _find_object(scene, :grid, v.name)
+	(G isa GMTgrid && length(G.v) > 1) || return nothing
+	st, stf = _script_state(scene)
+	view = something(_script_view(st, stf), (180.0, 90.0))
+	az, el = view
+	el > 0 || return nothing
+	flat = el > 89
+	flat && (view = (180.0, 90.0))
+	isempty(_volume_pieces(scene, view)) && return nothing
+
+	X, Y = Vector{Float64}(G.x), Vector{Float64}(G.y)
+	x0, x1 = X[v.lim[1][1]], X[v.lim[1][2]];  y0, y1 = Y[v.lim[2][1]], Y[v.lim[2][2]]
+	zlo, zhi = extrema(_volume_zdrawn(v, G))
+	p = _script_layer_pbr(scene, v.name)
+	xw = (x1 - x0) * Float64(get(p, "xfac", 1.0))
+	ys, zs = (y1 - y0) / xw, (zhi - zlo) * Float64(get(p, "zscale", 0.0)) / xw
+	r5(x) = round(x; sigdigits = 5)
+	lo, hi = v.range
+	geog = G.geog != 0
+	zname = v.zdown ? "Depth" : "Z"
+	isempty(G.v_unit) || (zname *= " ($(G.v_unit))")
+	io = IOBuffer()
+	println(io, "# The volume \"", v.name, "\" in 3-D: ", ("its slices", "the cube", "the cut-away")[v.mode + 1])
+	println(io, "# Generated by InteractiveGMT. Edit the knobs, press Run.\n")
+	println(io, "using GMT")
+	println(io, "using InteractiveGMT   # the slices are fetched from the live volume window\n")
+	println(io, "const REG     = ", (x0, x1, y0, y1, zlo, zhi), "    # xmin, xmax, ymin, ymax, zmin, zmax")
+	println(io, "const FIGSIZE = ", _lit(figsize), "    # width in cm")
+	println(io, "const YSIZE   = FIGSIZE * ", r5(ys), "    # the other two sides, in the window's proportions")
+	println(io, "const ZSIZE   = FIGSIZE * ", r5(zs))
+	flat || println(io, "const VIEW    = ", view, "    # azimuth, elevation")
+	println(io, "const RANGE   = ", (r5(lo), r5(hi)), "    # colour range")
+	slow_red = _volume_slow_red(String(G.z_unit), String(G.remark), String(G.title))
+	println(io, "C = ", _volume_cpt_text(scene, v.name, lo, hi, slow_red), "\n")
+	sz = (1.0, r5(ys), r5(zs))
+	lit = any(>=(0), _volume_drawn(scene, v.name)[6:8, :])
+	println(io, "# The slices as pictures", lit ? ", in their colours with the window's light on them" : "", ". Seen from another side: change the view here too")
+	println(io, "W = InteractiveGMT._volume_walls(Ptr{Nothing}(UInt(", UInt(scene), ")), ", flat ? view : "VIEW", ", ", sz, ", ", v.zdown, ", C)\n")
+	labs = geog ? ("Longitude", "Latitude") : ("X", "Y")
+	if flat
+		println(io, "basemap(region = REG[1:4], proj = \"X\$(FIGSIZE)c/\$(YSIZE)c\", frame = (axes = :WSen, annot = :auto, ticks = :auto), xlabel = ",
+		        repr(labs[1]), ", ylabel = ", repr(labs[2]), ")")
+		println(io, "foreach(w -> grdimage!(w.image), W[1])")
+	else
+		box = string("region = ", v.zdown ? "(REG[1:4]..., 0 - REG[6], 0 - REG[5])" : "REG", ", proj = \"X\$(FIGSIZE)c/\$(YSIZE)c\", zsize = ",
+		             v.zdown ? "-" : "", "ZSIZE, view = VIEW")
+		labels = string("xlabel = ", repr(labs[1]), ", ylabel = ", repr(labs[2]), ", zlabel = ", repr(zname))
+		G1 = _volume_walls(scene, view, sz, v.zdown, GMT.makecpt(range = (lo, hi)))
+		v.zdown && println(io, "# The frame counts the depth downwards: z turned over, and a negative height")
+		println(io, G1[1] isa Tuple ? "basemap(" : "cubeplot(W[1], ", box, ",\n         ", labels, ")")      # nothing flat behind the relief: the frame alone
+		for k in eachindex(G1)
+			if G1[k] isa Tuple
+				k == something(findfirst(g -> g isa Tuple, G1)) && println(io, "const UP = ", r5(1 + 1.02 * maximum(maximum(g[1].z) - zhi for g in G1 if g isa Tuple) / (zhi - zlo) |> x -> max(1.0, x)),
+				        "    # the relief may stand above the box: `grdview` gets a higher one, at the same scale")
+				println(io, "grdview!(W[", k, "][1], drape = W[", k, "][2], region = (REG[1:5]..., REG[5] + UP * (REG[6] - REG[5])), JZ = UP * ZSIZE,\n         view = VIEW, surftype = (image = 600,))    # the relief")
+			elseif k > 1
+				println(io, "InteractiveGMT._volume_walls!(W[", k, "], REG, \"X\$(FIGSIZE)c/\$(YSIZE)c\", ZSIZE)    # the walls in front of it")
+			end
+		end
+	end
+	over = _volume_over_text(scene, (x0, x1, y0, y1), geog, figsize, flat ? nothing : view, (1.0, r5(ys), r5(zs)), stf)
+	isempty(over) || print(io, "\n", over)
+	if get(st, "bar", 0) == 1
+		xl, yl = _script_colorbar_labels(scene)
+		isempty(xl) && isempty(yl) && (yl = String(G.z_unit))
+		println(io, "\ncolorbar!(C, position = (outside = true, anchor = :BC, offset = (0, 1.5)), ", flat ? "" : "view = (180, 90), ",
+		        "frame = (annot = :auto,", isempty(xl) ? "" : " xlabel = $(repr(xl)),", isempty(yl) ? "" : " ylabel = $(repr(yl)),", "))")
+	end
+	println(io, "\nshowfig()")
+	return String(take!(io))
+end
+
+# The script of a window that shows a volume: its polar section when that panel is open, else the volume in 3-D.
+function _volume_window_script(scene::Ptr{Cvoid}; figsize::Real = 15.0)::Union{Nothing,String}
+	txt = _volume_polar_window_script(scene)
+	return txt === nothing ? _volume_cube_script(scene; figsize = figsize) : txt
 end
 
 # The polar button's right-click "Plot with GMT.jl…" (the panel is open on that slice by then): this window's

@@ -750,15 +750,14 @@ _script_view_capture_call(scene::Ptr{Cvoid})::String =
 # context is rewritten to match what is actually emitted (a pixel region on a linear projection, and
 # NO -p / -JZ: the camera is already inside the picture), so the hoisted REG/PROJ consts in the
 # script header describe the call below instead of a map that is not being drawn.
-function _script_body_view!(ctx::ScriptCtx, cube::Bool)
+function _script_body_view!(ctx::ScriptCtx, body::String)
 	I = _view_image(ctx.scene)
 	nx, ny = size(I.image, 1), size(I.image, 2)        # "TRBa": (col, row, band)
 	ctx.region = (0.0, Float64(nx), 0.0, Float64(ny))
 	ctx.proj   = :X
 	ctx.view   = nothing
 	ctx.zsize  = nothing
-	body = cube ? "cubified (QSC cube)" : "spherical (globe)"
-	push!(ctx.notes, "the window is in the $body view mode, which GMT has no projection for: the " *
+	push!(ctx.notes, "the window shows a $body, which GMT cannot draw: the " *
 	                 "WHOLE VIEW was captured and is drawn as one image — a picture of the window, " *
 	                 "so nothing in it is editable or re-projectable")
 	var = _script_var!(ctx, "I", I)
@@ -2114,7 +2113,7 @@ function _script_emit(h::Ptr{Cvoid}; figsize::Real=15.0, recompute::Bool=false, 
 	# (0 = 3-D, 1 = flat 2-D, 2 = globe, 3 = cube); a library that predates the key still answers
 	# through the `flat2d` it has always written.
 	vm = Int(get(stf, "viewmode", get(st, "flat2d", 0) == 1 ? 1 : 0))
-	vm >= 2 && return _script_body_view!(ctx, vm == 3), ctx
+	vm >= 2 && return _script_body_view!(ctx, vm == 3 ? "cubified (QSC cube) view" : "spherical (globe) view"), ctx
 	# The guaranteed floor: ONE capture of the whole window, placed under a real frame. Not a
 	# reproduction and never presented as one — but a window made entirely of things GMT cannot draw
 	# (a curtain-heavy 3-D scene) would otherwise export to nothing at all, and an honest picture beats
@@ -2154,7 +2153,12 @@ function _script_emit(h::Ptr{Cvoid}; figsize::Real=15.0, recompute::Bool=false, 
 			lastcls = b.mk isa NamedTuple && haskey(b.mk, :F)       # a class CPT (_script_class_cpt!)
 		end
 	end
-	isempty(steps) && error("gmtscript: this window has no exportable layer yet")
+	if isempty(steps)
+		# No raster, but something is on screen (a true volume, a mesh): the picture of it, as for the globe.
+		isempty(recipes) && _volume_view_state(h) === nothing && ccall(_fn(:gmtvtk_has_surface), Cint, (Ptr{Cvoid},), h) == 0 &&
+			error("gmtscript: this window has no exportable layer yet")
+		return _script_body_view!(ctx, "3-D body"), ctx
+	end
 	# Vectors always follow every raster (they are drawn ON TOP of them), then the colour bar last so
 	# nothing paints over it.
 	append!(steps, _script_vector_steps!(ctx, h, recipes))
@@ -2347,8 +2351,11 @@ display made of things GMT cannot draw. The script says plainly that it is a pic
 function gmtscript(fig; path::String="", figsize::Real=15.0, recompute::Bool=false,
                    backdrop::Bool=false)
 	h = _fig_handle(fig)
-	steps, ctx = _script_emit(h; figsize=figsize, recompute=recompute, backdrop=backdrop)
-	txt = _script_render_text(steps, ctx)
+	txt = backdrop ? nothing : _volume_window_script(h; figsize=figsize)       # a volume has its own script (volume.jl)
+	if txt === nothing
+		steps, ctx = _script_emit(h; figsize=figsize, recompute=recompute, backdrop=backdrop)
+		txt = _script_render_text(steps, ctx)
+	end
 	isempty(path) || write(String(path), txt)                       # the caller's own file, nothing beside it
 	return txt
 end
@@ -2372,9 +2379,9 @@ reproduce is repeated into the Errors console, not just buried in the script hea
 a shaded or curtained window should be told while they are still looking at it.
 """
 function _script_open_editor(scene::Ptr{Cvoid})::Nothing
-	# A window showing a volume's POLAR SECTION exports that section (volume.jl); every other window takes the
-	# export below, as always.
-	vtxt = _volume_polar_window_script(scene)
+	# A window showing a VOLUME exports its polar section or its 3-D slices (volume.jl); every other window takes
+	# the export below, as always.
+	vtxt = _volume_window_script(scene)
 	if vtxt !== nothing
 		ccall(_fn(:gmtvtk_script_editor_show_h), Cint, (Ptr{Cvoid}, Cstring), scene, vtxt)
 		return nothing
