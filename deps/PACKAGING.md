@@ -179,9 +179,12 @@ gh workflow run MacDmg.yml -r master -f publish=true                    # -f jul
 or Actions > MacDmg > Run workflow, with `publish` ticked. It builds the DMG, does a full first start out
 of it and uploads it only if the viewer window opens. Without `publish` the DMG is just an artifact of the run.
 
-The DMG holds only Julia, the launcher and the first-run scripts; GMT.jl, iGMT and the VTK/Qt libraries
-are downloaded at first start. So a new one is needed ONLY for another Julia, or after a change in
-`deps/src/launcher.c` or `deps/installer/mac/`. Push first: the run builds what is on GitHub.
+The DMG holds everything: Julia, the launcher, and `depot.tar.xz` with GMT.jl, its JLLs, iGMT and the
+VTK/Qt libraries. The first start unpacks it into `~/Library/iGMT/depot` and compiles GMT.jl and iGMT; it
+downloads nothing (the workflow's own first start runs with the network blocked). A DMG installs iGMT as it
+was the day it was built, and Check for Updates brings the rest; build a new one now and then, and for
+another Julia or a change in `deps/src/launcher.c` or `deps/installer/mac/`. Push and publish the Mac
+library first: the run takes what is on GitHub.
 
 ## 3. How build.jl finds them
 

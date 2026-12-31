@@ -52,7 +52,7 @@ function setup()
 			end
 			success(p)
 		end
-		ok || fail("The installation of iGMT failed. It needs an internet connection; start iGMT again to retry.\n\n" *
+		ok || fail("The installation of iGMT failed. Start iGMT again to retry.\n\n" *
 		           last(read(LOG, String), 1500))
 	finally
 		close(lock)

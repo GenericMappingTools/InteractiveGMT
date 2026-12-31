@@ -6,10 +6,10 @@
 # iGMT.app/Contents
 #   MacOS/igmt         the launcher (deps/src/launcher.c), the one of every other install
 #   Resources/julia    this julia, as it comes (its own signatures stay)
-#   Resources/setup    iview_app.jl + setup_mac.jl: first run installs iGMT in ~/Library/iGMT
+#   Resources/setup    iview_app.jl + setup_mac.jl: first run installs iGMT in ~/Library/iGMT, out of
+#                      depot.tar.xz = GMT.jl, iGMT (GitHub's master) and VTK/Qt, installed here
 #
-# GMT.jl, iGMT and VTK/Qt are NOT inside: they are downloaded at first run, so a DMG does not age with
-# them. It is rebuilt only for another Julia or a change in launcher.c or in this folder.
+# The first run downloads nothing. What changed since the DMG was built comes with Check for Updates.
 # Signed ad-hoc: the user has to allow it once in Settings > Privacy & Security.
 
 using Pkg
@@ -38,6 +38,27 @@ cp(icon, joinpath(res, "igmt.icns"))
 for f in (icon, joinpath(DEPS, "assets", "crystalball.jpg"), joinpath(@__DIR__, "iview_app.jl"), joinpath(@__DIR__, "setup_mac.jl"))
 	cp(f, joinpath(setupdir, basename(f)))
 end
+
+# The depot, installed by the script the first run uses (setup_mac.jl). The compiled packages go along,
+# for any Apple Silicon, except GMT.jl and iGMT: those keep absolute paths of the machine that compiled
+# them (GMT.jl even the user's ~/.gmt), so they are compiled at first run.
+depot = joinpath(realpath(mktempdir()), "depot")      # realpath: /var is a link, and Pkg writes relative paths
+withenv("JULIA_DEPOT_PATH" => depot * ":", "JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing,
+        "JULIA_CPU_TARGET" => Sys.ARCH === :aarch64 ? "generic;apple-m1,clone_all" : "generic",
+        "IGMT_APP" => joinpath(macos, "igmt")) do         # IGMT_APP: no desktop icon
+	run(`$(joinpath(res, "julia", "bin", "julia")) --startup-file=no $(joinpath(@__DIR__, "setup_mac.jl")) $(joinpath(mktempdir(), "done.txt"))`)
+end
+compiled = joinpath(depot, "compiled", "v$(VERSION.major).$(VERSION.minor)")
+for d in (joinpath(compiled, "GMT"), joinpath(compiled, "InteractiveGMT"), joinpath(depot, "logs"))
+	rm(d; force=true, recursive=true)
+end
+let env = joinpath(depot, "environments", "v$(VERSION.major).$(VERSION.minor)")
+	for f in ("Project.toml", "Manifest.toml")
+		occursin(depot, read(joinpath(env, f), String)) && error("$f has a path of this machine")
+	end
+end
+# COPYFILE_DISABLE: no ._ files in the archive
+run(addenv(`/usr/bin/tar -cJf $(joinpath(setupdir, "depot.tar.xz")) -C $depot .`, "COPYFILE_DISABLE" => "1"))
 
 # macOS 15: the floor of the VTK/Qt bundle MacBinaries.yml builds
 write(joinpath(app, "Contents", "Info.plist"), """
